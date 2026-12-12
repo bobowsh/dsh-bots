@@ -15,6 +15,8 @@ function fakeHarness() {
   const listeners = {};
   const tools = new Map();
   const agentsById = new Map();
+  // Sessions that exist on disk but are not loaded in memory: id -> persisted model selection.
+  const parked = new Map();
   const tasks = [];
   const archived = [];
   const piSettings = { providers: { magpie: { displayName: 'Magpie' } } };
@@ -61,6 +63,16 @@ function fakeHarness() {
         return { sessionId };
       },
       async resolveAgent(id) {
+        // Like Harness: resolving a session that is on disk but not live resumes a fresh Agent
+        // carrying the persisted model selection.
+        if (!agentsById.has(id) && parked.has(id)) {
+          const agent = makeAgent(id);
+          const selected = parked.get(id);
+          if (selected) agent.model.select(selected);
+          agentsById.set(id, agent);
+          parked.delete(id);
+          return { agent };
+        }
         const a = agentsById.get(id);
         return a && !archived.includes(id) ? { agent: a } : { error: new Error('gone') };
       },
@@ -182,7 +194,7 @@ function fakeHarness() {
     emit('agent/status', { agent, status: 'idle' });
     await new Promise((r) => setTimeout(r, 450));
   }
-  return { ctx, tools, agentsById, tasks, archived, piSettings, secrets, records, adapters, listeners, emit, runTask };
+  return { ctx, tools, agentsById, parked, tasks, archived, piSettings, secrets, records, adapters, listeners, emit, makeAgent, runTask };
 }
 
 const h = fakeHarness();
@@ -711,4 +723,82 @@ test('an in-flight memory pass cannot recreate a deleted squad’s notes', async
   await h.runTask(sid, { text: 'Review the process' });
   assert.equal(api.memory.journal({ bot: bot.id }).at(-1).squad, undefined);
   assert.deepEqual(get('memory', { bot: scope }).notes, []);
+});
+
+// --- regression: changing a bot's model must refresh its existing sessions -------------
+// A Harness Session persists its own model choice (an `model/selection` event); it does not
+// re-read the bot's config. dsh-bots writes the bot model into each session on creation, so
+// changing the bot model must re-apply it to every existing session of that bot. A session
+// whose current model differs from the bot's previous model was chosen explicitly and is left alone.
+test('changing a bot model re-applies it to the existing home, discussion and ticket sessions', async () => {
+  const bot = api.store.save({ name: 'Model Refresh Bot', model: { provider: 'magpie', model: 'model-old' } });
+  await h.runTask(await api.userSend(bot, 'first turn'), { text: 'first turn' });
+  const homeAgent = h.agentsById.get(bot.sessionId);
+  assert.deepEqual(homeAgent.selected, { provider: 'magpie', model: 'model-old' });
+
+  // A discussion fork and an open ticket of the same bot also carry the old model.
+  const disc = api.discussions.add({ key: 'panel:s:disc1', botId: bot.id, sessionId: 'session-disc1', rootId: 'disc1' });
+  h.agentsById.set('session-disc1', h.makeAgent('session-disc1'));
+  h.agentsById.get('session-disc1').model.select({ provider: 'magpie', model: 'model-old' });
+  const ticket = api.tickets.create({ botId: bot.id, title: 'A task', requester: { kind: 'user' } });
+  api.tickets.patch(ticket.id, { sessionId: 'session-ticket1', startedAt: Date.now() });
+  h.agentsById.set('session-ticket1', h.makeAgent('session-ticket1'));
+  h.agentsById.get('session-ticket1').model.select({ provider: 'magpie', model: 'model-old' });
+
+  // A session whose model was explicitly picked to something else must be left alone.
+  const manual = h.makeAgent('session-manual');
+  manual.model.select({ provider: 'magpie', model: 'model-manual' });
+  h.agentsById.set('session-manual', manual);
+  api.discussions.add({ key: 'panel:s:discmanual', botId: bot.id, sessionId: 'session-manual', rootId: 'discmanual' });
+
+  route('save', { bot: { id: bot.id, model: { provider: 'magpie', model: 'model-new' } } });
+  await wait(); // offline sessions are resumed and updated asynchronously via resolveAgent
+
+  assert.deepEqual(homeAgent.selected, { provider: 'magpie', model: 'model-new' }, 'home session follows the new bot model');
+  assert.deepEqual(h.agentsById.get('session-disc1').selected, { provider: 'magpie', model: 'model-new' }, 'discussion session follows');
+  assert.deepEqual(h.agentsById.get('session-ticket1').selected, { provider: 'magpie', model: 'model-new' }, 'ticket session follows');
+  assert.deepEqual(manual.selected, { provider: 'magpie', model: 'model-manual' }, 'explicitly chosen session model is preserved');
+});
+
+test('changing a bot model back to default re-applies the default model to its sessions', async () => {
+  const bot = api.store.save({ name: 'Model Default Bot', model: { provider: 'magpie', model: 'model-old' } });
+  await h.runTask(await api.userSend(bot, 'first turn'), { text: 'first turn' });
+  const agent = h.agentsById.get(bot.sessionId);
+  assert.deepEqual(agent.selected, { provider: 'magpie', model: 'model-old' });
+
+  // model: null means "follow the Harness default"; existing sessions must not stay on the old model.
+  route('save', { bot: { id: bot.id, model: null } });
+
+  // There is no un-select API: the session follows the default by selecting the current default model.
+  assert.deepEqual(agent.selected, { provider: 'magpie', model: 'auto/deepseek-flash' });
+});
+
+test('changing a bot model refreshes sessions that are on disk but not loaded in memory', async () => {
+  const bot = api.store.save({ name: 'Offline Bot', model: { provider: 'magpie', model: 'model-old' } });
+  // Two of the bot's sessions exist on disk but are not live: one follows the bot's old
+  // model, the other was explicitly pointed elsewhere. Both are resumed by resolveAgent.
+  api.discussions.add({ key: 'panel:s:offline1', botId: bot.id, sessionId: 'session-offline1', rootId: 'offline1' });
+  api.discussions.add({ key: 'panel:s:offline2', botId: bot.id, sessionId: 'session-offline2', rootId: 'offline2' });
+  h.parked.set('session-offline1', { provider: 'magpie', model: 'model-old' });
+  h.parked.set('session-offline2', { provider: 'magpie', model: 'model-manual' });
+
+  route('save', { bot: { id: bot.id, model: { provider: 'magpie', model: 'model-new' } } });
+  await wait();
+
+  assert.deepEqual(h.agentsById.get('session-offline1').selected, { provider: 'magpie', model: 'model-new' }, 'offline session is resumed and follows the new model');
+  assert.deepEqual(h.agentsById.get('session-offline2').selected, { provider: 'magpie', model: 'model-manual' }, 'offline session with an explicit model is preserved');
+});
+
+test('changing a bot model back to default preserves explicitly chosen session models', async () => {
+  const bot = api.store.save({ name: 'Model Default Manual Bot', model: { provider: 'magpie', model: 'model-old' } });
+  await h.runTask(await api.userSend(bot, 'first turn'), { text: 'first turn' });
+  const manual = h.makeAgent('session-default-manual');
+  manual.model.select({ provider: 'magpie', model: 'model-manual' });
+  h.agentsById.set('session-default-manual', manual);
+  api.discussions.add({ key: 'panel:s:defmanual', botId: bot.id, sessionId: 'session-default-manual', rootId: 'defmanual' });
+
+  route('save', { bot: { id: bot.id, model: null } });
+  await wait();
+
+  assert.deepEqual(manual.selected, { provider: 'magpie', model: 'model-manual' }, 'explicitly chosen model survives a switch back to default');
 });

@@ -4526,16 +4526,57 @@ export function apply(ctx, config, deps = {}) {
     return agent ? (agent.status === 'running' ? 'running' : 'idle') : 'offline';
   }
 
-  function applyModel(bot) {
-    if (!bot.model) return;
+  const sameRoute = (a, b) => Boolean(a && b && a.provider === b.provider && a.model === b.model);
+  /** The Harness default model, as a selection: used when a bot is set back to "default". */
+  function defaultSelection() {
+    try {
+      const def = service(ctx, 'agentDefaultModel')?.currentSelection?.();
+      if (def?.provider && def?.model) return selectionOf(def);
+    } catch {
+      // No default exposed.
+    }
+    return null;
+  }
+  /**
+   * Put `agent` on `next` only if it is still following the bot's previous model. A Session
+   * whose current model differs was picked explicitly in that conversation and is preserved.
+   */
+  function followModel(agent, old, next) {
+    if (!next) return;
+    try {
+      const current = agent?.model?.current?.();
+      if (current && old && !sameRoute(current, old)) return;
+      agent?.model?.select?.(next);
+    } catch {
+      // Kept on its current model.
+    }
+  }
+  async function resolveThenFollow(id, old, next) {
+    try {
+      const found = await service(ctx, 'sessionController')?.resolveAgent?.(id);
+      if (found && !('error' in found)) followModel(found.agent, old, next);
+    } catch {
+      // Session gone or offline: nothing to apply to.
+    }
+  }
+  /**
+   * Re-apply a bot's current model to all of its existing Sessions. A Harness Session persists
+   * its own `model/selection` event and never re-reads the bot config, so changing the bot model
+   * only takes effect if we select it on each of the bot's conversations. Sessions still on the
+   * bot's previous model follow the change; ones explicitly pointed at another model are left
+   * alone. Live agents are updated synchronously, sessions not in memory are resolved and updated
+   * asynchronously. `prev` is the bot before the edit (null on creation).
+   */
+  function applyModel(bot, prev) {
+    const next = bot.model ? selectionOf(bot.model) : defaultSelection();
+    const old = prev?.model ? selectionOf(prev.model) : prev ? defaultSelection() : next;
+    if (!next) return;
     const live = agents();
     const ids = [bot.sessionId, ...discussions.list({ botId: bot.id, archived: false }).map((d) => d.sessionId), ...tickets.list({ botId: bot.id, open: true }).map((t) => t.sessionId)].filter(Boolean);
     for (const id of ids) {
-      try {
-        live?.get?.(id)?.model?.select?.(selectionOf(bot.model));
-      } catch {
-        // Kept on its current model.
-      }
+      const agent = live?.get?.(id);
+      if (agent) followModel(agent, old, next);
+      else void resolveThenFollow(id, old, next);
     }
   }
 
@@ -5888,7 +5929,7 @@ export function apply(ctx, config, deps = {}) {
       // The key may be gone already.
     }
     // Bots on it go back to the Harness default.
-    for (const b of store.list()) if (b.model?.provider === route) store.save({ id: b.id, model: null });
+    for (const b of store.list()) if (b.model?.provider === route) applyModel(store.save({ id: b.id, model: null }), b);
     return { ok: true };
   }
   async function testEndpoint(body) {
@@ -5944,7 +5985,7 @@ export function apply(ctx, config, deps = {}) {
     // Only what connecting added goes: a route the user had configured before stays.
     if (route && piProviders()[CODEX_ROUTE]) {
       await writeProvider(CODEX_ROUTE, undefined);
-      for (const b of store.list()) if (b.model?.provider === CODEX_ROUTE) store.save({ id: b.id, model: null });
+      for (const b of store.list()) if (b.model?.provider === CODEX_ROUTE) applyModel(store.save({ id: b.id, model: null }), b);
     }
     return { ok: true };
   }
@@ -6016,7 +6057,7 @@ export function apply(ctx, config, deps = {}) {
     settings.save({ cli: { [agent.id]: false } });
     syncCliRoutes();
     // Bots on it go back to the Harness default.
-    for (const b of store.list()) if (b.model?.provider === agent.route) store.save({ id: b.id, model: null });
+    for (const b of store.list()) if (b.model?.provider === agent.route) applyModel(store.save({ id: b.id, model: null }), b);
     return { ok: true };
   }
   const startCliRoutes = () => {
@@ -7072,7 +7113,7 @@ export function apply(ctx, config, deps = {}) {
           }
         }
         const bot = store.save(input, { createdBy: 'user' });
-        applyModel(bot);
+        applyModel(bot, prev);
         return { ok: true, bot: { ...publicBot(bot), status: botStatus(bot) } };
       },
     },
