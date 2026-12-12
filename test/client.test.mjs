@@ -521,6 +521,10 @@ test('the panel lists bots, shows the dispatcher and the chat thread, and sends 
   // The rail's head clears the window chrome Harness puts over the top-left corner when its sidebar is collapsed (#4).
   const [railHead] = findAll(tree, (n) => n.props['data-dsh-bots-rail-head']);
   assert.match(railHead.props.style.paddingTop, /var\(--dsh-frame-leading-clearance, 0px\)/);
+  // The rail is the window's own sidebar: its fill and its edge, not the content base and the faint l1 line.
+  const [rail] = findAll(tree, (n) => n.props['data-dsh-bots-rail']);
+  assert.equal(rail.props.style.background, 'var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base))');
+  assert.equal(rail.props.style.borderRight, '.5px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2, rgba(127,127,127,.25)))');
   // Initials avatars: derived from the name, pinyin for a Chinese name; no emoji anywhere.
   const letters = findAll(tree, (n) => n.props['data-dsh-bots-initials']).map((n) => n.props['data-dsh-bots-initials']);
   assert.ok(letters.includes('AD'));
@@ -558,6 +562,45 @@ test('the panel lists bots, shows the dispatcher and the chat thread, and sends 
   assert.ok(posts.some((p) => p.path.endsWith('/open') && p.body.id === 'bot-a'));
   assert.deepEqual(seen.opened, ['sess-a']);
   hooks.runCleanups();
+});
+
+test("the panel takes the main window's font and background scheme, and no washed-out grey text", () => {
+  // The panel's palette (the first `const C`, the one the whole panel is styled from).
+  const paletteStart = source.indexOf('const C = {');
+  const paletteEnd = source.indexOf('const tint =');
+  assert.ok(paletteStart !== -1, 'panel palette not found');
+  assert.ok(paletteEnd > paletteStart, 'panel palette end not found');
+  const palette = source.slice(paletteStart, paletteEnd);
+  // Secondary text is the window's dimmed primary; the faintest text is that same colour at 68%. Neither is
+  // the window's grey secondary/tertiary (#61666b at 5.8:1 and #81858c at 3.7:1 on the light base).
+  assert.match(palette, /muted: 'var\(--dsw-alias-label-primary-dimmed, var\(--dsw-alias-label-primary\)\)'/);
+  assert.match(palette, /faint: 'color-mix\(in srgb, var\(--dsw-alias-label-primary-dimmed, var\(--dsw-alias-label-primary\)\) 68%, transparent\)'/);
+  // A placeholder is a hint, not text: it keeps the window's own dimmed colour instead of the strengthened body text.
+  assert.match(palette, /placeholder: 'var\(--dsw-alias-label-dimmed,/);
+  // Only the body-text colours must not fall back to the window's grey secondary/tertiary. The placeholder's
+  // fallback chain may use tertiary for old shells that lack the dimmed token.
+  const bodyText = palette.match(/^\s*(muted|faint):.*$/gm)?.join('\n') ?? '';
+  assert.ok(bodyText.includes('muted:') && bodyText.includes('faint:'), 'muted and faint rows not found');
+  assert.doesNotMatch(bodyText, /--dsw-alias-label-(secondary|tertiary)/);
+  // Font: the window's family, its content sizes (14 / 13, 12 for the smallest) and its 24px leading; code in its code font.
+  assert.match(source, /const FAMILY = 'var\(--dsw-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei"/);
+  assert.match(source, /\.dshb\{font-family:\$\{FAMILY\};font-size:\$\{FONT\};color:\$\{C\.primary\};line-height:1\.45\}/);
+  assert.match(source, /const FONT = 'var\(--dsh-content-font-size, 14px\)'/);
+  assert.match(source, /const SMALL = 'var\(--dsh-content-font-size-secondary, 13px\)'/);
+  assert.match(source, /const TINY = '12px'/);
+  assert.match(source, /const LEADING = 'calc\(24px \+ var\(--dsh-content-font-delta, 0px\)\)'/);
+  assert.match(source, /\.dshb-mono\{font-family:\$\{CODE_FAMILY\};/);
+  assert.match(source, /\.dshb-mdf code\{font-family:\$\{CODE_FAMILY\};/);
+  assert.match(source, /\.dshb-act-code\{font-family:\$\{CODE_FAMILY\};/);
+  // No text size of the old, smaller scheme is left in the panel's styles.
+  const cssStart = source.indexOf('const CSS = `');
+  const styles = source.slice(cssStart, source.indexOf('\n`;', cssStart));
+  assert.doesNotMatch(styles, /font-size:(13\.5|12\.5|11\.5)px/);
+  // Background: the rail is the window's sidebar, the open row its open item.
+  assert.match(palette, /sidebar: 'var\(--dsw-specific-sidebar-fill, var\(--dsw-alias-bg-base\)\)'/);
+  assert.match(palette, /active: 'var\(--dsw-specific-sidebar-nav-item-active, /);
+  assert.match(styles, /\.dshb-row\[data-active=true\]\{background:\$\{C\.active\}\}/);
+  assert.doesNotMatch(styles, /\.dshb-row\[data-active=true\]\{background:\$\{tint\(/);
 });
 
 test('images (0.17): one attached is stored at once and the message names it; a message shows its images, which open large', async () => {
@@ -3696,7 +3739,7 @@ test('chat: what bots say to each other runs as one compact group; Short adds tw
     const [reply] = findAll(v.tree, (n) => n.props['data-dsh-bots-reply-text']);
     assert.equal(reply.props.className, 'dshb-reply');
     assert.equal(reply.props.style, undefined);
-    assert.match(source, /\.dshb-reply\{font-size:\$\{FONT\};line-height:1\.65;color:\$\{C\.primary\}/);
+    assert.match(source, /\.dshb-reply\{font-size:\$\{FONT\};line-height:\$\{LEADING\};color:\$\{C\.primary\}/);
     v.hooks.runCleanups();
   });
   await withLive({ state: { display: { botMessages: 'short' } } }, () =>
