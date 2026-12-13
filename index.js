@@ -2027,8 +2027,11 @@ export function apply(ctx, config, deps = {}) {
     return after.length ? `${how}\n${afterText(after)}` : how;
   }
 
-  /** The text a card is handed out with: its title, and its description below. */
-  const cardText = (n) => [n.title, n.description ?? ''].filter(Boolean).join('\n\n');
+  /** The text a card is handed out with: its title, its description below, and the issue it lives in. */
+  const cardText = (n) => {
+    const issue = n.links?.find((l) => l.kind === 'github');
+    return [n.title, n.description ?? '', issue ? `Issue: ${issue.url || issue.ref}` : ''].filter(Boolean).join('\n\n');
+  };
 
   /**
    * Hand a card to one bot from the board (Bots 0.12): a task for it, opened on the dispatcher's
@@ -2767,6 +2770,7 @@ export function apply(ctx, config, deps = {}) {
       ...(n.auto ? { auto: true } : {}),
       ...(ref ? { ref, projectId: n.projectId, number: n.number } : {}),
       ...(n.after?.length && n.todo ? afterRow(n) : {}),
+      ...(n.startWith ? { startWith: n.startWith } : {}),
       ...(n.links?.length ? { links: n.links } : {}),
       status: s.status,
       done: s.done,
@@ -5745,15 +5749,16 @@ export function apply(ctx, config, deps = {}) {
     defineTool({
       name: 'bot_need',
       description:
-        'Keep the person\'s requests (needs) as they mean them; the panel shows each as a card on its board, with how far its tasks got. `rename` one when they change what they want (`title`: the new short line), `merge` one into another when two turn out to be the same request (`into`: the need that stays), `drop` one when they no longer want it (its open tasks stop), mark one `done` when it was answered without a task (a card you answered yourself) or the person says it is done (its open tasks are closed), `file` one under a project (`project`: its key; empty for none), make a card in To do wait for others with `after` (it starts by itself once they are done: when the person says "do OPC-12 after OPC-11"). `bot_recall` with `needs` lists them.',
+        'Keep the person\'s requests (needs) as they mean them; the panel shows each as a card on its board, with how far its tasks got. `create` a card in To do for a request to start later (`title`; `project`; `start_with`; `link`), which opens no task and starts no bot; `start` a card in To do or dropped (`start_with` names who takes it, else the card\'s own), which hands it out as a task and turns it working; `rename` one when they change what they want (`title`: the new short line), `merge` one into another when two turn out to be the same request (`into`: the need that stays), `drop` one when they no longer want it (its open tasks stop), mark one `done` when it was answered without a task (a card you answered yourself) or the person says it is done (its open tasks are closed), `file` one under a project (`project`: its key; empty for none), make a card in To do wait for others with `after` (it starts by itself once they are done: when the person says "do OPC-12 after OPC-11"). `bot_recall` with `needs` lists them.',
       parameters: {
-        need: { type: 'string', required: true, description: 'The need id (n…), or its card (OPC-12).' },
-        action: { type: 'string', required: true, enum: ['rename', 'merge', 'drop', 'done', 'file', 'after'] },
-        title: { type: 'string', description: 'For rename: the request restated in one short line, in the person\'s language.' },
+        need: { type: 'string', description: 'The need id (n…), or its card (OPC-12). Required for every action but create.' },
+        action: { type: 'string', required: true, enum: ['create', 'start', 'rename', 'merge', 'drop', 'done', 'file', 'after'] },
+        title: { type: 'string', description: 'For create: the request in one short line, in the person\'s language. For rename: its new short line.' },
         into: { type: 'string', description: 'For merge: the id of the need that takes this one\'s tasks.' },
-        project: { type: 'string', description: 'For file: the project key (OPC); empty to file it under none.' },
+        project: { type: 'string', description: 'For create/file: the project key (OPC); empty for none.' },
+        link: { type: 'string', description: 'For create: a GitHub issue to show on the card, as owner/repo#number or its URL.' },
         after: { type: 'string', description: 'For after: the cards it waits for (OPC-11, or need ids), comma-separated; empty to wait for none.' },
-        start_with: { type: 'string', description: 'For after: the @handle of the teammate who takes it when they are done; left out, you get it.' },
+        start_with: { type: 'string', description: 'For create/start/after: the @handle of the teammate who takes it (for create, kept for when it starts; left out, you get it).' },
       },
       output: { schema: anyValue, render: (_a, v) => text(v.text) },
       execute: async (args, exec) => {
@@ -5761,38 +5766,79 @@ export function apply(ctx, config, deps = {}) {
         // The dispatcher's own conversation (a lone dispatcher's too, for the cards filed on the board).
         const front = sender && sender.role === 'primary' && isHomeOf(sender, sessionId) && !ticketOf(sessionId);
         if (sender && !front) throw new Error('only the dispatcher keeps the person\'s needs; report on your task instead');
-        const n = needByRef(args.need);
-        if (!n) throw new Error(`no need ${String(args.need ?? '').trim()}. bot_recall {"ref":"needs"} lists them.`);
         const action = String(args.action ?? '').trim().toLowerCase();
         let next;
         let said;
-        if (action === 'rename') {
-          if (!String(args.title ?? '').trim()) throw new Error('rename needs a `title`');
-          next = needs.rename(n.id, args.title);
-          said = `Need ${n.id} is now "${next.title}".`;
-        } else if (action === 'merge') {
-          const into = needByRef(args.into);
-          if (!into) throw new Error('merge needs `into`: the id of the need that stays');
-          if (into.id === n.id) throw new Error('a need cannot be merged into itself');
-          next = needs.merge(n.id, into.id);
-          said = `Merged need ${n.id} into ${next.id} ("${next.title}"): its tasks count toward that one now.`;
-        } else if (action === 'drop') {
-          const open = needTasks(n).filter((t) => !t.ended).length;
-          next = dropNeed(n, sender ? 'dispatcher' : 'user');
-          said = `Dropped need ${n.id} ("${n.title}")${open ? `; stopped its ${open} open task${open > 1 ? 's' : ''}` : ''}.`;
-        } else if (action === 'done') {
-          const open = needTasks(n).filter((t) => !t.ended).length;
-          next = finishNeed(n, sender ? 'dispatcher' : 'user');
-          said = `Marked need ${n.id} ("${n.title}") done${open ? `; closed its ${open} open task${open > 1 ? 's' : ''}` : ''}.`;
-        } else if (action === 'file') {
+        if (action === 'create') {
+          const title = clampNeedTitle(args.title);
+          if (!title) throw new Error('create needs a `title`');
           const p = String(args.project ?? '').trim() ? projectByRef(args.project) : undefined;
-          next = fileNeed(n, p);
-          said = p ? `Need ${n.id} is card ${cardRefOf(next)} of project ${p.key} (${p.name}).` : `Need ${n.id} is filed under no project.`;
-        } else if (action === 'after') {
-          next = waitCard(n, { after: String(args.after ?? ''), ...(args.start_with !== undefined ? { startWith: args.start_with } : {}) });
-          const list = afterOf(next).map((x) => cardRefOf(x) || x.id);
-          said = list.length ? `${cardRefOf(next) || `Need ${n.id}`} starts by itself once ${list.join(', ')} ${list.length > 1 ? 'are' : 'is'} done${next.startWith ? `, with ${handleOf(next.startWith)}` : ', with you'}.` : `${cardRefOf(next) || `Need ${n.id}`} waits for no card now.`;
-        } else throw new Error('action is one of rename, merge, drop, done, file, after');
+          // The same request already on the board (same title, same project): file nothing, point at it.
+          const key = title.toLowerCase();
+          const dup = needs.list().find((x) => !x.mergedInto && !x.archivedAt && !x.closed && (x.projectId ?? '') === (p?.id ?? '') && x.title.toLowerCase() === key);
+          if (dup) {
+            next = dup;
+            said = `Card ${cardRefOf(dup) || dup.id} ("${dup.title}") already says that: no new card was filed.`;
+          } else {
+            let links;
+            const rawLink = String(args.link ?? '').trim();
+            if (rawLink) {
+              // `owner/repo#31`, or a URL like https://github.com/owner/repo/issues/31.
+              const hash = /([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#([1-9][0-9]*)/.exec(rawLink);
+              const web = /^https?:\/\/[^/\s]+\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/issues\/([1-9][0-9]*)\/?$/.exec(rawLink);
+              const ref = hash ? `${hash[1]}#${hash[2]}` : web ? `${web[1]}#${web[2]}` : '';
+              if (!ref) throw new Error(`link is a GitHub issue as owner/repo#number or its URL, not "${rawLink}"`);
+              links = [{ kind: 'github', ref, ...(/^https?:\/\//.test(rawLink) ? { url: rawLink } : {}) }];
+            }
+            const startWith = args.start_with !== undefined ? startWithOf(args.start_with) : '';
+            next = needs.create({
+              title,
+              botId: sender?.id ?? '',
+              origin: { via: 'panel', who: 'the user' },
+              asks: [{ at: nowMs(), text: title, via: 'panel' }],
+              ...(p ? { projectId: p.id, number: projects.take(p.id) } : {}),
+              todo: true,
+              ...(startWith ? { startWith } : {}),
+              ...(links ? { links } : {}),
+            });
+            said = `Created card ${cardRefOf(next) || next.id} ("${next.title}") in To do${p ? ` under project ${p.key} (${p.name})` : ''}; no task was started${next.startWith ? `, and ${handleOf(next.startWith)} takes it when started` : ''}.`;
+          }
+        } else {
+          const n = needByRef(args.need);
+          if (!n) throw new Error(`no need ${String(args.need ?? '').trim()}. bot_recall {"ref":"needs"} lists them.`);
+          if (action === 'start') {
+            const st = needStatusOf(n).status;
+            if (st !== 'todo' && st !== 'stopped') throw new Error(`this card is ${st} already: only one in To do or dropped starts; carry it on in the chat, or reply to its task`);
+            next = await startCard(n, args.start_with !== undefined ? args.start_with : (n.startWith ?? ''));
+            said = `Started card ${cardRefOf(next) || next.id} ("${next.title}"); it is ${needStatusOf(next).status} now.`;
+          } else if (action === 'rename') {
+            if (!String(args.title ?? '').trim()) throw new Error('rename needs a `title`');
+            next = needs.rename(n.id, args.title);
+            said = `Need ${n.id} is now "${next.title}".`;
+          } else if (action === 'merge') {
+            const into = needByRef(args.into);
+            if (!into) throw new Error('merge needs `into`: the id of the need that stays');
+            if (into.id === n.id) throw new Error('a need cannot be merged into itself');
+            next = needs.merge(n.id, into.id);
+            said = `Merged need ${n.id} into ${next.id} ("${next.title}"): its tasks count toward that one now.`;
+          } else if (action === 'drop') {
+            const open = needTasks(n).filter((t) => !t.ended).length;
+            next = dropNeed(n, sender ? 'dispatcher' : 'user');
+            said = `Dropped need ${n.id} ("${n.title}")${open ? `; stopped its ${open} open task${open > 1 ? 's' : ''}` : ''}.`;
+          } else if (action === 'done') {
+            const open = needTasks(n).filter((t) => !t.ended).length;
+            next = finishNeed(n, sender ? 'dispatcher' : 'user');
+            said = `Marked need ${n.id} ("${n.title}") done${open ? `; closed its ${open} open task${open > 1 ? 's' : ''}` : ''}.`;
+          } else if (action === 'file') {
+            const p = String(args.project ?? '').trim() ? projectByRef(args.project) : undefined;
+            next = fileNeed(n, p);
+            said = p ? `Need ${n.id} is card ${cardRefOf(next)} of project ${p.key} (${p.name}).` : `Need ${n.id} is filed under no project.`;
+          } else if (action === 'after') {
+            next = waitCard(n, { after: String(args.after ?? ''), ...(args.start_with !== undefined ? { startWith: args.start_with } : {}) });
+            const list = afterOf(next).map((x) => cardRefOf(x) || x.id);
+            said = list.length ? `${cardRefOf(next) || `Need ${n.id}`} starts by itself once ${list.join(', ')} ${list.length > 1 ? 'are' : 'is'} done${next.startWith ? `, with ${handleOf(next.startWith)}` : ', with you'}.` : `${cardRefOf(next) || `Need ${n.id}`} waits for no card now.`;
+          } else throw new Error('action is one of create, start, rename, merge, drop, done, file, after');
+        }
         return { ok: true, text: said, need: needRow(next) };
       },
     }),
@@ -7735,7 +7781,7 @@ export function apply(ctx, config, deps = {}) {
           // Bots 0.12: hand a card in To do (or a dropped one) out, mark one done, change what it says or where it is filed.
           case 'start': {
             const st = needStatusOf(n).status;
-            if (st !== 'todo' && st !== 'stopped') throw new Error('this card is under way already: carry it on in the chat, or reply to its task');
+            if (st !== 'todo' && st !== 'stopped') throw new Error(`this card is ${st} already: only one in To do or dropped starts; carry it on in the chat, or reply to its task`);
             return { ok: true, ...needView(await startCard(n, String(body.assignee ?? ''))) };
           }
           case 'done':

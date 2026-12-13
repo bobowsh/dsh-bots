@@ -5160,6 +5160,23 @@ test('board: a card in To do shows its reference and description, starts with wh
   v.hooks.runCleanups();
 });
 
+test('board: a card in To do starts with its own start_with by default (the picker shows it)', async () => {
+  const kept = NEED_DETAIL.ntodo0001;
+  NEED_DETAIL.ntodo0001 = { ...kept, startWith: 'bot-c' };
+  try {
+    const v = await openView('data-dsh-bots-needs-entry');
+    click(v.tree, 'data-dsh-bots-need', 'ntodo0001');
+    await v.rerender();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-assignee'] === 'ntodo0001')[0].props.value, 'bot-c');
+    click(v.tree, 'data-dsh-bots-need-start', 'ntodo0001');
+    await v.rerender();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/needs/ntodo0001/start')).body, { assignee: 'bot-c' });
+    v.hooks.runCleanups();
+  } finally {
+    NEED_DETAIL.ntodo0001 = kept;
+  }
+});
+
 test('board: a card in To do shows what it was filed with, and one of them can be taken off before it starts', async () => {
   const kept = NEED_DETAIL.ntodo0001;
   NEED_DETAIL.ntodo0001 = { ...kept, images: [{ id: 'att000000001', url: '/__dsh_bots/image/att000000001', width: 800, height: 600, name: 'login.png' }], files: [{ path: '/Users/me/opc/docs/plan.md', name: 'docs/plan.md' }, { path: '/Users/me/opc/notes.txt', name: 'notes.txt' }] };

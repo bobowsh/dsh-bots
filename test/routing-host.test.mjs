@@ -2264,6 +2264,58 @@ test('needs: dropping one stops its open tasks; merging moves tasks and words; t
   env.dispose();
 });
 
+test('bot_need create: a To do card with no task (project, issue link, start_with), deduped; start hands it out and carries the issue', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'bots-create-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = boardBoot({ workdir: root });
+  t.after(env.dispose);
+  const { api, call } = env;
+  const forge = api.store.find('forge');
+  const atlas = api.store.find('atlas');
+  const sid = await api.userSend(atlas, '登记几条待办');
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Dsh Bots', key: 'DB' } });
+  // Create a card in To do: no ticket, no bot started, under the project with its number, the issue on it, who takes it.
+  const ticketsBefore = api.tickets.list().length;
+  const made = await call('bot_need', { action: 'create', title: 'Add a board quick action', project: 'DB', start_with: '@forge', link: 'bobowsh/dsh-bots#31' }, sid);
+  assert.equal(made.need.status, 'todo');
+  assert.deepEqual([made.need.total, made.need.done, made.need.ref], [0, 0, 'DB-1']);
+  assert.equal(made.need.startWith, forge.id);
+  assert.deepEqual(made.need.links.map((l) => l.ref), ['bobowsh/dsh-bots#31']);
+  assert.equal(api.tickets.list().length, ticketsBefore, 'no task opened, no bot started');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0 }, 'a card with no ticket is in neither task count');
+  // It shows on the board's To do, and not in the task list.
+  assert.deepEqual((await api.request('GET', '/needs?status=todo')).items.map((r) => r.id), [made.need.id]);
+  // The same request again (same title and project) is deduped: the same card, nothing new.
+  const again = await call('bot_need', { action: 'create', title: 'Add a board quick action', project: 'DB' }, sid);
+  assert.equal(again.need.id, made.need.id);
+  assert.match(again.text, /already says that/);
+  assert.equal((await api.request('GET', '/needs')).items.length, 1);
+  // A full issue URL is accepted too (a card with no project): its reference is read out of the URL.
+  const viaUrl = await call('bot_need', { action: 'create', title: 'Link by URL', link: 'https://github.com/bobowsh/dsh-bots/issues/31' }, sid);
+  assert.deepEqual(viaUrl.need.links.map((l) => [l.ref, l.url]), [['bobowsh/dsh-bots#31', 'https://github.com/bobowsh/dsh-bots/issues/31']]);
+  assert.equal(viaUrl.need.ref, undefined, 'no project, no card reference');
+  await call('bot_need', { action: 'drop', need: viaUrl.need.id }, sid);
+  // A stray link or a missing title is refused.
+  await assert.rejects(call('bot_need', { action: 'create', title: 'x', link: 'not an issue' }, sid), /link is a GitHub issue/);
+  await assert.rejects(call('bot_need', { action: 'create' }, sid), /create needs a `title`/);
+  // Only the dispatcher keeps cards: a worker's home cannot create one.
+  const scoutHome = await api.userSend(api.store.find('scout'), 'hi');
+  await assert.rejects(call('bot_need', { action: 'create', title: 'x' }, scoutHome), /only the dispatcher/);
+  // Start it (no `start_with` given): the card's own `start_with` takes it, a task opens, the card goes working.
+  const started = await call('bot_need', { action: 'start', need: made.need.id }, sid);
+  assert.match(started.text, /it is working now/);
+  assert.equal(started.need.status, 'working');
+  const view = await api.request('GET', `/needs/${made.need.id}`);
+  assert.deepEqual([view.status, view.tickets.length, view.tickets[0].botId], ['working', 1, forge.id]);
+  assert.equal(api.tickets.list().length, ticketsBefore + 1, 'starting opened exactly one task');
+  // The task carries the card's title and issue link.
+  const task = api.tickets.get(view.tickets[0].id);
+  assert.match(task.text, /Add a board quick action/);
+  assert.match(task.text, /Issue: bobowsh\/dsh-bots#31/);
+  // A card under way cannot be started again.
+  await assert.rejects(call('bot_need', { action: 'start', need: made.need.id }, sid), /this card is working already/);
+});
+
 // --- the board: cards and projects (Bots 0.12) ------------------------------------------------------
 
 /** A workspace registry that gives each folder a workspace of its own, and a session controller that records where Sessions are made. */
@@ -2689,7 +2741,7 @@ test('board: To do waits for the person; start, done, save and moving between pr
   v = await api.request('POST', `/needs/${later.id}/start`, {});
   assert.equal(v.status, 'working');
   assert.match(textOfMsg(h.agentsById.get(sid).deliveries.at(-1).message), /\[Card WEB-1\]/);
-  await assert.rejects(api.request('POST', `/needs/${later.id}/start`, {}), /under way already/);
+  await assert.rejects(api.request('POST', `/needs/${later.id}/start`, {}), /this card is working already/);
   // The dispatcher restates it anyway: still that card, since it is all the person said in that turn.
   const [r] = await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Build the pricing page.', need: 'A pricing page' } }] });
   assert.equal(r.need.id, later.id);
