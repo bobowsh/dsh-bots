@@ -1,0 +1,380 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+
+import {
+  cleanupTaskWorktree,
+  clearWorktreeStatusCache,
+  ensureProjectOnMain,
+  ensureTaskWorktree,
+  isGitRepo,
+  isWorktree,
+  repoRootOf,
+  worktreeStatus,
+  worktreeViewOf,
+} from '../lib/worktree.mjs';
+
+const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** A throwaway repository with one commit on its default branch. */
+function makeRepo() {
+  const dir = mkdtempSync(join(tmpdir(), 'bots-wt-'));
+  git(dir, ['init', '-q']);
+  git(dir, ['config', 'user.email', 'test@example.com']);
+  git(dir, ['config', 'user.name', 'Test']);
+  // Keep the default branch predictable whatever the machine's init.defaultBranch is.
+  git(dir, ['checkout', '-q', '-b', 'main']);
+  writeFileSync(join(dir, 'README.md'), '# hello\n');
+  git(dir, ['add', '.']);
+  git(dir, ['commit', '-q', '-m', 'init']);
+  return dir;
+}
+
+const shortHead = (dir) => git(dir, ['rev-parse', '--short=12', 'HEAD']).trim();
+const norm = (p) => p.replace(/\//g, '\\').toLowerCase();
+
+test('a project folder that is a git repo gets one worktree per task, on branch task/<id>', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    const base = shortHead(repo);
+    const a = ensureTaskWorktree({ projectDir: repo, ticketId: 't11111111' });
+    assert.equal(a.isolated, true);
+    assert.equal(a.created, true);
+    assert.equal(a.branch, 'task/t11111111');
+    assert.ok(existsSync(a.path), 'the worktree folder exists');
+    assert.equal(norm(a.path), norm(join(repo, '.worktrees', 't11111111')));
+    // It really is a separate git worktree at <repo>/.worktrees/<id>.
+    assert.equal(isWorktree(a.path), true);
+    assert.equal(git(a.path, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'task/t11111111');
+    // Covers the base it was cut from, recorded as the local main (no origin here).
+    assert.equal(a.base.sha, base);
+    assert.equal(a.base.ref, 'main');
+    assert.equal(a.base.kind, 'main');
+
+    // A second, parallel task of the same project gets a worktree of its own.
+    const b = ensureTaskWorktree({ projectDir: repo, ticketId: 't22222222' });
+    assert.equal(b.isolated, true);
+    assert.notEqual(b.path, a.path);
+    assert.notEqual(b.branch, a.branch);
+    assert.ok(existsSync(b.path));
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('an existing worktree is reused, not created twice', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    const first = ensureTaskWorktree({ projectDir: repo, ticketId: 't33333333' });
+    const again = ensureTaskWorktree({ projectDir: repo, ticketId: 't33333333', existing: { path: first.path, branch: first.branch, repoRoot: first.repoRoot, base: first.base } });
+    assert.equal(again.isolated, true);
+    assert.equal(again.reused, true);
+    assert.equal(again.path, first.path);
+    assert.equal(again.branch, first.branch);
+    // Its own commit stays ahead of the base it records.
+    assert.equal(again.base.sha, first.base.sha);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('status reads real git: dirty flag and commits ahead of the base', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 't44444444' });
+    // Fresh worktree: clean, nothing ahead.
+    let st = worktreeStatus({ path: wt.path, base: wt.base });
+    assert.equal(st.isolated, true);
+    assert.equal(st.dirty, false);
+    assert.equal(st.ahead, 0);
+    // An uncommitted edit shows as dirty.
+    writeFileSync(join(wt.path, 'README.md'), '# changed\n');
+    st = worktreeStatus({ path: wt.path, base: wt.base });
+    assert.equal(st.dirty, true);
+    // A commit shows as ahead of the base, still clean.
+    git(wt.path, ['add', '.']);
+    git(wt.path, ['commit', '-q', '-m', 'work']);
+    st = worktreeStatus({ path: wt.path, base: wt.base });
+    assert.equal(st.dirty, false);
+    assert.equal(st.ahead, 1);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('cleanup removes a merged, clean worktree and keeps one with unique work', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+
+  // Clean and not ahead: removed.
+  const done = ensureTaskWorktree({ projectDir: repo, ticketId: 't55555555' });
+  const removed = cleanupTaskWorktree({ repoRoot: done.repoRoot, path: done.path, base: done.base });
+  assert.equal(removed.removed, true);
+  assert.equal(isWorktree(done.path), false);
+
+  // Uncommitted change: kept.
+  const dirty = ensureTaskWorktree({ projectDir: repo, ticketId: 't66666666' });
+  writeFileSync(join(dirty.path, 'WIP.md'), 'work in progress\n');
+  const kept1 = cleanupTaskWorktree({ repoRoot: dirty.repoRoot, path: dirty.path, base: dirty.base });
+  assert.equal(kept1.removed, false);
+  assert.equal(kept1.reason, 'dirty');
+  assert.ok(existsSync(dirty.path));
+
+  // An unmerged commit: kept, so nothing is lost.
+  const ahead = ensureTaskWorktree({ projectDir: repo, ticketId: 't77777777' });
+  writeFileSync(join(ahead.path, 'README.md'), '# ahead\n');
+  git(ahead.path, ['add', '.']);
+  git(ahead.path, ['commit', '-q', '-m', 'unique']);
+  const kept2 = cleanupTaskWorktree({ repoRoot: ahead.repoRoot, path: ahead.path, base: ahead.base });
+  assert.equal(kept2.removed, false);
+  assert.equal(kept2.reason, 'unmerged');
+  assert.ok(existsSync(ahead.path));
+
+  // Once that branch is merged into the base branch, cleanup removes it (merged, nothing lost).
+  git(repo, ['merge', '--no-ff', '-q', 'task/t77777777', '-m', 'merge ahead']);
+  const afterMerge = cleanupTaskWorktree({ repoRoot: ahead.repoRoot, path: ahead.path, base: ahead.base });
+  assert.equal(afterMerge.removed, true);
+  assert.equal(isWorktree(ahead.path), false);
+
+  rmSync(repo, { recursive: true, force: true });
+});
+
+test('a folder that is not a git repository degrades gracefully: not isolated, no error', () => {
+  clearWorktreeStatusCache();
+  const plain = mkdtempSync(join(tmpdir(), 'bots-plain-'));
+  try {
+    assert.equal(isGitRepo(plain), false);
+    assert.equal(repoRootOf(plain), '');
+    const r = ensureTaskWorktree({ projectDir: plain, ticketId: 't88888888' });
+    assert.equal(r.isolated, false);
+    assert.equal(r.reason, 'not-a-git-repo');
+    // A missing folder degrades too.
+    const gone = ensureTaskWorktree({ projectDir: join(plain, 'nope'), ticketId: 't99999999' });
+    assert.equal(gone.isolated, false);
+  } finally {
+    rmSync(plain, { recursive: true, force: true });
+  }
+});
+
+test('the page view comes from the recorded worktree and live git, or says it is not isolated', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 'tAAAAAAAA' });
+    const record = { isolated: true, path: wt.path, branch: wt.branch, repoRoot: wt.repoRoot, base: wt.base };
+    const view = worktreeViewOf(record, 0);
+    assert.equal(view.isolated, true);
+    assert.equal(view.path, wt.path);
+    assert.equal(view.branch, wt.branch);
+    assert.equal(view.dirty, false);
+    assert.equal(view.ahead, 0);
+    assert.deepEqual(view.base, wt.base);
+
+    // A not-isolated record carries its reason.
+    const ni = worktreeViewOf({ isolated: false, path: repo, reason: 'not-a-git-repo' }, 0);
+    assert.equal(ni.isolated, false);
+    assert.equal(ni.reason, 'not-a-git-repo');
+
+    // A cleaned worktree is reported as removed.
+    const gone = worktreeViewOf({ isolated: true, path: wt.path, branch: wt.branch, base: wt.base, removedAt: 1 }, 0);
+    assert.equal(gone.removed, true);
+
+    // No record (a projectless or never-started task): nothing to show.
+    assert.equal(worktreeViewOf(null), null);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('a worktree that cannot be created degrades instead of throwing (never blocks the task)', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    // Block the `.worktrees` folder with a file, so creating the worktree's parent folder fails.
+    writeFileSync(join(repo, '.worktrees'), 'not a folder\n');
+    let out;
+    assert.doesNotThrow(() => {
+      out = ensureTaskWorktree({ projectDir: repo, ticketId: 'tBBBBBBBB' });
+    }, 'ensureTaskWorktree must never throw');
+    assert.equal(out.isolated, false);
+    assert.equal(out.reason, 'create-failed');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('a new task worktree is cut from origin/main, not whatever branch the project folder is left on', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    // Publish main as origin/main, then move the folder onto a feature branch with a commit of its own.
+    git(repo, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
+    const mainSha = shortHead(repo);
+    git(repo, ['checkout', '-q', '-b', 'feat/old']);
+    writeFileSync(join(repo, 'FEATURE.md'), 'feature only\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'feature work']);
+    assert.equal(git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'feat/old');
+
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 'tCCCCCCCC' });
+    assert.equal(wt.isolated, true);
+    // The baseline is the trunk, and it is labelled as such on the ticket.
+    assert.equal(wt.base.ref, 'origin/main');
+    assert.equal(wt.base.kind, 'origin-main');
+    assert.equal(wt.base.sha, mainSha);
+    // The worktree starts at main: it carries neither the feature branch's commit nor its file.
+    assert.equal(shortHead(wt.path), mainSha);
+    assert.equal(existsSync(join(wt.path, 'FEATURE.md')), false);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('the project folder is returned to main only when safe; a dirty or busy one is left alone', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    // Already on main, nothing to fast-forward to (no origin here): nothing to do.
+    const same = ensureProjectOnMain({ repoRoot: repo });
+    assert.equal(same.switched, false);
+    assert.equal(same.reason, 'already-main');
+
+    // A clean feature branch: switched back to main.
+    git(repo, ['checkout', '-q', '-b', 'feat/x']);
+    const clean = ensureProjectOnMain({ repoRoot: repo });
+    assert.equal(clean.switched, true);
+    assert.equal(clean.from, 'feat/x');
+    assert.equal(git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'main');
+
+    // Uncommitted changes: refused with a reason, and the folder stays on its branch.
+    git(repo, ['checkout', '-q', 'feat/x']);
+    writeFileSync(join(repo, 'WIP.md'), 'wip\n');
+    const dirty = ensureProjectOnMain({ repoRoot: repo });
+    assert.equal(dirty.switched, false);
+    assert.equal(dirty.reason, 'dirty');
+    assert.equal(git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'feat/x');
+    rmSync(join(repo, 'WIP.md'));
+
+    // A merge under way: refused, never disturbing an operation in progress.
+    writeFileSync(join(repo, '.git', 'MERGE_HEAD'), `${shortHead(repo)}\n`);
+    const busy = ensureProjectOnMain({ repoRoot: repo });
+    assert.equal(busy.switched, false);
+    assert.equal(busy.reason, 'operation-in-progress');
+    rmSync(join(repo, '.git', 'MERGE_HEAD'));
+
+    // A detached HEAD (the person looking at a tag or a commit) is left as it is, not switched away.
+    git(repo, ['checkout', '-q', '--detach']);
+    const detached = ensureProjectOnMain({ repoRoot: repo });
+    assert.equal(detached.switched, false);
+    assert.equal(detached.reason, 'detached');
+    assert.equal(git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'HEAD');
+
+    // A folder that is no git repository: nothing to switch.
+    const plain = mkdtempSync(join(tmpdir(), 'bots-plain-'));
+    assert.equal(ensureProjectOnMain({ repoRoot: plain }).reason, 'not-a-git-worktree');
+    rmSync(plain, { recursive: true, force: true });
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('with neither origin/main nor a local main the baseline falls back to HEAD, and says so', () => {
+  clearWorktreeStatusCache();
+  const repo = mkdtempSync(join(tmpdir(), 'bots-wt-'));
+  try {
+    git(repo, ['init', '-q']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    git(repo, ['config', 'user.name', 'Test']);
+    // A default branch that is not `main`, and no `origin` remote at all.
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    writeFileSync(join(repo, 'README.md'), '# x\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'init']);
+    const head = shortHead(repo);
+
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 'tDDDDDDDD' });
+    assert.equal(wt.isolated, true);
+    assert.equal(wt.base.kind, 'head');
+    assert.equal(wt.base.ref, 'trunk');
+    assert.equal(wt.base.sha, head);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('returning the folder to main fast-forwards it to origin/main (ff-only)', () => {
+  clearWorktreeStatusCache();
+  const work = mkdtempSync(join(tmpdir(), 'bots-ff-'));
+  try {
+    // A bare "remote" with one commit on main, and a project clone that has origin.
+    const remote = join(work, 'remote.git');
+    git(work, ['init', '--bare', '-q', remote]);
+    const seed = join(work, 'seed');
+    mkdirSync(seed);
+    git(seed, ['init', '-q']);
+    git(seed, ['config', 'user.email', 'test@example.com']);
+    git(seed, ['config', 'user.name', 'Test']);
+    git(seed, ['checkout', '-q', '-b', 'main']);
+    writeFileSync(join(seed, 'a.txt'), 'a\n');
+    git(seed, ['add', '.']);
+    git(seed, ['commit', '-q', '-m', 'one']);
+    git(seed, ['remote', 'add', 'origin', remote]);
+    git(seed, ['push', '-q', '-u', 'origin', 'main']);
+    git(remote, ['symbolic-ref', 'HEAD', 'refs/heads/main']); // a clone then checks out main
+    const repo = join(work, 'project');
+    git(work, ['clone', '-q', remote, repo]);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    git(repo, ['config', 'user.name', 'Test']);
+
+    // Advance origin/main by a commit pushed from the seed.
+    writeFileSync(join(seed, 'b.txt'), 'b\n');
+    git(seed, ['add', '.']);
+    git(seed, ['commit', '-q', '-m', 'two']);
+    git(seed, ['push', '-q', 'origin', 'main']);
+    const remoteHead = git(seed, ['rev-parse', '--short=12', 'HEAD']).trim();
+
+    const r = ensureProjectOnMain({ repoRoot: repo });
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.advanced, true);
+    assert.equal(git(repo, ['rev-parse', '--short=12', 'HEAD']).trim(), remoteHead, 'fast-forwarded to origin/main');
+
+    // A main that diverged from origin/main is refused (not a fast-forward) and left untouched.
+    writeFileSync(join(repo, 'local.txt'), 'l\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'local work']);
+    const localHead = git(repo, ['rev-parse', '--short=12', 'HEAD']).trim();
+    writeFileSync(join(seed, 'c.txt'), 'c\n');
+    git(seed, ['add', '.']);
+    git(seed, ['commit', '-q', '-m', 'three']);
+    git(seed, ['push', '-q', 'origin', 'main']);
+    const diverged = ensureProjectOnMain({ repoRoot: repo });
+    assert.equal(diverged.ok, false);
+    assert.equal(diverged.reason, 'not-fast-forward');
+    assert.equal(git(repo, ['rev-parse', '--short=12', 'HEAD']).trim(), localHead, 'nothing changed on refusal');
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+test('the folder is not moved when main is checked out by another worktree', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  const wtPath = join(dirname(repo), `bots-mainwt-${Date.now()}`);
+  try {
+    git(repo, ['checkout', '-q', '-b', 'feat/z']); // main is free in the project folder
+    git(repo, ['worktree', 'add', '-q', wtPath, 'main']); // another worktree holds main
+    const r = ensureProjectOnMain({ repoRoot: repo, fetch: false });
+    assert.equal(r.switched, false);
+    assert.equal(r.reason, 'main-in-use');
+  } finally {
+    try { git(repo, ['worktree', 'remove', '--force', wtPath]); } catch { /* ignore */ }
+    rmSync(wtPath, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
+});

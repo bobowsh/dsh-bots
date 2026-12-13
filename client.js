@@ -4370,6 +4370,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             onChanged();
           } else toast(r?.reason || t('actionFailed'), 'error');
         });
+      // Return the project's own folder to main (Bots 0.28): a fast-forward only, refused when unsafe.
+      const returnMain = (p) =>
+        postJson('projects/return-to-main', { id: p.id }).then((r) => {
+          const res = r?.result || {};
+          if (r && r.ok) {
+            toast(res.advanced ? t('projectReturnMainFf') : t('projectReturnMainDone'));
+            onChanged();
+          } else toast(t('projectReturnMainRefused', { reason: res.reason || r?.reason || 'unknown' }), 'error');
+        });
       const body = editing
         ? h(
             'div',
@@ -4412,6 +4421,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                       h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.name),
                       h('span', { className: p.dir ? 'dshb-mono' : '', style: { fontSize: TINY, color: C.faint, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, [p.dir || t('projectNoDir'), p.repo ? `GitHub ${p.repo}` : ''].filter(Boolean).join(' · ')),
                     ),
+                    h(Btn, { size: 'sm', kind: 'ghost', title: t('projectReturnMain'), onClick: () => returnMain(p), 'data-dsh-bots-project-return-main': p.id }, t('projectReturnMain')),
                     h(Btn, { size: 'sm', icon: Icon.edit(12), onClick: () => edit(p), 'data-dsh-bots-project-edit': p.id }, t('edit')),
                     h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.trash(12), title: t('projectRemove'), onClick: () => setRemoving(p), 'data-dsh-bots-project-remove': p.id }),
                   ),
@@ -5275,13 +5285,28 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               Section,
               { title: t('taskProject') },
               v.project && typeof v.project === 'object'
-                ? h(
-                    'div',
-                    { className: 'dshb-card', 'data-dsh-bots-ticket-project': v.project.key || 'project', style: { display: 'flex', flexDirection: 'column', gap: 7 } },
-                    fact(t('taskProjectName'), h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, str(v.project.name)), v.project.key ? h('span', { style: { fontSize: TINY, color: C.faint } }, v.project.key) : null), 'project-name'),
-                    fact(t('taskWorkdir'), str(v.project.dir) ? h('span', { className: 'dshb-mono', style: { wordBreak: 'break-all' } }, v.project.dir) : h('span', { style: { color: C.faint } }, t('taskWorkdirUnknown')), 'project-dir'),
-                    fact(t('taskBranch'), str(v.project.branch) ? h('span', { className: 'dshb-mono' }, v.project.branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
-                  )
+                ? (() => {
+                    const wt = v.project.worktree && typeof v.project.worktree === 'object' ? v.project.worktree : null;
+                    const notIsolated = wt && wt.isolated === false;
+                    const showGit = wt && wt.isolated !== false;
+                    const workdir = (wt && str(wt.path)) || str(v.project.dir);
+                    const branch = (wt && str(wt.branch)) || str(v.project.branch);
+                    const base = wt && wt.base && (wt.base.ref || wt.base.sha) ? [str(wt.base.ref), str(wt.base.sha)].filter(Boolean).join(' @ ') : '';
+                    const ahead = showGit && !wt.missing && !wt.removed && Number.isFinite(wt.ahead) ? String(wt.ahead) : '';
+                    const wtMark = !wt ? 'none' : notIsolated ? 'none' : wt.removed ? 'removed' : wt.missing ? 'missing' : 'yes';
+                    return h(
+                      'div',
+                      { className: 'dshb-card', 'data-dsh-bots-ticket-project': v.project.key || 'project', 'data-dsh-bots-ticket-worktree': wtMark, style: { display: 'flex', flexDirection: 'column', gap: 7 } },
+                      fact(t('taskProjectName'), h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, str(v.project.name)), v.project.key ? h('span', { style: { fontSize: TINY, color: C.faint } }, v.project.key) : null), 'project-name'),
+                      notIsolated ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'not-isolated', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeNotIsolated')) : null,
+                      wt && wt.removed ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'removed', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeRemoved')) : null,
+                      fact(t('taskWorkdir'), workdir ? h('span', { className: 'dshb-mono', style: { wordBreak: 'break-all' } }, workdir) : h('span', { style: { color: C.faint } }, t('taskWorkdirUnknown')), 'project-dir'),
+                      fact(t('taskBranch'), branch ? h('span', { className: 'dshb-mono' }, branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
+                      showGit && !wt.removed ? fact(t('taskWorktreeBase'), base ? h('span', { className: 'dshb-mono' }, base) : h('span', { style: { color: C.faint } }, t('taskWorktreeBaseUnknown')), 'worktree-base') : null,
+                      showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeDirty'), wt.dirty ? h('span', { style: { color: C.primary } }, t('taskWorktreeDirtyYes')) : h('span', { style: { color: C.faint } }, t('taskWorktreeDirtyNo')), 'worktree-dirty') : null,
+                      showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeAhead'), ahead !== '' ? h('span', { className: 'dshb-mono' }, ahead) : h('span', { style: { color: C.faint } }, t('taskWorktreeAheadUnknown')), 'worktree-ahead') : null,
+                    );
+                  })()
                 : h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-project': 'none', style: { fontSize: SMALL, color: C.faint } }, t('taskNoProject')),
             ),
             str(v.text).trim() ? h(Section, { title: t('taskAsked'), titleColor: C.primary }, h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-text': true, style: { display: 'flex', flexDirection: 'column', gap: 8 } }, h(Clamp, { t, text: v.text, lines: 8, style: { fontSize: SMALL } }), h(MessageImages, { t, images: imagesOf(v), max: 120 }), h(MessageFiles, { files: filesOf(v) }))) : null,
@@ -12449,6 +12474,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectRemoveTitle: 'Remove “{name}”?',
         projectRemoveBody: 'Its cards stay on the board, under no project, and lose their numbers. Tasks under way go on where they are.',
         projectRemoved: 'Removed. {n} cards are under no project now.',
+        projectReturnMain: 'Return to main',
+        projectReturnMainDone: 'The project folder is back on main.',
+        projectReturnMainFf: 'The project folder is back on main, fast-forwarded to origin/main.',
+        projectReturnMainRefused: 'Not returned to main: {reason}. Nothing was forced.',
         tasksSub: 'Work your bots have taken on. Each task runs in its own conversation, so several move at once.',
         tasksNeeds: 'Needs you',
         tasksNeedsEmpty: 'Nothing needs you right now.',
@@ -12515,6 +12544,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskBranch: 'Branch',
         taskBranchUnknown: '(not a git repo)',
         taskNoProject: 'No project',
+        taskWorktreeBase: 'Base',
+        taskWorktreeBaseUnknown: '(unknown)',
+        taskWorktreeDirty: 'Uncommitted changes',
+        taskWorktreeDirtyYes: 'Yes',
+        taskWorktreeDirtyNo: 'None',
+        taskWorktreeAhead: 'Commits ahead of base',
+        taskWorktreeAheadUnknown: '—',
+        taskWorktreeNotIsolated: 'Not isolated: this project folder is not a git repository, so its tasks share it.',
+        taskWorktreeRemoved: 'Worktree cleaned up (merged).',
         taskProcessShow: 'Show process',
         taskProcessHide: 'Hide process',
         taskProcessEmpty: 'Nothing to show yet.',
@@ -13748,6 +13786,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectRemoveTitle: '删除「{name}」？',
         projectRemoveBody: '它的卡片仍留在看板上，变成不归属项目，编号也会去掉。进行中的任务照常在原处继续。',
         projectRemoved: '已删除。{n} 张卡片现在不归属任何项目。',
+        projectReturnMain: '归位到 main',
+        projectReturnMainDone: '项目主目录已切回 main。',
+        projectReturnMainFf: '项目主目录已切回 main，并快进到 origin/main。',
+        projectReturnMainRefused: '未归位到 main：{reason}。没有强切。',
         tasksSub: 'Bot 们接手的工作。每个任务在自己的会话里进行，几件事可以同时推进。',
         tasksNeeds: '需要你处理',
         tasksNeedsEmpty: '现在没有需要你处理的。',
@@ -13814,6 +13856,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskBranch: '当前分支',
         taskBranchUnknown: '（不是 git 仓库）',
         taskNoProject: '无项目',
+        taskWorktreeBase: '基线',
+        taskWorktreeBaseUnknown: '（未知）',
+        taskWorktreeDirty: '未提交改动',
+        taskWorktreeDirtyYes: '有',
+        taskWorktreeDirtyNo: '无',
+        taskWorktreeAhead: '相对基线的提交数',
+        taskWorktreeAheadUnknown: '—',
+        taskWorktreeNotIsolated: '未隔离：该项目目录不是 git 仓库，因此任务共用同一目录。',
+        taskWorktreeRemoved: '工作区已清理（已合并）。',
         taskProcessShow: '展开过程',
         taskProcessHide: '收起过程',
         taskProcessEmpty: '还没有可显示的过程。',
