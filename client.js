@@ -1427,9 +1427,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return h(
         'span',
         { [attr]: n, title, 'aria-label': title, style: { display: 'inline-flex', alignItems: 'center', flex: 'none', color: kind === 'working' ? C.label : C.muted, fontSize: '11px', lineHeight: '16px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' } },
-        // Under 1em, on the number's line: the emoji sits inside the row it already had, so the tile keeps its
-        // size and its one line (the digits keep theirs whatever the platform's emoji font does).
-        h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '0.9em', height: '0.9em', fontSize: '0.9em', lineHeight: 1, flex: 'none' } }, NEED_CHIP_ICON[kind] ?? NEED_CHIP_ICON.todo),
+        // Under 1em and right against the number (no gap of its own): the emoji sits inside the row the tile already
+        // had, so the tile keeps its size, its spacing and its one line, and the digits never move.
+        h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '0.75em', height: '0.75em', fontSize: '0.75em', lineHeight: 1, flex: 'none' } }, NEED_CHIP_ICON[kind] ?? NEED_CHIP_ICON.todo),
         h('span', { style: { flex: 'none' } }, n > 99 ? '99+' : String(n)),
       );
     };
@@ -1442,7 +1442,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // The tile's own size and spacing stay as they were: the name keeps its place, the counts come right after
         // it, and the room that is left (the name used to fill it) keeps the right-hand number where it was.
         h('span', { style: { flex: extraNodes.length ? 'none' : 1, minWidth: 0, fontWeight: 600, whiteSpace: 'nowrap' } }, label),
-        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 2, flex: 'none' } }, ...extraNodes) : null,
+        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 2, flex: '0 1 auto', minWidth: 0, overflow: 'hidden' } }, ...extraNodes) : null,
         extraNodes.length ? h('span', { style: { flex: 1, minWidth: 0 } }) : null,
         // A half-width tile fits one right-hand number: what waits for you wins, else the board's total.
         badge > 0 ? h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr }) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
