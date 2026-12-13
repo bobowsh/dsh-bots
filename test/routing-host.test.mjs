@@ -2148,7 +2148,7 @@ test('needs: the router names a request once for its parallel tasks; follow-ups 
   assert.deepEqual(v.tickets.map((t) => t.id), [a.ticket.id, b.ticket.id]);
   assert.deepEqual(v.asks.map((x) => x.text), ['帮我做一份 Q3 竞品定价对比，北美和欧洲都要']);
   assert.deepEqual([v.status, v.done, v.total, v.via], ['working', 0, 2, 'panel']);
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 1 });
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 1, total: 1 });
   // The person adds to it: their words join the need through the task it went to.
   await api.userSend(atlas, '欧洲那份加上英国');
   const header = textOfMsg(h.agentsById.get(sid).deliveries.at(-1).message);
@@ -2160,7 +2160,7 @@ test('needs: the router names a request once for its parallel tasks; follow-ups 
   await call('bot_send_message', { status: 'question', text: 'Include VAT in the European prices?' }, b.ticket.sessionId ?? api.tickets.get(b.ticket.id).sessionId);
   let row = (await api.request('GET', '/needs')).items[0];
   assert.deepEqual([row.status, row.waiting, row.latest.status, row.latest.preview], ['waiting', [b.ticket.id], 'question', 'Include VAT in the European prices?']);
-  assert.deepEqual(api.state().needs, { waiting: 1, working: 0 });
+  assert.deepEqual(api.state().needs, { waiting: 1, working: 0, total: 1 });
   // Both deliver: done, with the results in its detail.
   const sa = api.tickets.get(a.ticket.id).sessionId;
   const sb = api.tickets.get(b.ticket.id).sessionId;
@@ -2223,7 +2223,7 @@ test('needs: with no `need` the person\'s words name it; work nobody asked for g
   // Not done: it waits for the person too (the board's first group, and the rail's count).
   api.tickets.end(r.ticket.id, { by: 'system', outcome: 'failed', error: 'no access' });
   assert.equal((await api.request('GET', `/needs/${r.need.id}`)).status, 'failed');
-  assert.deepEqual(api.state().needs, { waiting: 1, working: 0 });
+  assert.deepEqual(api.state().needs, { waiting: 1, working: 0, total: 1 });
   env.dispose();
 });
 
@@ -2259,7 +2259,7 @@ test('needs: dropping one stops its open tasks; merging moves tasks and words; t
   assert.equal(v.status, 'stopped');
   assert.deepEqual(v.tickets.map((t) => t.stage), ['stopped', 'stopped']);
   assert.equal(v.closed.by, 'user');
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0 });
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, total: 1 }, 'a dropped card is still on the board until archived');
   await assert.rejects(api.request('GET', '/needs/nzzzzzzzz'), /no such need/);
   env.dispose();
 });
@@ -2282,7 +2282,7 @@ test('bot_need create: a To do card with no task (project, issue link, start_wit
   assert.equal(made.need.startWith, forge.id);
   assert.deepEqual(made.need.links.map((l) => l.ref), ['bobowsh/dsh-bots#31']);
   assert.equal(api.tickets.list().length, ticketsBefore, 'no task opened, no bot started');
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0 }, 'a card with no ticket is in neither task count');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, total: 1 }, 'a To do card with no task still counts on the board');
   // It shows on the board's To do, and not in the task list.
   assert.deepEqual((await api.request('GET', '/needs?status=todo')).items.map((r) => r.id), [made.need.id]);
   // The same request again (same title and project) is deduped: the same card, nothing new.
@@ -2314,6 +2314,33 @@ test('bot_need create: a To do card with no task (project, issue link, start_wit
   assert.match(task.text, /Issue: bobowsh\/dsh-bots#31/);
   // A card under way cannot be started again.
   await assert.rejects(call('bot_need', { action: 'start', need: made.need.id }, sid), /this card is working already/);
+});
+
+test('needs: the rail counts every card on the board, To do cards with no task included (issue #38)', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'bots-needcounts-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = boardBoot({ workdir: root });
+  t.after(env.dispose);
+  const { api, call } = env;
+  const atlas = api.store.find('atlas');
+  const sid = await api.userSend(atlas, '登记几条待办');
+  await api.request('POST', '/projects/save', { project: { name: 'Dsh Bots', key: 'DB' } });
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, total: 0 }, 'an empty board counts nothing');
+  // Five To do cards, none with a task yet: the badge counts all five, not just the ones under way.
+  const made = [];
+  for (let i = 1; i <= 5; i += 1) made.push(await call('bot_need', { action: 'create', title: `待办 ${i}`, project: 'DB', start_with: '@forge' }, sid));
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, total: 5 }, 'To do cards with no task are counted');
+  // A new card adds one.
+  const extra = await call('bot_need', { action: 'create', title: '待办 6', project: 'DB' }, sid);
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, total: 6 });
+  // Starting one leaves it counted: the same card, now under way.
+  await call('bot_need', { action: 'start', need: made[0].need.id }, sid);
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 1, total: 6 });
+  // Dropping a card keeps it on the board; archiving it (the only way a card leaves) takes it off.
+  await call('bot_need', { action: 'drop', need: extra.need.id }, sid);
+  assert.equal(api.state().needs.total, 6, 'a dropped card is still on the board');
+  await api.request('POST', `/needs/${extra.need.id}/archive`, {});
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 1, total: 5 }, 'an archived card leaves the count');
 });
 
 // --- the board: cards and projects (Bots 0.12) ------------------------------------------------------

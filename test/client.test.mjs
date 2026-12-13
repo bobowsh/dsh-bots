@@ -1759,7 +1759,7 @@ test('a new team that takes bots from other teams says which and from where firs
 });
 
 test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their words as tooltips', async () => {
-  await withTaskState({ state: { attention: ATTENTION, needs: { waiting: 0, working: 2 } }, ...TASK_COUNTS }, async () => {
+  await withTaskState({ state: { attention: ATTENTION, needs: { waiting: 0, working: 2, total: 2 } }, ...TASK_COUNTS }, async () => {
     const v = await mountPanel();
     const nav = findAll(v.tree, (n) => n.props['data-dsh-bots-nav'])[0];
     assert.equal(nav.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
@@ -1769,7 +1769,19 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
     const requests = tiles[0];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0);
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-nav-count'])[0].props['data-dsh-bots-nav-count'], 2);
-    assert.equal(requests.props.title, 'Requests · 2 in progress');
+    assert.equal(requests.props.title, 'Requests · 2 cards');
+    v.hooks.runCleanups();
+  });
+});
+
+test('0.16.1: the Requests tile counts every card on the board, To do cards included (issue #38)', async () => {
+  await withTaskState({ state: { needs: { waiting: 0, working: 0, total: 5 } }, ...TASK_COUNTS }, async () => {
+    const v = await mountPanel();
+    const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
+    // Five cards, none under way and none waiting on the person: the plain count shows all five.
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0, 'nothing waits for you');
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-nav-count'])[0].props['data-dsh-bots-nav-count'], 5);
+    assert.equal(entry.props.title, 'Requests · 5 cards');
     v.hooks.runCleanups();
   });
 });
@@ -3189,7 +3201,7 @@ test('tasks: a bot page lists its open tasks and links to all of them', async ()
 });
 
 test('requests: the rail counts what waits for you; the board groups the person\'s requests and keeps dropped ones folded', async () => {
-  await withTaskState({ state: { needs: { waiting: 1, working: 1 } } }, async () => {
+  await withTaskState({ state: { needs: { waiting: 1, working: 1, total: 4 } } }, async () => {
     const v = await openView('data-dsh-bots-needs-entry');
     const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
     // A one-line tile: its name and the red count; the words are its tooltip (0.16.1).

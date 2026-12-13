@@ -1423,7 +1423,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, attention = 0, openTasks = 0, onNeeds, needCounts = {} }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
-      const needsWorking = Number(needCounts?.working) || 0;
+      // Every card on the board (To do, under way, waiting, done, dropped), not just those under way.
+      const needsTotal = Number(needCounts?.total) || 0;
       const lang = langOf(t);
       const [q, setQ] = useState('');
       const [menu, setMenu] = useState(false);
@@ -1573,14 +1574,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             ? h(NavTile, {
                 icon: Icon.target(15),
                 label: t('needs'),
-                hint: needsWaiting > 0 ? t('needsWaitingHint', { n: needsWaiting }) : needsWorking > 0 ? t('needsWorkingHint', { n: needsWorking }) : t('needsHint'),
+                hint: needsWaiting > 0 ? t('needsWaitingHint', { n: needsWaiting }) : needsTotal > 0 ? t('needsTotalHint', { n: needsTotal }) : t('needsHint'),
                 active: view === 'needs',
                 attr: 'data-dsh-bots-needs-entry',
                 onClick: onNeeds,
                 badge: needsWaiting,
                 badgeLabel: t('needsWaitingHint', { n: needsWaiting }),
                 badgeAttr: 'data-dsh-bots-needs-badge',
-                count: needsWorking,
+                count: needsTotal,
               })
             : null,
           onTasks
@@ -12310,6 +12311,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsHint: 'What you asked for',
         needsWaitingHint: '{n} waiting for you',
         needsWorkingHint: '{n} in progress',
+        needsTotalHint: '{n} cards',
         needsSub: 'Everything you asked the team for, as cards on a board, and how far each got. File one with New card, or ask the Product Manager in the chat.',
         needsYou: 'Waiting for you',
         needsYouEmpty: 'Nothing waits for you.',
@@ -13622,6 +13624,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsHint: '你提的每件事',
         needsWaitingHint: '{n} 个等你处理',
         needsWorkingHint: '{n} 个进行中',
+        needsTotalHint: '{n} 张卡',
         needsSub: '你交给团队的每件事都是看板上的一张卡，写清要什么、做到哪一步了。点「新建卡片」，或在聊天里交给产品经理。',
         needsYou: '等你处理',
         needsYouEmpty: '没有要你处理的事。',
