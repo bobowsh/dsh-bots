@@ -2454,7 +2454,11 @@ export function apply(ctx, config, deps = {}) {
     // Its isolated worktree, from real git (Bots 0.27): path, branch, base, dirty, commits ahead.
     const worktree = worktreeViewOf(t.worktree ?? null);
     const branch = worktree && worktree.isolated !== false && worktree.branch ? worktree.branch : p.dir ? gitBranchOf(p.dir) : '';
-    return { id: p.id, key: p.key, name: p.name, dir: p.dir || '', branch, worktree };
+    // The recorded branch the worktree was created on (`task/<id>`) is the authoritative name for the
+    // task page: a worktree left on a detached HEAD reports a commit sha as its live branch, but it still
+    // belongs to that branch. Send it explicitly so the panel never shows a sha as "current branch".
+    const branchName = t.worktree && t.worktree.isolated !== false && t.worktree.branch ? t.worktree.branch : '';
+    return { id: p.id, key: p.key, name: p.name, dir: p.dir || '', branch, branchName, worktree };
   }
   /**
    * "What was asked", kept current (Bots 0.27): the task's own text followed by the person's later
