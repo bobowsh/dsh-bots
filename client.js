@@ -3466,6 +3466,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
     const NEEDS_YOU = ['question', 'failed', 'stalled'];
     const FINISHED = ['done', 'stopped', 'canceled'];
+    // A task the person can cancel from its row: only the plainly open stages. `failed` is left out of the
+    // row's quick action because a row cannot tell an ended failure from an open (blocked) one; the task
+    // page offers Cancel for every open task, including an open one whose last report is blocked.
+    const CANCELABLE_STAGES = ['queued', 'working', 'question', 'stalled'];
     const STAGE_COLOR = { question: C.warn, failed: C.error, stalled: C.warn, queued: C.muted, working: C.ok, done: C.label, stopped: C.muted, canceled: C.muted };
     const REPORT_STATUSES = ['progress', 'done', 'blocked', 'question'];
     // `note` is the person's own addition on a task page (Bots 0.27), shown in the reports timeline.
@@ -3796,7 +3800,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // While its conversation runs, the last line says what it does now.
       const live = row.stage === 'working' ? liveTask(row.id) ?? (row.activity && typeof row.activity === 'object' ? row.activity : null) : null;
       // An open task can be canceled from its row too, with the same confirmation as on its page.
-      const canCancel = Boolean(onCancel) && !FINISHED.includes(row.stage);
+      const canCancel = Boolean(onCancel) && CANCELABLE_STAGES.includes(row.stage);
       return h(WithOpenTask, { t, env, toast, sessionId: row.sessionId, id: row.id }, h(
         'div',
         { style: { display: 'flex', alignItems: 'stretch', gap: 4 } },
@@ -12382,6 +12386,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         need_failed: 'Not done',
         need_done: 'Done',
         need_stopped: 'Dropped',
+        // `canceled`: every task of the card was canceled on purpose (DB-37); keeps it apart from a card the
+        // person simply gave up on (`stopped` → "Dropped").
         need_canceled: 'Canceled',
         needWorkingOf: '{done}/{total} done',
         needSomeFailed: '{n} of its tasks did not get done',
@@ -13702,6 +13708,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         need_failed: '没做成',
         need_done: '已完成',
         need_stopped: '已取消',
+        // 中文里「放弃整张需求」(stopped) 与「任务被全部取消」(canceled) 都用「已取消」；英文用 Dropped / Canceled 区分。
+        // 任务卡片上的阶段徽标另有区分：stage_stopped「已停止」 vs stage_canceled「已取消」。
         need_canceled: '已取消',
         needWorkingOf: '完成 {done}/{total}',
         needSomeFailed: '其中 {n} 项没做成',

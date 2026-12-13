@@ -2678,11 +2678,11 @@ export function apply(ctx, config, deps = {}) {
   const afterOf = (n) => (n?.after ?? []).map((id) => needs.get(id)).filter((x) => x && x.id !== n.id);
   /**
    * Where a card's wait stands: `ready` when every card it waits for is done, `stuck` when one of them
-   * will not get done (dropped, or ended without a result), else `waiting`; and those cards with their status.
+   * will not get done (dropped, canceled, or ended without a result), else `waiting`; and those cards with their status.
    */
   function afterState(n) {
     const list = afterOf(n).map((x) => ({ need: x, status: needStatusOf(x).status }));
-    const state = list.every((x) => x.status === 'done') ? 'ready' : list.some((x) => x.status === 'stopped' || x.status === 'failed') ? 'stuck' : 'waiting';
+    const state = list.every((x) => x.status === 'done') ? 'ready' : list.some((x) => x.status === 'stopped' || x.status === 'failed' || x.status === 'canceled') ? 'stuck' : 'waiting';
     return { state, list };
   }
   /** What a card that waited reads when it starts: each card it waited for, and the start of what that delivered. */
@@ -2819,9 +2819,9 @@ export function apply(ctx, config, deps = {}) {
       createdAt: n.createdAt,
       updatedAt,
       ...(s.endedAt ? { endedAt: s.endedAt } : {}),
-      // When a done or dropped card finished, for the board to order them by: a change after that (its tasks
+      // When a done, dropped or canceled card finished, for the board to order them by: a change after that (its tasks
       // archived, a new title) does not move it. Marked done or dropped by hand, then; else when its tasks ended.
-      ...(s.status === 'done' || s.status === 'stopped' ? { finishedAt: n.closed?.at || s.endedAt || updatedAt } : {}),
+      ...(s.status === 'done' || s.status === 'stopped' || s.status === 'canceled' ? { finishedAt: n.closed?.at || s.endedAt || updatedAt } : {}),
       ...(n.closed ? { closed: n.closed } : {}),
       ...(n.archivedAt ? { archivedAt: n.archivedAt } : {}),
     };
@@ -5820,8 +5820,9 @@ export function apply(ctx, config, deps = {}) {
         let next = t;
         let said = '';
         if (action === 'cancel') {
+          const openChildren = tickets.children(t.id).filter((c) => !c.ended).length;
           next = cancelTicket(t, { by });
-          said = `Canceled task ${t.id} (${bot})${tickets.children(t.id).length ? ' and its open sub-tasks' : ''}.`;
+          said = `Canceled task ${t.id} (${bot})${openChildren ? ` and its ${openChildren} open sub-task${openChildren > 1 ? 's' : ''}` : ''}.`;
         } else if (action === 'stop' || action === 'close') {
           next = endTicket(t, { by, outcome: action === 'stop' ? 'stopped' : 'done' });
           said = action === 'stop' ? `Stopped task ${t.id} (${bot}).` : `Closed task ${t.id} (${bot}) as done.`;

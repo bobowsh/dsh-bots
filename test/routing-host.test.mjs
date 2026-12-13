@@ -3187,6 +3187,27 @@ test('waiting cards: a card in To do waits for others and starts by itself with 
 
 // --- the board's filters and its archive ------------------------------------------------------------
 
+test('cancel on a card\'s task: the card turns canceled with a finishedAt, and a card waiting on it becomes stuck', async () => {
+  const env = boardBoot();
+  const { api } = env;
+  await api.request('POST', '/projects/save', { project: { name: 'One-person company', key: 'OPC' } });
+  const upstream = await api.request('POST', '/needs/create', { title: 'Upstream', projectId: 'OPC', assignee: '@scout' });
+  const downstream = await api.request('POST', '/needs/create', { title: 'Downstream', projectId: 'OPC', after: [upstream.id] });
+  const task = api.tickets.get(upstream.tickets[0].id);
+  assert.ok(task && task.sessionId, 'the upstream card has a running task');
+  // The person cancels that task (the same route the panel's Cancel button posts to).
+  await api.request('POST', `/tickets/${task.id}/cancel`, {});
+  await tick();
+  await settle();
+  const up = await api.request('GET', `/needs/${upstream.id}`);
+  assert.equal(up.status, 'canceled', 'a card whose every task was canceled reads canceled');
+  assert.ok(up.finishedAt, 'a canceled card carries a finishedAt so the board can order it');
+  // A card waiting on the canceled one will never start: it is stuck, not merely waiting.
+  const down = await api.request('GET', `/needs/${downstream.id}`);
+  assert.deepEqual([down.status, down.afterStuck, down.after[0].status], ['todo', true, 'canceled']);
+  env.dispose();
+});
+
 test('board filters: by the day a card was filed, by words in its number, title or description, with the project; a match past the first page is found', async () => {
   // Days of the local calendar, as the panel sends them.
   const day = (y, m, d, ...time) => new Date(y, m - 1, d, ...time).getTime();
