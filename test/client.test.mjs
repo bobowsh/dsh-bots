@@ -390,7 +390,7 @@ const NEEDS = [
   { id: 'ntodo0001', title: 'Pricing page', ref: 'OPC-2', projectId: 'pjopc00001', number: 2, status: 'todo', after: [{ id: 'nworking1', ref: 'OPC-1', title: 'Q3 competitor pricing table', status: 'working' }], done: 0, total: 0, bots: [], via: 'board', asked: 'Pricing page', createdAt: Date.now() - 9 * 24 * 60 * MIN, updatedAt: Date.now() - 9 * 24 * 60 * MIN },
 ];
 // The projects cards are filed under (Bots 0.12), as GET /projects lists them.
-const PROJECTS = [{ id: 'pjopc00001', key: 'OPC', name: 'One-person company', brief: 'Ship weekly.', dir: '/Users/me/opc', next: 3, counts: { todo: 1, working: 1, waiting: 0, done: 0, stopped: 0 } }];
+const PROJECTS = [{ id: 'pjopc00001', key: 'OPC', name: 'One-person company', brief: 'Ship weekly.', dir: '/Users/me/opc', branch: 'main', next: 3, counts: { todo: 1, working: 1, waiting: 0, done: 0, stopped: 0 } }];
 const NEED_DETAIL = {
   nwaiting1: {
     auto: true,
@@ -5870,6 +5870,62 @@ test('projects view: a project is created, changed and removed from the view; re
   await v.rerender();
   assert.deepEqual(v.posts.find((p) => p.path.endsWith('/projects/delete')).body, { id: 'pjopc00001' });
   v.hooks.runCleanups();
+});
+
+test('projects view: the project shows the branch its folder has checked out, or that it is no git repository', async () => {
+  const v = await openView('data-dsh-bots-projects-entry');
+  const branchFact = () => findAll(v.tree, (n) => n.props['data-dsh-bots-project-branch'])[0];
+  assert.equal(branchFact().props['data-dsh-bots-project-branch'], 'main');
+  assert.equal(collect(branchFact()).join(''), 'main');
+  assert.match(collect(v.tree).join(' '), /Branch/);
+  // A folder that is no git repository says so, and a project without a folder says so too.
+  const kept = PROJECTS[0];
+  PROJECTS[0] = { ...kept, branch: '' };
+  try {
+    await v.rerender();
+    assert.equal(branchFact().props['data-dsh-bots-project-branch'], 'none');
+    assert.equal(collect(branchFact()).join(''), 'Not a git repository');
+  } finally {
+    PROJECTS[0] = kept;
+  }
+  v.hooks.runCleanups();
+});
+
+test('projects view: the rail tile carries what the projects hold queued and under way, as colour-coded badges, and never wraps', async () => {
+  await withTaskState({ state: { needs: { waiting: 0, working: 2, todo: 3, total: 5 } } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const tile = findAll(v.tree, (n) => n.props['data-dsh-bots-projects-entry'])[0];
+    // Both counts sit beside the name as the same colour-coded bubbles as the requests/tasks tiles: amber
+    // for queued (To do), green for under way; each with its own Chinese-only tooltip and no glyph.
+    const todo = findAll(tile, (n) => n.props['data-dsh-bots-projects-todo'] !== undefined)[0];
+    const working = findAll(tile, (n) => n.props['data-dsh-bots-projects-working'] !== undefined)[0];
+    assert.equal(todo.props['data-dsh-bots-projects-todo'], 3);
+    assert.equal(todo.props.title, '3 个排队');
+    assert.equal(collect(todo).join(''), '3', 'a colour bubble draws only the number, no emoji');
+    assert.equal(working.props['data-dsh-bots-projects-working'], 2);
+    assert.equal(working.props.title, '2 个正在开发');
+    assert.equal(collect(working).join(''), '2');
+    assert.match(todo.props.style.background, /state-warn-primary/, 'queued is amber');
+    assert.match(working.props.style.background, /state-success-primary/, 'under way is green');
+    assert.notEqual(todo.props.style.background, working.props.style.background);
+    // The name and the counts are one line: nothing wraps, the name gives way instead.
+    const names = findAll(tile, (n) => n.type === 'span' && n.props.style?.whiteSpace === 'nowrap');
+    assert.ok(names.length, 'the tile name never wraps');
+    // The tile's own tooltip keeps both languages and says what the counts are.
+    assert.match(tile.props.title, /^Projects · 3 waiting to start · 2 under way$/);
+    v.hooks.runCleanups();
+  });
+});
+
+test('projects view: with nothing queued or under way the tile shows no counts, as the badges do', async () => {
+  await withTaskState({ state: { needs: { waiting: 0, working: 0, todo: 0 } } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const tile = findAll(v.tree, (n) => n.props['data-dsh-bots-projects-entry'])[0];
+    assert.equal(findAll(tile, (n) => n.props['data-dsh-bots-projects-todo'] !== undefined).length, 0);
+    assert.equal(findAll(tile, (n) => n.props['data-dsh-bots-projects-working'] !== undefined).length, 0);
+    assert.equal(tile.props.title, 'Projects · Manage projects and what is filed under them');
+    v.hooks.runCleanups();
+  });
 });
 
 test('board: a card in To do shows its reference and description, starts with whoever is chosen, moves between projects and is marked done', async () => {

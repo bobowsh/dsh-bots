@@ -1662,8 +1662,24 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 ],
               })
             : null,
-          // The projects the cards and tasks are filed under (Bots 0.30): their own view.
-          onProjects ? h(NavTile, { icon: Icon.folder(15), label: t('projects'), hint: t('projectsNavHint'), active: view === 'projects', attr: 'data-dsh-bots-projects-entry', onClick: onProjects }) : null,
+          // The projects the cards and tasks are filed under (Bots 0.30): their own view, with what the
+          // projects hold queued and under way beside it — the person's call to see both at a glance.
+          onProjects
+            ? h(NavTile, {
+                icon: Icon.folder(15),
+                label: t('projects'),
+                hint: needsTodo > 0 || needsWorking > 0 ? [needsTodo > 0 ? t('projectsTodoHint', { n: needsTodo }) : '', needsWorking > 0 ? t('projectsWorkingHint', { n: needsWorking }) : ''].filter(Boolean).join(' · ') : t('projectsNavHint'),
+                active: view === 'projects',
+                attr: 'data-dsh-bots-projects-entry',
+                onClick: onProjects,
+                extra: [
+                  // The green badge for what is under way and the amber one for queued (To do), in the same
+                  // colour-coded bubbles as the requests and tasks tiles. 0 is hidden, as on the requests tile.
+                  h(NeedCountChip, { kind: 'working', n: needsWorking, label: chipTitle('working', needsWorking, '正在开发'), attr: 'data-dsh-bots-projects-working' }),
+                  h(NeedCountChip, { kind: 'todo', n: needsTodo, label: chipTitle('todo', needsTodo, '排队'), attr: 'data-dsh-bots-projects-todo' }),
+                ],
+              })
+            : null,
           h(NavTile, { icon: Icon.activity(15), label: t('activity'), hint: t('activityHint', { n: messageCount ?? 0 }), active: view === 'activity', attr: 'data-dsh-bots-activity', onClick: onActivity }),
           onUsage ? h(NavTile, { icon: Icon.chart(15), label: t('usage'), hint: t('usageHint', { tokens: fmtNum(bots.reduce((n, b) => n + (Number(b.usageToday) || 0), 0)) }), active: view === 'usage', attr: 'data-dsh-bots-usage-entry', onClick: onUsage }) : null,
           onMemory ? h(NavTile, { icon: Icon.brain(15), label: t('navMemory'), hint: `${t('teamMemoryTitle')} · ${t('teamMemoryHint', { n: teamNotes ?? 0 })}`, active: view === 'memory', attr: 'data-dsh-bots-memory-entry', onClick: onMemory }) : null,
@@ -4803,6 +4819,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           fact(t('projectKey'), h(CardRef, { text: project.key })),
           fact(t('projectDir'), project.dir ? h('span', { className: 'dshb-mono' }, project.dir) : h('span', { style: { color: C.faint } }, t('projectNoDir'))),
           fact(t('projectRepo'), project.repo ? h(ExtLink, { href: repoUrl(project.repo) }, project.repo) : h('span', { style: { color: C.faint } }, '—')),
+          // What its folder has checked out now (Bots 0.30): a branch, a detached HEAD's commit, or no git repository.
+          project.dir
+            ? fact(
+                t('projectBranch'),
+                project.branch
+                  ? h('span', { className: 'dshb-mono', 'data-dsh-bots-project-branch': project.branch }, project.detached ? t('projectBranchDetached', { id: project.branch }) : project.branch)
+                  : h('span', { 'data-dsh-bots-project-branch': 'none', style: { color: C.faint } }, t('projectBranchNone')),
+              )
+            : fact(t('projectBranch'), h('span', { 'data-dsh-bots-project-branch': 'none', style: { color: C.faint } }, t('projectBranchNone'))),
           project.brief ? fact(t('projectBrief'), h('span', { style: { whiteSpace: 'pre-wrap' } }, project.brief)) : null,
         ),
         h(
@@ -12941,6 +12966,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectReturnMainFf: 'The project folder is back on main, fast-forwarded to origin/main.',
         projectReturnMainRefused: 'Not returned to main: {reason}. Nothing was forced.',
         projectsNavHint: 'Manage projects and what is filed under them',
+        projectsTodoHint: '{n} waiting to start',
+        projectsWorkingHint: '{n} under way',
+        projectBranch: 'Branch',
+        projectBranchNone: 'Not a git repository',
+        projectBranchDetached: '{id} (detached HEAD)',
         projectSelectOne: 'Pick a project to see the cards and tasks filed under it.',
         projectNeeds: 'Cards',
         projectNeedsHint: 'Requests filed under this project; open one to see its tasks.',
@@ -14286,6 +14316,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectReturnMainFf: '项目主目录已切回 main，并快进到 origin/main。',
         projectReturnMainRefused: '未归位到 main：{reason}。没有强切。',
         projectsNavHint: '管理项目和归在它下面的卡片与任务',
+        projectsTodoHint: '{n} 个排队',
+        projectsWorkingHint: '{n} 个正在开发',
+        projectBranch: '当前分支',
+        projectBranchNone: '非 git 仓库',
+        projectBranchDetached: '{id}（游离 HEAD）',
         projectSelectOne: '选一个项目，查看归在它下面的需求卡和任务卡。',
         projectNeeds: '需求卡',
         projectNeedsHint: '归在这个项目下的需求卡，点开可看它的任务。',
