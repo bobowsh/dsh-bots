@@ -5225,6 +5225,19 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           : v.board
             ? viaBadge(t, 'board', '')
             : t('fromPanel');
+      // The card (requirement) this task serves, as a tracking row in the project card: its number and
+      // title, the whole line linking to the card's page. The server resolves the need id to number/title
+      // (needs.json), so the page never guesses. No linked card shows "no requirement" instead of an empty row.
+      const need = v.need && typeof v.need === 'object' && typeof v.need.id === 'string' ? v.need : null;
+      const needFact = fact(
+        t('taskNeed'),
+        need
+          ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-ticket-need': need.id, title: str(need.title), onClick: () => navigate(null, 'needs', need.id), style: { fontSize: SMALL, display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap', minWidth: 0, textAlign: 'left' } },
+              need.ref ? h('span', { style: { fontWeight: 600, flex: 'none' } }, str(need.ref)) : null,
+              h('span', { style: { minWidth: 0, wordBreak: 'break-word' } }, str(need.title)))
+          : h('span', { 'data-dsh-bots-ticket-need-none': true, style: { color: C.faint } }, t('taskNeedNone')),
+        'need',
+      );
       return h(
         'div',
         { 'data-dsh-bots-ticket': id, 'data-stage': stage, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
@@ -5300,6 +5313,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                       'div',
                       { className: 'dshb-card', 'data-dsh-bots-ticket-project': v.project.key || 'project', 'data-dsh-bots-ticket-worktree': wtMark, style: { display: 'flex', flexDirection: 'column', gap: 7 } },
                       fact(t('taskProjectName'), h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, str(v.project.name)), v.project.key ? h('span', { style: { fontSize: TINY, color: C.faint } }, v.project.key) : null), 'project-name'),
+                      needFact,
                       notIsolated ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'not-isolated', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeNotIsolated')) : null,
                       wt && wt.removed ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'removed', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeRemoved')) : null,
                       fact(
@@ -5328,7 +5342,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                       showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeAhead'), ahead !== '' ? h('span', { className: 'dshb-mono' }, ahead) : h('span', { style: { color: C.faint } }, t('taskWorktreeAheadUnknown')), 'worktree-ahead') : null,
                     );
                   })()
-                : h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-project': 'none', style: { fontSize: SMALL, color: C.faint } }, t('taskNoProject')),
+                : h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-project': 'none', style: { display: 'flex', flexDirection: 'column', gap: 7 } }, h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskNoProject')), needFact),
             ),
             str(v.text).trim() ? h(Section, { title: t('taskAsked'), titleColor: C.primary }, h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-text': true, style: { display: 'flex', flexDirection: 'column', gap: 8 } }, h(Clamp, { t, text: v.text, lines: 8, style: { fontSize: SMALL } }), h(MessageImages, { t, images: imagesOf(v), max: 120 }), h(MessageFiles, { files: filesOf(v) }))) : null,
             h(
@@ -12560,6 +12574,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskFactUpdated: 'Last update',
         taskProject: 'Project',
         taskProjectName: 'Project',
+        taskNeed: 'Requirement',
+        taskNeedNone: 'No requirement',
         taskWorkdir: 'Folder',
         taskWorkdirUnknown: '(not set)',
         taskWorktreePath: 'Working tree:',
@@ -13874,6 +13890,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskFactUpdated: '最近更新',
         taskProject: '项目信息',
         taskProjectName: '项目名称',
+        taskNeed: '需求',
+        taskNeedNone: '无需求',
         taskWorkdir: '工作目录',
         taskWorkdirUnknown: '（未设置）',
         taskWorktreePath: '工作树：',

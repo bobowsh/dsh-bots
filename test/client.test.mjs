@@ -3178,6 +3178,80 @@ test('tasks: a project folder that is no git repository shows as not isolated, w
   }
 });
 
+test('tasks: the project card shows the linked requirement (number + title) as a clickable row', async () => {
+  const original = TICKET_DETAIL.tquestion.need;
+  TICKET_DETAIL.tquestion.need = { id: 'nworking1', title: 'Q3 competitor pricing table', ref: 'OPC-1' };
+  try {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext();
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tquestion');
+    await rerender();
+    // The requirement row lives in the same card as the project information (not its own block).
+    const projectCard = findAll(tree, (n) => n.props['data-dsh-bots-ticket-project'] === 'OPC')[0];
+    const needFact = findAll(projectCard, (n) => n.props['data-dsh-bots-ticket-fact'] === 'need');
+    assert.equal(needFact.length, 1, 'requirement row inside the project card');
+    assert.match(collect(needFact[0]).join(' '), /Requirement/);
+    // Number and title in one clickable line.
+    const link = findAll(tree, (n) => n.props['data-dsh-bots-ticket-need'] === 'nworking1')[0];
+    assert.ok(link, 'the requirement is a link');
+    assert.equal(link.type, 'button');
+    assert.match(collect(link).join(' '), /OPC-1/);
+    assert.match(collect(link).join(' '), /Q3 competitor pricing table/);
+    // The whole row jumps to the requirement's page.
+    link.props.onClick();
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1').length, 1, 'opens the requirement page');
+    hooks.runCleanups();
+  } finally {
+    if (original === undefined) delete TICKET_DETAIL.tquestion.need;
+    else TICKET_DETAIL.tquestion.need = original;
+  }
+});
+
+test('tasks: a task with no linked requirement says "No requirement" in the project card', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tquestion');
+  await rerender();
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-need']).length, 0, 'no requirement link');
+  const none = findAll(tree, (n) => n.props['data-dsh-bots-ticket-need-none'] === true);
+  assert.equal(none.length, 1, 'the empty-state row');
+  assert.match(collect(none[0]).join(' '), /No requirement/);
+  hooks.runCleanups();
+});
+
 test('tasks: a bot page lists its open tasks and links to all of them', async () => {
   await withTaskState(TASK_COUNTS, async () => {
     const v = await openTab('tasks', 'bot-b');
