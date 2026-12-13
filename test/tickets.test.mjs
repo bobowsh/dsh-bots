@@ -190,6 +190,24 @@ test('reports: blocked fails until answered, any report clears a nudge or stall,
   assert.equal(t.reports.at(-1).text, 'late');
 });
 
+test('supplements: a person’s additions keep text and time in order, blank ones are ignored, and they persist', () => {
+  const { dir, tickets } = fresh();
+  const t = tickets.create({ text: 'Plan the launch', botId: 'bot-b' });
+  assert.equal(t.supplements, undefined, 'no supplements before anyone writes');
+  tickets.addSupplement(t.id, { text: 'First addition.', at: 111 });
+  tickets.addSupplement(t.id, { text: '   ' }); // blank: nothing kept
+  tickets.addSupplement(t.id, { text: 'Second addition.' });
+  assert.deepEqual(t.supplements.map((s) => s.text), ['First addition.', 'Second addition.']);
+  assert.equal(t.supplements[0].at, 111, 'a given time is kept');
+  assert.ok(t.supplements[1].at > 0, 'otherwise it is written now');
+  const long = tickets.addSupplement(t.id, { text: 'x'.repeat(30_000) });
+  assert.equal(long.supplements.at(-1).text.length, 20_000, 'text is capped');
+  assert.equal(tickets.addSupplement('tnope0000', { text: 'x' }), undefined, 'unknown ticket');
+  // Written to disk whole, and read back.
+  const again = createTickets(dir).get(t.id);
+  assert.deepEqual(again.supplements.map((s) => s.text), ['First addition.', 'Second addition.', 'x'.repeat(20_000)]);
+});
+
 test('end: by and outcome are checked; the newest end wins; a failure keeps its error', () => {
   const { tickets } = fresh();
   const t = tickets.create({ text: 'Crawl the docs', botId: 'bot-b' });

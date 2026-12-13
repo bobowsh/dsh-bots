@@ -324,7 +324,11 @@ const TICKET_DETAIL = {
     text: 'Draw two logo options and ask Kada which one he prefers.',
     sessionId: 'ticket-tquestion',
     project: { id: 'pjopc00001', key: 'OPC', name: 'One-person company', dir: '/Users/me/opc', branch: 'main' },
-    userMessages: [{ at: Date.now() - 90 * MIN, text: '请画两个 logo 方案，蓝色或绿色？' }],
+    // The person's own additions on the task page: they join the reports timeline as "note" entries.
+    supplements: [
+      { at: Date.now() - 10 * MIN, text: 'Also make it square.' },
+      { at: Date.now() - 5 * MIN, text: 'Blue, please — it matches our brand.' },
+    ],
     origin: { threadKey: 'telegram:tg:42', via: 'telegram', who: 'Kada', label: 'Telegram · Kada' },
     threads: [{ key: 'telegram:tg:42', kind: 'telegram', label: 'Telegram · Kada' }],
     parentId: 'tworking1',
@@ -2934,8 +2938,8 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   assert.match(fact('from'), /Telegram · Kada/);
   assert.doesNotMatch(fact('from'), /Kada .*Kada/, 'who is not repeated when the label has it');
   assert.match(text, /Draw two logo options/);
-  // Reports newest first, rendered like bot replies (Markdown).
-  assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-bots-report-item']).map((n) => n.props['data-dsh-bots-report-item']), ['question', 'progress']);
+  // One time-ordered timeline: the person's additions ("note") sit between the reports.
+  assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-bots-report-item']).map((n) => n.props['data-dsh-bots-report-item']), ['progress', 'note', 'note', 'question']);
   assert.ok(findAll(tree, (n) => n.type === 'strong' && collect(n).join('') === 'Blue').length === 1);
   // Usage: the Host's totals, and the number of runs.
   const tile = (attr) => collect(findAll(tree, (n) => n.props['data-dsh-bots-tile'] === attr)[0]).join(' ');
@@ -3005,7 +3009,7 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   await rerender();
   text = collect(tree).join(' ');
   assert.match(text, /Connection refused \(3 tries\)\./);
-  assert.equal(fact('from'), 'From The Bots panel', 'the panel in words of the page, not the Host');
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'from').length, 0, 'no 来源 label for a panel task');
   assert.doesNotMatch(text, /the user/);
   assert.match(text, /No model calls yet\./);
   assert.match(text, /No report yet\. Bob reports when it is done, stuck, or has a question\./);
@@ -3016,7 +3020,7 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   hooks.runCleanups();
 });
 
-test('tasks: the detail shows the project, the person\'s own message, and a process that unfolds', async () => {
+test('tasks: the detail shows the project, the person\'s additions in the timeline, and a process that unfolds', async () => {
   const { exports, hooks } = await loadClient({ primitives: nativePrimitives() });
   const { ctx, seen } = fakeContext();
   exports.apply(ctx);
@@ -3043,8 +3047,16 @@ test('tasks: the detail shows the project, the person\'s own message, and a proc
   assert.match(projectFact('project-name'), /One-person company/);
   assert.match(projectFact('project-dir'), /\/Users\/me\/opc/);
   assert.match(projectFact('project-branch'), /main/);
-  // The person's own message is on the page, beside the reports.
-  assert.match(collect(findAll(tree, (n) => n.props['data-dsh-bots-user-message'])[0]).join(' '), /画两个 logo/);
+  // The reports timeline is time-ordered; the person's additions appear as "note" entries, the one
+  // that led to the question sitting just above it. The newest entry is last and marked latest.
+  const items = findAll(tree, (n) => n.props['data-dsh-bots-report-item']);
+  assert.deepEqual(items.map((n) => n.props['data-dsh-bots-report-item']), ['progress', 'note', 'note', 'question']);
+  assert.equal(items.at(-1).props['data-latest'], 'true');
+  assert.match(collect(tree).join(' '), /Also make it square\./);
+  assert.match(collect(tree).join(' '), /Blue, please/);
+  // Neither the old "your message" block nor a separate "supplements" block is rendered.
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-user-message']).length, 0);
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-supplements']).length, 0);
 
   // A working task: its process is folded, then unfolds with the real steps, then folds again.
   click(tree, 'data-dsh-bots-tasks-back');
@@ -3052,6 +3064,7 @@ test('tasks: the detail shows the project, the person\'s own message, and a proc
   click(tree, 'data-dsh-bots-task', 'tworking1');
   await rerender();
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0, 'folded at first');
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-report-item'] === 'note').length, 0, 'no note entries when the person added nothing');
   click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
   await rerender();
   const [box] = findAll(tree, (n) => n.props['data-dsh-bots-process'] === 'tworking1');
@@ -3245,12 +3258,13 @@ test('requests: everything said about a request shows beside its page, oldest fi
   w.hooks.runCleanups();
 });
 
-test('tasks: the latest report comes first and reads in full, older ones fold; related tasks open their own conversations; a card\'s task keeps the message in the dispatcher\'s chat', async () => {
+test('tasks: the timeline reads oldest first, the newest report reads in full and older ones fold; related tasks open their own conversations; a card\'s task keeps the message in the dispatcher\'s chat', async () => {
   const saved = TICKET_DETAIL.tquestion;
   const lines = (word) => Array.from({ length: 20 }, (_, i) => `${word} ${i + 1}`).join('\n');
   TICKET_DETAIL.tquestion = {
     ...saved,
     need: { id: 'nwaiting1', title: 'A logo for the launch' },
+    supplements: [],
     reports: [
       { at: Date.now() - 30 * MIN, status: 'progress', text: lines('Older step') },
       { at: Date.now() - 2 * MIN, status: 'question', text: lines('Latest line') },
@@ -3261,12 +3275,12 @@ test('tasks: the latest report comes first and reads in full, older ones fold; r
     click(v.tree, 'data-dsh-bots-task', 'tquestion');
     await v.rerender();
     const items = findAll(v.tree, (n) => n.props['data-dsh-bots-report-item']);
-    assert.deepEqual(items.map((n) => [n.props['data-dsh-bots-report-item'], n.props['data-latest']]), [['question', 'true'], ['progress', undefined]]);
+    assert.deepEqual(items.map((n) => [n.props['data-dsh-bots-report-item'], n.props['data-latest']]), [['progress', undefined], ['question', 'true']]);
     const folded = (n) => findAll(n, (x) => x.props['data-dsh-bots-folded'] === 'true').length;
-    assert.equal(folded(items[0]), 0, 'the latest reads in full');
-    assert.match(collect(items[0]).join(' '), /Latest line 20 Show less/);
-    assert.equal(folded(items[1]), 1, 'an older one folds');
-    assert.match(collect(items[1]).join(' '), /Show more/);
+    assert.equal(folded(items[1]), 0, 'the newest reads in full');
+    assert.match(collect(items[1]).join(' '), /Latest line 20 Show less/);
+    assert.equal(folded(items[0]), 1, 'an older one folds');
+    assert.match(collect(items[0]).join(' '), /Show more/);
     // The parent and the sub-task: each opens its own conversation from beside its card.
     click(v.tree, 'data-dsh-bots-task-open', 'tworking1');
     click(v.tree, 'data-dsh-bots-task-open', 'tqueued01');
