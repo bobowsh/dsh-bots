@@ -1768,12 +1768,13 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
     assert.equal(nav.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
     const tiles = findAll(nav, (n) => n.type === 'button');
     assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Requests', 'Tasks', 'Activity', 'Usage', 'Memory', 'Apps', 'Hire']);
-    // Under way, not waiting for you: a filled-dot count, no red badge, nothing in To do.
+    // Under way, not waiting for you: the 🏃 count, no red badge, nothing in To do.
     const requests = tiles[0];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0);
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-working-count'])[0].props['data-dsh-bots-need-working-count'], 2);
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-todo-count']).length, 0, 'nothing in To do');
-    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-nav-count'])[0].props['data-dsh-bots-nav-count'], 2);
+    // No third number on the tile any more: the board's total is told in the tooltip only (issue #38).
+    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-nav-count']).length, 0);
     assert.equal(requests.props.title, 'Requests · 2 in progress · 2 cards');
     v.hooks.runCleanups();
   });
@@ -1787,7 +1788,6 @@ test('0.16.1: the Requests tile counts the board, To do cards included, and spli
     assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0, 'nothing waits for you');
     assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-todo-count'])[0].props['data-dsh-bots-need-todo-count'], 5);
     assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-working-count']).length, 0, 'nothing under way');
-    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-nav-count'])[0].props['data-dsh-bots-nav-count'], 5);
     assert.equal(entry.props.title, 'Requests · 5 to do · 5 cards');
     v.hooks.runCleanups();
   });
@@ -1805,9 +1805,29 @@ test('0.16.1: the Requests tile shows To do and under way side by side with thei
     assert.deepEqual([todoChip.props.title, workingChip.props.title], ['3 个待办', '2 个正在开发']);
     assert.match(collect(todoChip).join(''), /^⏳3$/);
     assert.match(collect(workingChip).join(''), /^🏃2$/);
-    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-nav-count'])[0].props['data-dsh-bots-nav-count'], 6);
     assert.equal(entry.props.title, 'Requests · 3 to do · 2 in progress · 6 cards');
     v.hooks.runCleanups();
+  });
+});
+
+test('0.16.1: the Requests tile shows only the two counts; the board\'s total stays in its tooltip (issue #38)', async () => {
+  await withTaskState({ state: { needs: { waiting: 0, todo: 3, working: 2, total: 6 } }, ...TASK_COUNTS }, async () => {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext({});
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    // The host's own t: the Chinese dictionary, as the person's panel runs it.
+    const zh = (key, vars) => (seen.locale?.dict?.zh ?? {})[key]?.replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k] ?? `{${k}}`)) ?? key;
+    const tree = await renderSettled(panel, { t: zh }, hooks);
+    const entry = findAll(tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
+    // 「需求」 keeps its whole word beside the two counts, and no third number is drawn on the tile.
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-todo-count'])[0].props['data-dsh-bots-need-todo-count'], 3);
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-working-count'])[0].props['data-dsh-bots-need-working-count'], 2);
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-nav-count']).length, 0, 'no total number on the tile');
+    // The total is still told, in the tooltip.
+    assert.equal(entry.props.title, '需求 · 3 个待办 · 2 个正在开发 · 6 张卡');
+    hooks.runCleanups();
   });
 });
 

@@ -1439,13 +1439,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         'button',
         { type: 'button', className: 'dshb-row dshb-navtile', 'data-active': active, [attr]: true, title: hint ? `${label} · ${hint}` : label, 'aria-label': hint ? `${label} · ${hint}` : label, onClick },
         h('span', { style: { color: C.label, display: 'inline-flex', flex: 'none' } }, icon),
-        // The tile's own size and spacing stay as they were: the name keeps its place, the counts come right after
-        // it, and the room that is left (the name used to fill it) keeps the right-hand number where it was.
-        h('span', { style: { flex: extraNodes.length ? 'none' : 1, minWidth: 0, fontWeight: 600, whiteSpace: 'nowrap' } }, label),
-        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 2, flex: '0 1 auto', minWidth: 0, overflow: 'hidden' } }, ...extraNodes) : null,
-        extraNodes.length ? h('span', { style: { flex: 1, minWidth: 0 } }) : null,
-        // A half-width tile fits one right-hand number: what waits for you wins, else the board's total.
-        badge > 0 ? h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr }) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
+        // The counts keep their whole number (never cut to a sliver); a name too long for the room left shortens
+        // instead — an ellipsis on one line, never a wrap — with its full words in the tile's tooltip. 「需求」 always
+        // fits beside them, so the Chinese panel never sees an ellipsis.
+        h('span', { style: { flex: extraNodes.length ? '0 1 auto' : 1, minWidth: 0, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, label),
+        // The counts hug the name, taking back most of the tile's own gap so the icons sit right beside the word.
+        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 0, flex: 'none', marginLeft: -8 } }, ...extraNodes) : null,
+        // The right-hand number (or the red badge) keeps to the tile's right edge without a spacer of its own: one
+        // element fewer in the row leaves the name more room, and nothing about the tile's size or padding changes.
+        badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
     };
     function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, attention = 0, openTasks = 0, onNeeds, needCounts = {} }) {
@@ -1617,9 +1619,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 badge: needsWaiting,
                 badgeLabel: t('needsWaitingHint', { n: needsWaiting }),
                 badgeAttr: 'data-dsh-bots-needs-badge',
-                // The right slot holds one number on a half-width tile: what waits for you wins, else the board's total.
-                count: needsTotal,
-                countLabel: t('needsTotalHint', { n: needsTotal }),
+                // No third number on the tile: the board's total stays in the tooltip (the two counts are what the
+                // person reads here), and the red badge takes the right edge when something waits for them.
                 extra: [
                   // Their own tooltips are Chinese only (the person's call); the tile's keeps the panel's two languages.
                   h(NeedCountChip, { kind: 'todo', n: needsTodo, attr: 'data-dsh-bots-need-todo-count' }),
