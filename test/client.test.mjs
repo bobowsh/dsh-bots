@@ -2936,6 +2936,12 @@ test('tasks: a task row can be canceled from the list, asking first and posting 
     await v.rerender(1);
     assert.match(collect(v.tree).join(' '), /Cancel “Fix the login bug”\?/);
     assert.equal(v.posts.length, 0, 'nothing posted before confirming');
+    // The dialog's dismiss button must not read "Cancel" as well: it says the task is kept.
+    const dialogBtns = findAll(v.tree, (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dshb-btn') && n.props.className.includes('dshb-btn-danger'));
+    assert.equal(dialogBtns.length, 1, 'one danger button in the dialog');
+    const footerTexts = findAll(v.tree, (n) => n.type === 'button' && n.props.className === 'dshb-btn').map((n) => collect(n).join('').trim());
+    assert.ok(footerTexts.includes('Keep it'), 'the dismiss button says the task is kept');
+    assert.ok(!footerTexts.includes('Cancel'), 'no plain "Cancel" beside the Cancel action');
     confirmButton(v.tree).props.onClick();
     await v.rerender();
     assert.ok(v.posts.some((p) => p.path === '/__dsh_bots/tickets/tworking1/cancel'));
