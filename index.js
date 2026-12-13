@@ -781,10 +781,11 @@ export function apply(ctx, config, deps = {}) {
   /**
    * The folder a project task runs in, isolated in a git worktree (Bots 0.27): one task, one worktree,
    * one branch, so parallel tasks in the same project stop tripping over one another. The branch names
-   * the work (issue #48): its prefix from the card's issue type or the title's words, its number from the
-   * issue the card links, its slug from the title. Records the worktree (or why it could not isolate) on
-   * the ticket for its page. A project folder that is no git repository is not isolated — the task runs
-   * in the folder itself, and the page says so.
+   * the work (issue #48): its prefix from the title's words (an issue label or type when the caller has
+   * one — the board does not store labels today), its number from the issue the card links, its slug
+   * from the title. Records the worktree (or why it could not isolate) on the ticket for its page. A
+   * project folder that is no git repository is not isolated — the task runs in the folder itself, and
+   * the page says so.
    */
   function ticketWorktreeDir(t, p) {
     const wt = ensureTaskWorktree({
