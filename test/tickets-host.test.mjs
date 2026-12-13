@@ -8,6 +8,7 @@ import { join } from 'node:path';
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-tickets-'));
 const { apply } = await import('../index.js');
 const { normalizeSettings } = await import('../lib/settings.mjs');
+const { isWorktree } = await import('../lib/worktree.mjs');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -810,6 +811,53 @@ test('a project task runs isolated in a git worktree; its page shows path, branc
   const after = api.tickets.get(t.id);
   assert.ok(after.worktree.removedAt, 'the worktree is marked cleaned');
   assert.equal(existsSync(t.worktree.path), false, 'the worktree folder is gone');
+  rmSync(repo, { recursive: true, force: true });
+});
+
+test('a done task taken up again rebuilds its worktree and forgets the old removal mark', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'bots-again-'));
+  const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git(['init', '-q']);
+  git(['config', 'user.email', 'test@example.com']);
+  git(['config', 'user.name', 'Test']);
+  git(['checkout', '-q', '-b', 'main']);
+  writeFileSync(join(repo, 'README.md'), '# hi\n');
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'init']);
+  const project = api.routes['projects/save'].post({ project: { name: 'Again', key: 'AGN', dir: repo } }).project;
+
+  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
+  const made = api.tickets.create({ title: 'Comes back', text: 'Do it.', botId: forge().id, projectId: project.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id } });
+  await api.pump();
+  const t = api.tickets.get(made.id);
+  assert.ok(t.worktree && t.worktree.isolated === true, 'the task started in its own worktree');
+  const path = t.worktree.path;
+  assert.equal(isWorktree(path), true);
+
+  // Done with nothing unique: the worktree is cleaned and the ticket keeps the removal mark.
+  await call('bot_send_message', { status: 'done', text: 'Shipped.' }, t.sessionId);
+  const done = api.tickets.get(t.id);
+  assert.ok(done.worktree.removedAt, 'the clean worktree was cleaned');
+  assert.equal(existsSync(path), false);
+
+  // A restart took the task's Session with it; the requester takes the done task up again.
+  h.agentsById.delete(t.sessionId);
+  const r = await call('bot_send_message', { ticket: t.id, text: 'One more thing.' }, atlasSid);
+  assert.match(r.text, new RegExp(`Added to task ${t.id}`));
+  const back = api.tickets.get(t.id);
+  assert.equal(back.ended, undefined, 'the task is open again');
+  assert.equal(back.worktree.isolated, true);
+  assert.equal(back.worktree.removedAt, undefined, 'the old removal mark is not carried over');
+  assert.equal(back.worktree.path, path);
+  assert.equal(back.worktree.branch, `task/${t.id}`, 'the same branch, so nothing committed is lost');
+  assert.equal(isWorktree(path), true, 'the worktree folder is back');
+
+  // And its page shows it as there, not as cleaned.
+  const view = await api.request('GET', `/__dsh_bots/tickets/${t.id}`);
+  assert.equal(view.project.worktree.path, path);
+  assert.equal(view.project.worktree.removed, undefined);
+  assert.equal(view.project.worktree.missing, undefined);
   rmSync(repo, { recursive: true, force: true });
 });
 

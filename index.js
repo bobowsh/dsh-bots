@@ -788,7 +788,9 @@ export function apply(ctx, config, deps = {}) {
     const wt = ensureTaskWorktree({ projectDir: p.dir, ticketId: t.id, existing: t.worktree });
     const prev = t.worktree ?? {};
     if (wt.isolated) {
-      if (prev.path !== wt.path || prev.branch !== wt.branch || prev.isolated === false) {
+      // A task taken up again after its worktree was cleaned (`removedAt`) gets a fresh record: the old
+      // removal mark would otherwise keep its page saying "cleaned" while the folder is right there.
+      if (wt.created || prev.removedAt || prev.path !== wt.path || prev.branch !== wt.branch || prev.isolated === false) {
         tickets.patch(t.id, { worktree: { isolated: true, path: wt.path, branch: wt.branch, repoRoot: wt.repoRoot, base: wt.base ?? null, createdAt: prev.createdAt ?? nowMs() } });
       }
       return wt.path;
