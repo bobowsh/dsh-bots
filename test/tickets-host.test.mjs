@@ -801,6 +801,7 @@ test('a project task runs isolated in a git worktree; its page shows path, branc
   assert.ok(view.project.worktree && view.project.worktree.isolated !== false);
   assert.equal(view.project.worktree.path, t.worktree.path);
   assert.equal(view.project.worktree.branch, t.worktree.branch);
+  assert.equal(view.project.branchName, `task/${t.id}`, 'the recorded branch name is sent for the page');
   assert.equal(view.project.worktree.dirty, false);
   assert.equal(view.project.worktree.ahead, 0);
   assert.ok(view.project.worktree.base && view.project.worktree.base.sha === baseSha);

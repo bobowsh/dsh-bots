@@ -3125,18 +3125,56 @@ test('tasks: the project block shows the isolated worktree (path, branch, base, 
     click(tree, 'data-dsh-bots-task', 'tquestion');
     await rerender();
     assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree'] === 'yes').length, 1, 'worktree block');
-    // 工作目录 shows the project folder, with the worktree path as a small line right after it, in the
-    // same row (DB-29) — not a separate block.
-    assert.match(projectFact('project-dir'), /\/Users\/me\/opc\s+Working tree:/);
-    const wtLine = findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree-line'] === 'yes');
-    assert.equal(wtLine.length, 1, 'worktree line under the folder row');
-    assert.match(collect(wtLine[0]).join(' '), /\.worktrees[\\/]tquestion/);
-    // The branch is its own row right under the folder now, and it names the branch, not a commit id.
+    // 工作目录 is the project's folder only; 工作树 is the task's worktree — two separate rows, not a
+    // combined "Working tree:" line that repeats the folder when a project has no registered dir.
+    assert.match(projectFact('project-dir'), /^Folder\s+\/Users\/me\/opc$/, 'workdir is the project folder only');
+    const wtRow = findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'project-worktree');
+    assert.equal(wtRow.length, 1, 'worktree is its own row');
+    assert.match(collect(wtRow[0]).join(' '), /Worktree\s+\/Users\/me\/opc\/\.worktrees[\\/]tquestion/);
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree-line'] === 'yes').length, 1, 'worktree path still has its test hook');
+    // The branch is its own row under the worktree, and it names the branch, not a commit id.
     assert.match(projectFact('project-branch'), /^Branch\s+task\/tquestion$/);
     assert.doesNotMatch(projectFact('project-branch'), /[0-9a-f]{7,40}/, 'no commit id in the branch row');
     assert.match(projectFact('worktree-base'), /main @ abc1234/);
     assert.match(projectFact('worktree-dirty'), /Yes/);
     assert.match(projectFact('worktree-ahead'), /2/);
+    hooks.runCleanups();
+  } finally {
+    TICKET_DETAIL.tquestion.project = original;
+  }
+});
+
+test('tasks: the branch row shows the recorded branch name, not a sha from a detached HEAD', async () => {
+  const original = TICKET_DETAIL.tquestion.project;
+  // The worktree's live branch is a short commit id (detached HEAD), but the server also sends the
+  // authoritative recorded branch name; that is what the row must show.
+  TICKET_DETAIL.tquestion.project = { ...original, branch: '351ea1e', branchName: 'task/tquestion', worktree: { isolated: true, path: '/Users/me/opc/.worktrees/tquestion', branch: '351ea1e', base: { ref: 'main', sha: 'abc1234' }, dirty: false, ahead: 0 } };
+  try {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext();
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tquestion');
+    await rerender();
+    const branch = collect(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'project-branch')[0]).join(' ').trim();
+    assert.match(branch, /^Branch\s+task\/tquestion$/, 'the recorded branch name is shown');
+    assert.doesNotMatch(branch, /351ea1e/, 'no commit sha in the branch row');
+    const base = collect(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'worktree-base')[0]).join(' ').trim();
+    assert.match(base, /abc1234/, 'the sha stays in the base row');
     hooks.runCleanups();
   } finally {
     TICKET_DETAIL.tquestion.project = original;
@@ -3182,7 +3220,9 @@ test('tasks: a project folder that is no git repository shows as not isolated, w
 
 test('tasks: one information card holds who runs the task, the project and the requirement, in two columns', async () => {
   const original = TICKET_DETAIL.tquestion.need;
+  const originalProject = TICKET_DETAIL.tquestion.project;
   TICKET_DETAIL.tquestion.need = { id: 'nworking1', title: 'Q3 competitor pricing table', ref: 'OPC-1' };
+  TICKET_DETAIL.tquestion.project = { ...originalProject, worktree: { isolated: true, path: '/Users/me/opc/.worktrees/tquestion', branch: 'task/tquestion', base: { ref: 'main', sha: 'abc1234' }, dirty: false, ahead: 1 } };
   try {
     const { exports, hooks } = await loadClient();
     const { ctx, seen } = fakeContext();
@@ -3209,23 +3249,30 @@ test('tasks: one information card holds who runs the task, the project and the r
     assert.equal(cards.length, 1, 'one information card');
     const [card] = cards;
     const factsIn = findAll(card, (n) => n.props['data-dsh-bots-ticket-fact']).map((n) => n.props['data-dsh-bots-ticket-fact']);
-    for (const name of ['bot', 'requester', 'updated', 'project-name', 'project-branch', 'project-dir', 'need']) {
+    for (const name of ['bot', 'requester', 'updated', 'project-name', 'project-branch', 'project-dir', 'project-worktree', 'need']) {
       assert.ok(factsIn.includes(name), `${name} inside the card`);
     }
     // No task field is left outside it.
     const outside = findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact']).filter((n) => !findAll(card, (x) => x === n).length);
     assert.equal(outside.length, 0, 'nothing left outside the information card');
-    // The field order the person asked for: the branch follows the folder, last update ends the card.
+    // Field order: folder and worktree are separate rows, branch follows them, last update ends the card.
     const order = findAll(card, (n) => n.props['data-dsh-bots-ticket-fact']).map((n) => n.props['data-dsh-bots-ticket-fact']);
     assert.equal(order.at(-1), 'updated', 'last update is the last field');
-    assert.ok(order.indexOf('project-dir') < order.indexOf('project-branch'), 'the branch follows the folder');
+    assert.ok(order.indexOf('project-dir') < order.indexOf('project-worktree'), 'the worktree is its own row after the folder');
+    assert.ok(order.indexOf('project-worktree') < order.indexOf('project-branch'), 'the branch follows the worktree');
     assert.ok(order.indexOf('need') < order.indexOf('bot'), 'the requirement comes before the task fields');
-    // The source row is gone for good: a task from a chat names no chat here.
-    assert.equal(order.includes('from'), false, 'no source row');
+    // The source row is not rendered (its data is still computed and its dictionary keys still exist).
+    assert.equal(order.includes('from'), false, 'no source row rendered');
+    assert.match(source, /const origin = v\.origin && typeof v\.origin === 'object'/);
+    assert.match(source, /const fromValue = where/);
+    assert.match(source, /taskFactFrom: 'From'/);
+    assert.match(source, /taskFactFrom: '来源'/);
+    assert.match(source, /fromPanel: 'The Bots panel'/);
+    assert.match(source, /fromPanel: 'Bots 面板'/);
     // Two columns, the long values taking a whole row.
     assert.equal(card.props['data-dsh-bots-ticket-facts'], '2');
     const wide = findAll(card, (n) => n.props['data-wide'] === 'true').map((n) => n.props['data-dsh-bots-ticket-fact']).filter(Boolean);
-    assert.deepEqual(wide.sort(), ['need', 'project-dir'], 'the folder and the requirement span the row');
+    assert.deepEqual(wide.sort(), ['need', 'project-dir', 'project-worktree'], 'the folder, worktree and requirement span their rows');
     // The grid, and how it drops to one column when the panel is dragged narrow.
     assert.match(source, /\.dshb-facts\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(300px,1fr\)\)/);
     assert.match(source, /\.dshb-facts > \[data-wide=true\]\{grid-column:1\/-1\}/);
@@ -3240,6 +3287,7 @@ test('tasks: one information card holds who runs the task, the project and the r
   } finally {
     if (original === undefined) delete TICKET_DETAIL.tquestion.need;
     else TICKET_DETAIL.tquestion.need = original;
+    TICKET_DETAIL.tquestion.project = originalProject;
   }
 });
 
@@ -3355,15 +3403,16 @@ test('tasks: a task filed under no project still gets the one two-column card, w
   assert.equal(card.props.className, 'dshb-card dshb-facts', 'the same two-column card');
   assert.equal(card.props['data-dsh-bots-ticket-facts'], '2');
   const facts = findAll(card, (n) => n.props['data-dsh-bots-ticket-fact']).map((n) => n.props['data-dsh-bots-ticket-fact']);
-  for (const name of ['bot', 'requester', 'updated', 'need']) assert.ok(facts.includes(name), `${name} in the card`);
-  assert.match(collect(card).join(' '), /No project/);
-  // The fields that need a project (branch, folder, worktree) are absent rather than empty.
-  for (const name of ['project-name', 'project-branch', 'project-dir', 'worktree-base']) assert.equal(facts.includes(name), false, `no ${name}`);
+  for (const name of ['bot', 'requester', 'updated', 'need', 'project-dir']) assert.ok(facts.includes(name), `${name} in the card`);
+  // 工作目录 shows "无项目" for a task with no project, on the whole row.
+  assert.match(collect(findAll(card, (n) => n.props['data-dsh-bots-ticket-fact'] === 'project-dir')[0]).join(' '), /Workdir\s+No project|Folder\s+No project/);
+  // The fields that need a project are absent rather than empty.
+  for (const name of ['project-name', 'project-branch', 'project-worktree', 'worktree-base']) assert.equal(facts.includes(name), false, `no ${name}`);
   // Nothing outside the card either.
   const outside = findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact']).filter((n) => !findAll(card, (x) => x === n).length);
   assert.equal(outside.length, 0, 'nothing left outside the card');
   // Same field order as the project card: last update ends it, and there is no source row.
-  assert.deepEqual(facts, ['need', 'bot', 'requester', 'updated']);
+  assert.deepEqual(facts, ['project-dir', 'need', 'bot', 'requester', 'updated']);
   assert.equal(facts.at(-1), 'updated', 'last update is the last field');
   assert.equal(facts.includes('from'), false, 'no source row');
   hooks.runCleanups();
@@ -4504,6 +4553,8 @@ test('task words: every stage, report status and action has English and Chinese'
     'kind_report',
     ...['notSent', 'notSentChats', 'threadPart', 'threadTopic', 'followUpTask', 'followUpHint'],
     'taskWorktreePath',
+    'taskWorktree',
+    'taskWorktreeBranchNote',
   ];
   for (const k of keys) {
     assert.ok(en[k], `en ${k}`);
