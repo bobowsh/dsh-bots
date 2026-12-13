@@ -3514,7 +3514,8 @@ test('chat: a delegation is one line that opens its task; a report shows its sta
     const [card] = findAll(v.tree, (n) => n.props['data-dsh-bots-task-card'] === 'tquestion');
     assert.ok(card, 'the delegation is a row that links to its task');
     const words = collect(card).join(' ');
-    assert.match(words, /^AD Ada .*Bob Which logo do you prefer\? Needs your answer \d/, 'who to whom, the title from the Host, its stage, the time');
+    assert.match(words, /^Bob Which logo do you prefer\? Needs your answer \d/, 'the other bot, the title from the Host, its stage, the time');
+    assert.doesNotMatch(words, /Ada/, 'the current bot name is left out');
     assert.equal(card.type, 'button');
     assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-report']).map((n) => n.props['data-dsh-bots-report']), ['question']);
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-card']).length, 1, 'a report is not a second card');
@@ -3764,6 +3765,67 @@ test('chat: what bots say to each other runs as one compact group; Short adds tw
       assert.deepEqual(findAll(group, (n) => n.props['data-dsh-bots-task-card']).map((n) => n.props['data-dsh-bots-task-card']), ['tworking1', 'tqueued01']);
       assert.match(collect(group).join(' '), /Deploy when green/);
       assert.deepEqual(findAll(group, (n) => n.props['data-dsh-bots-report-task']).map((n) => n.props['data-dsh-bots-report-task']), ['tworking1']);
+      v.hooks.runCleanups();
+    }),
+  );
+});
+
+test('chat: a bot-to-bot row shows only the other bot and a direction arrow, keeps its avatar, and the hover keeps every detail', async () => {
+  const WITH_SYSTEM = () => {
+    DELEGATIONS();
+    MESSAGES.push({ id: 'm50', from: 'schedule', to: 'bot-a', text: 'Run the morning brief', at: Date.now() - 1_000, kind: 'system' });
+  };
+  await withFixtures(WITH_SYSTEM, async () => {
+    const v = await openTab('chat', 'bot-a');
+    await v.rerender();
+    const group = findAll(v.tree, (n) => n.props['data-dsh-bots-traffic'] === 3)[0];
+    assert.ok(group, 'the three delegations are one group');
+    const roots = findAll(group, (n) => typeof n.props.className === 'string' && n.props.className.includes('dshb-titem'));
+    assert.equal(roots.length, 3);
+    // Ada is the chat being read: the two it sent point out, Bob's one points in.
+    assert.deepEqual(roots.map((r) => r.props['data-dsh-bots-dir']), ['out', 'out', 'in']);
+    // Only the other bot's name shows (the viewer's own name is gone); the arrow carries the direction.
+    assert.deepEqual(
+      roots.map((r) => findAll(r, (n) => n.props.className === 'dshb-tname').map((n) => collect(n).join(''))),
+      [['Bob'], ['研究员'], ['Bob']],
+    );
+    assert.deepEqual(roots.map((r) => findAll(r, (n) => n.props['data-dsh-dir']).map((n) => n.props['data-dsh-dir'])), [['out'], ['out'], ['in']]);
+    // One avatar per row: the other bot's, kept so it is still clear who it is.
+    assert.deepEqual(roots.map((r) => findAll(r, (n) => n.props['data-dsh-bots-avatar']).length), [1, 1, 1]);
+    // Hovering still tells the whole story: both names and the full date and time.
+    const titles = roots.map((r) => findAll(r, (n) => n.props.className === 'dshb-tline')[0].props.title);
+    assert.match(titles[0], /Ada → Bob/);
+    assert.match(titles[1], /Ada → 研究员/);
+    assert.match(titles[2], /Bob → Ada/);
+    for (const title of titles) assert.match(title, /\d{1,2}:\d{2}/u);
+    // A scheduled (system) message is not bot-to-bot: both ends stay, no direction arrow.
+    const sysRoot = findAll(v.tree, (n) => n.props['data-dsh-bots-msg'] === 'system')[0];
+    assert.ok(sysRoot);
+    assert.equal(sysRoot.props['data-dsh-bots-dir'], undefined);
+    const sysNames = findAll(sysRoot, (n) => n.props.className === 'dshb-tname').map((n) => collect(n).join(''));
+    assert.equal(sysNames.length, 2);
+    assert.ok(sysNames.includes('Ada'));
+    // Your own message is untouched: a plain user bubble, none of this traffic treatment.
+    const mine = findAll(v.tree, (n) => n.props['data-dsh-bots-msg'] === 'user')[0];
+    assert.ok(mine);
+    assert.match(collect(mine).join(' '), /Plan the launch/);
+    assert.equal(mine.props['data-dsh-bots-dir'], undefined);
+    v.hooks.runCleanups();
+  });
+  // Full level: the header keeps the same rule and its hover has both names.
+  await withLive({ state: { display: { botMessages: 'full' } } }, () =>
+    withFixtures(DELEGATIONS, async () => {
+      const v = await openTab('chat', 'bot-a');
+      await v.rerender();
+      const group = findAll(v.tree, (n) => n.props['data-dsh-bots-traffic'] === 3)[0];
+      const roots = findAll(group, (n) => n.props['data-level'] === 'full' && typeof n.props.className === 'string' && n.props.className.includes('dshb-titem'));
+      assert.equal(roots.length, 3);
+      assert.deepEqual(roots.map((r) => r.props['data-dsh-bots-dir']), ['out', 'out', 'in']);
+      assert.deepEqual(
+        roots.map((r) => findAll(r, (n) => n.props.className === 'dshb-tname').map((n) => collect(n).join(''))),
+        [['Bob'], ['研究员'], ['Bob']],
+      );
+      assert.match(findAll(roots[0], (n) => n.props.className === 'dshb-tline')[0].props.title, /Ada → Bob/);
       v.hooks.runCleanups();
     }),
   );
