@@ -836,6 +836,9 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
   const t = api.tickets.get(made.id);
   assert.ok(t.worktree && t.worktree.isolated === true, 'the task started in its own worktree');
   const path = t.worktree.path;
+  // A new task gets a branch named after its work (issue #48); recovery must keep that exact branch.
+  const firstBranch = t.worktree.branch;
+  assert.equal(firstBranch, 'feat/comes-back');
   assert.equal(isWorktree(path), true);
 
   // Done with nothing unique: the worktree is cleaned and the ticket keeps the removal mark.
@@ -853,7 +856,7 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
   assert.equal(back.worktree.isolated, true);
   assert.equal(back.worktree.removedAt, undefined, 'the old removal mark is not carried over');
   assert.equal(back.worktree.path, path);
-  assert.equal(back.worktree.branch, `task/${t.id}`, 'the same branch, so nothing committed is lost');
+  assert.equal(back.worktree.branch, firstBranch, 'the same branch, so nothing committed is lost');
   assert.equal(isWorktree(path), true, 'the worktree folder is back');
 
   // And its page shows it as there, not as cleaned.

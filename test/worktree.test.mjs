@@ -699,12 +699,15 @@ test("another repository's recorded worktree is not taken over", () => {
   try {
     const stale = ensureTaskWorktree({ projectDir: other, ticketId: 't0000g006', title: 'Add page info' });
     writeFileSync(join(stale.path, 'other-task.txt'), 'work of another repository\n');
+    // Put the very same branch in this repository too: if the cross-repo guard were missing, the
+    // recorded branch would be reusable here and wrongly checked out. The task must take its own -2.
+    git(repo, ['branch', stale.branch, 'main']);
     // The ticket moved to this repository but still records that worktree: its branch is not this
-    // repository's, so this task gets its own worktree and branch instead of checking it out here.
+    // repository's work, so this task gets its own worktree and branch instead of checking it out here.
     const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 't0000g006', title: 'Add page info', existing: { path: stale.path, branch: stale.branch, repoRoot: stale.repoRoot, base: stale.base } });
+    assert.equal(wt.branch, 'feat/page-info-2');
     assert.equal(wt.isolated, true);
     assert.equal(norm(wt.path), norm(join(repo, '.worktrees', 't0000g006')));
-    assert.equal(wt.branch, 'feat/page-info');
     assert.equal(existsSync(join(wt.path, 'other-task.txt')), false, "the other repository's work is not carried in");
     // The other repository's worktree is untouched.
     assert.equal(git(stale.path, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'feat/page-info');
@@ -714,4 +717,3 @@ test("another repository's recorded worktree is not taken over", () => {
     rmSync(other, { recursive: true, force: true });
   }
 });
-
