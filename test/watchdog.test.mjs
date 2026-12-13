@@ -124,11 +124,10 @@ test('a quiet working ticket gets one status check after stallMinutes', () => {
   assert.equal(checkTickets([working('t1', 30, { lastHumanAt: ago(3) })], rules, NOW).length, 0);
 });
 
-test('the watchdog leaves busy, offline and non-working tickets alone', () => {
+test('the watchdog leaves busy and non-working tickets alone', () => {
   const rules = { stallMinutes: 20 };
   const quiet = (over) => ({ ...working('t1', 90), ...over });
   assert.deepEqual(checkTickets([quiet({ agentStatus: 'running' })], rules, NOW), []);
-  assert.deepEqual(checkTickets([quiet({ agentStatus: 'offline' })], rules, NOW), []);
   assert.deepEqual(checkTickets([quiet({ backgroundJobs: 1 })], rules, NOW), []);
   for (const stage of ['queued', 'question', 'done', 'stopped', 'failed', 'stalled']) assert.deepEqual(checkTickets([quiet({ stage })], rules, NOW), [], stage);
   const ended = working('t1', 90, { ended: { at: ago(80), by: 'worker', outcome: 'done' } });
@@ -136,6 +135,23 @@ test('the watchdog leaves busy, offline and non-working tickets alone', () => {
   assert.deepEqual(checkTickets([working('t1', 90, { archivedAt: ago(1) })], rules, NOW), []);
   assert.deepEqual(checkTickets([null, {}, { ticket: {} }], rules, NOW), []);
   assert.deepEqual(checkTickets(undefined, rules, NOW), []);
+});
+
+test('a working ticket whose Session is gone is stalled after the orphan grace, not left running', () => {
+  const rules = { orphanMinutes: 5 };
+  const gone = (quiet, over = {}, itemOver = {}) => ({ ...working('t1', quiet, over), agentStatus: 'offline', ...itemOver });
+  // Not yet past the grace: leave it (a just-died Session may still be recovered).
+  assert.deepEqual(checkTickets([gone(4)], rules, NOW), []);
+  // Past the grace with no Session to report: stall, marked orphaned (not a status-check stall).
+  assert.deepEqual(checkTickets([gone(5)], rules, NOW), [{ kind: 'stall', ticketId: 't1', quietMinutes: 5, orphaned: true }]);
+  assert.deepEqual(checkTickets([gone(60)], {}, NOW).map((a) => a.kind), ['stall'], 'default 5-minute grace');
+  // Background work still keeps it alive, even if its own Session is gone.
+  assert.deepEqual(checkTickets([gone(60, {}, { backgroundJobs: 1 })], rules, NOW), []);
+  // A recent report or message from the person/requester keeps it from being orphaned too soon.
+  assert.deepEqual(checkTickets([gone(60, { reports: [{ at: ago(1), status: 'progress', text: '…' }] })], rules, NOW), []);
+  assert.deepEqual(checkTickets([gone(60, { lastHumanAt: ago(1) })], rules, NOW), []);
+  // Still running (not offline): the normal watchdog handles it, never this orphan rule.
+  assert.deepEqual(checkTickets([{ ...working('t1', 60), agentStatus: 'running' }], rules, NOW), []);
 });
 
 test('a checked ticket that still does not report is marked stalled', () => {

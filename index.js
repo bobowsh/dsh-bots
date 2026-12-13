@@ -3108,6 +3108,17 @@ export function apply(ctx, config, deps = {}) {
   /** A notice for the requester's Session (steered; `inject` for one that need not wake it). */
   async function notifyRequester(t, text, { key, mode = 'steer' } = {}) {
     try {
+      const r = t.requester ?? {};
+      // A sub-task telling a parent task something (a report, a stall): deliver it through the parent's
+      // worker slot. A parent that yielded its slot while waiting re-acquires one here, or the notice
+      // waits in its queue — so a task chain cannot starve the very slot pool it is waiting on (#5).
+      if (r.kind === 'session' && r.ticketId && mode !== 'inject') {
+        const parent = tickets.get(r.ticketId);
+        if (parent && !parent.ended && !parent.archivedAt) {
+          await toTicket(parent, { content: [{ type: 'text', text }], source: { kind: 'agent-message', form: 'relay', senderSessionId: t.sessionId }, key });
+          return true;
+        }
+      }
       const agent = await requesterAgent(t);
       if (!agent) return false;
       await sendTo(agent, { content: [{ type: 'text', text }], source: { kind: 'agent-message', form: 'relay', ...(t.sessionId ? { senderSessionId: t.sessionId } : {}) }, mode, key });
@@ -3410,11 +3421,28 @@ export function apply(ctx, config, deps = {}) {
   function ticketIdle(t) {
     if (!t || t.ended) return;
     const stage = stageOf(t);
-    if ((stage === 'question' || stage === 'failed' || stage === 'stalled') && slots.release(t.id)) void pump();
+    if ((stage === 'question' || stage === 'failed' || stage === 'stalled') && slots.release(t.id)) {
+      void pump();
+      return;
+    }
+    // A parent idle while its open sub-tasks have not reported yet is not working: release its worker
+    // slot so the sub-tasks can run. It re-acquires one when a sub-task reports (see notifyRequester).
+    // Without this, several parents could hold every slot while waiting on children that need one — a
+    // deadlock in which the cards sit on "running" for hours (issue #5 / DB-10).
+    if (stage === 'working' && tickets.children(t.id).some((c) => !c.ended) && slots.release(t.id)) void pump();
   }
 
   // --- the task watchdog (PLAN-0.8 §4.5): deterministic rules from lib/watchdog.mjs ---------------
-  const agentStatusOf = (sessionId) => (sessionId && agents()?.get?.(sessionId)?.status === 'running' ? 'running' : 'idle');
+  // `offline` means the Session is not in the live registry (gone after a restart, a crash or eviction):
+  // nothing is left to report, so the watchdog must heal the ticket instead of treating it as merely idle.
+  const agentStatusOf = (sessionId) => {
+    if (!sessionId) return 'offline';
+    const live = agents();
+    if (!live?.get) return 'idle'; // cannot tell (no agent registry): never declare a Session dead on a guess
+    const a = live.get(sessionId);
+    if (!a) return 'offline';
+    return a.status === 'running' ? 'running' : 'idle';
+  };
 
   /**
    * What keeps a ticket Session busy in the background: its shell jobs still running (Harness
@@ -3447,6 +3475,48 @@ export function apply(ctx, config, deps = {}) {
     return 0;
   }
 
+  /**
+   * Mark a working ticket `stalled`, tell its requester, and give its slot back. `orphaned` says the
+   * worker Session is gone and never reported (a restart or crash left it hanging as "running"), as
+   * opposed to a live Session that was quiet after a status check.
+   */
+  async function stallTicket(t, now, { orphaned = false } = {}) {
+    const reason = orphaned ? 'its conversation stopped without reporting' : undefined;
+    const stalled = tickets.patch(t.id, { stalledAt: now, ...(reason ? { error: reason } : {}) });
+    store.log({ from: t.botId, to: t.requester?.botId ?? 'user', text: orphaned ? `Task ${t.id} stalled: its conversation is gone and it never reported.` : `Task ${t.id} stalled: no report after a status check.`, kind: 'dm', ticket: t.id, status: 'stalled', ...topicFieldsOf(t) });
+    if (slots.release(t.id)) void pump();
+    // A ticket the user asked for has no Session to tell: the panel shows it (attention).
+    if (stalled.requester?.kind === 'session') await notifyRequester(stalled, stalledNoticeText(stalled, cardCtx()), { key: `stalled:${t.id}:${now}` });
+  }
+
+  /**
+   * Startup self-heal (DB-10): a `working` ticket whose Session is gone (offline) and that has no
+   * background work and never reported is stalled at once, so the card stops showing "running" for
+   * a conversation that no longer exists. Live-but-idle Sessions are left to the regular watchdog.
+   */
+  async function reconcileOrphans(now = nowMs()) {
+    const items = [];
+    for (const t of tickets.open()) {
+      if (stageOf(t) !== 'working' || askingIn(t.sessionId)) continue;
+      if (agentStatusOf(t.sessionId) !== 'offline') continue;
+      // Only a sub-task genuinely running is this dead ticket's background work. A child merely queued for a
+      // slot cannot make progress while this dead parent holds one, so counting it as background would keep the
+      // parent alive forever and starve the child — the DB-10 dead-session corner.
+      const children = tickets.children(t.id).filter((c) => stageOf(c) === 'working').length;
+      items.push({ ticket: t, stage: 'working', agentStatus: 'offline', backgroundJobs: children });
+    }
+    for (const action of checkTickets(items, {}, now)) {
+      if (action.kind !== 'stall') continue;
+      const t = tickets.get(action.ticketId);
+      if (!t || t.ended) continue;
+      try {
+        await stallTicket(t, now, { orphaned: true });
+      } catch (error) {
+        ctx.logger?.warn?.(`bots: orphan check on task ${t.id}: ${error?.message ?? error}`);
+      }
+    }
+  }
+
   /** One watchdog pass (the 5-minute sweep): status checks, stalls, and reminders for requesters with nothing left to wait for. */
   async function watch(now = nowMs()) {
     const stallMinutes = settings.get().tickets.stallMinutes;
@@ -3458,9 +3528,15 @@ export function apply(ctx, config, deps = {}) {
       const stage = stageOf(t);
       if (stage !== 'working' || askingIn(t.sessionId)) continue;
       const status = agentStatusOf(t.sessionId);
-      // A sub-task still working (or waiting for a slot) is this ticket's background work too: it waits for its report.
-      const children = tickets.children(t.id).filter((c) => ['working', 'queued'].includes(stageOf(c))).length;
-      items.push({ ticket: t, stage, agentStatus: status, backgroundJobs: status === 'idle' ? children + (t.sessionId ? await backgroundOf(t.sessionId) : 0) : 0 });
+      // A sub-task still running is this ticket's background work too: it waits for its report. A child merely
+      // queued for a slot counts only while the parent's Session is live (it yields its slot, ticketIdle). With
+      // the Session gone, a queued child must not keep the dead ticket alive — it would starve on the very slot
+      // the parent holds (the DB-10 dead-session corner).
+      const childStages = tickets.children(t.id).map((c) => stageOf(c));
+      const children = status === 'offline'
+        ? childStages.filter((s) => s === 'working').length
+        : childStages.filter((s) => s === 'working' || s === 'queued').length;
+      items.push({ ticket: t, stage, agentStatus: status, backgroundJobs: children + (status === 'idle' && t.sessionId ? await backgroundOf(t.sessionId) : 0) });
     }
     for (const action of checkTickets(items, { stallMinutes }, now)) {
       const t = tickets.get(action.ticketId);
@@ -3470,11 +3546,7 @@ export function apply(ctx, config, deps = {}) {
           tickets.patch(t.id, { nudgedAt: now });
           await toTicket(t, { content: [{ type: 'text', text: nudgeText(t) }], source: sourceFrom(t.requester), key: `nudge:${t.id}:${now}` });
         } else {
-          const stalled = tickets.patch(t.id, { stalledAt: now });
-          store.log({ from: t.botId, to: t.requester?.botId ?? 'user', text: `Task ${t.id} stalled: no report after a status check.`, kind: 'dm', ticket: t.id, status: 'stalled', ...topicFieldsOf(t) });
-          if (slots.release(t.id)) void pump();
-          // A ticket the user asked for has no Session to tell: the panel shows it (attention).
-          if (stalled.requester?.kind === 'session') await notifyRequester(stalled, stalledNoticeText(stalled, cardCtx()), { key: `stalled:${t.id}:${now}` });
+          await stallTicket(t, now, { orphaned: action.orphaned === true });
         }
       } catch (error) {
         ctx.logger?.warn?.(`bots: watchdog on task ${t.id}: ${error?.message ?? error}`);
@@ -3680,6 +3752,9 @@ export function apply(ctx, config, deps = {}) {
     .catch((error) => ctx.logger?.warn?.(`bots: task recovery: ${error?.message ?? error}`))
     .then(() => migrateTeams())
     .catch((error) => ctx.logger?.warn?.(`bots: team migration: ${error?.message ?? error}`))
+    // Whatever recovery could not revive has no Session left: mark it stalled now instead of leaving it "running".
+    .then(() => reconcileOrphans())
+    .catch((error) => ctx.logger?.warn?.(`bots: orphan tasks at startup: ${error?.message ?? error}`))
     .then(() => pump())
     .catch(() => {}));
   ctx.effect(() => {
