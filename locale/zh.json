@@ -35,7 +35,7 @@
   "needMessageTodo": "这张卡还在待办里：先开始，再在这里补充。",
   "needMessageToTask": "已发给 {name} 的任务。",
   "needMessageToBot": "已发给 {name}。",
-  "taskMessageHintCard": "{name} 会在这个任务自己的会话里看到，调度员的聊天里也会记一份 · Enter 发送",
+  "taskMessageHintCard": "{name} 会在这个任务自己的会话里看到，产品经理的聊天里也会记一份 · Enter 发送",
   "apps": {
     "keenable": {
       "name": "Keenable 搜索",

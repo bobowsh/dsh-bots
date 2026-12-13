@@ -564,7 +564,7 @@ test('the panel lists bots, shows the dispatcher and the chat thread, and sends 
   const text = collect(tree).join(' ');
   assert.match(text, /Ada/);
   assert.match(text, /@bob/);
-  assert.match(text, /Dispatcher/);
+  assert.match(text, /Product Manager/);
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-row']).length, 3);
   // The rail's head clears the window chrome Harness puts over the top-left corner when its sidebar is collapsed (#4).
   const [railHead] = findAll(tree, (n) => n.props['data-dsh-bots-rail-head']);
@@ -1450,6 +1450,18 @@ test('the zh dictionary has the Chinese persona templates and the imageGen hint'
   assert.equal(zh.regionCn, '中国');
 });
 
+test('the zh dictionary says 产品经理 where it used to say 调度者/调度员, and the dispatcher label is 产品经理', async () => {
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const { zh, en } = seen.locale.dict;
+  const blob = JSON.stringify(zh);
+  assert.equal(blob.includes('调度者'), false, 'no 调度者 left in the zh dictionary');
+  assert.equal(blob.includes('调度员'), false, 'no 调度员 left in the zh dictionary');
+  assert.equal(zh.dispatcher, '产品经理');
+  assert.equal(en.dispatcher, 'Product Manager');
+});
+
 /** Render the panel with a different roster (restored afterwards). */
 async function withRoster(bots, fn) {
   const saved = STATE.bots;
@@ -1493,14 +1505,14 @@ test('teams: an (almost) empty roster shows the hero with team cards; details sh
     assert.match(text, /2 bots · 3 skills · 2 scheduled tasks/);
     assert.match(text, /Growth & content/);
     // A team has no lead: no member wears the crown.
-    assert.equal(findAll(findAll(v.tree, (n) => n.props['data-dsh-bots-team'] === 'opc')[0], (n) => n.props.title === 'Dispatcher').length, 0);
+    assert.equal(findAll(findAll(v.tree, (n) => n.props['data-dsh-bots-team'] === 'opc')[0], (n) => n.props.title === 'Product Manager').length, 0);
     findAll(v.tree, (n) => n.props['data-dsh-bots-team-detail'] === 'opc')[0].props.onClick();
     await v.rerender(1);
     text = collect(v.tree).join(' ');
     assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-team-modal'] === 'opc').length === 1);
     // The dispatcher you have hands out the work and takes the routine.
     const desk = findAll(v.tree, (n) => n.props['data-dsh-bots-team-desk'] === 'bot-a')[0];
-    assert.match(collect(desk).join(' '), /Ada .*Your dispatcher hands out this team's work.*Morning brief/);
+    assert.match(collect(desk).join(' '), /Ada .*Your Product Manager hands out this team's work.*Morning brief/);
     assert.match(text, /Weekdays 09:00/);
     assert.match(text, /Every Fri 17:30/);
     const morning = findAll(v.tree, (n) => n.props['data-dsh-bots-team-skill'] === 'morning')[0];
@@ -3365,7 +3377,7 @@ test('tasks: the timeline reads oldest first, the newest report reads in full an
     click(v.tree, 'data-dsh-bots-task-open', 'tworking1');
     click(v.tree, 'data-dsh-bots-task-open', 'tqueued01');
     assert.deepEqual(v.seen.opened, ['ticket-tworking1', 'ticket-tqueued01']);
-    assert.match(collect(v.tree).join(' '), /Bob reads it in the task’s own conversation; it is also kept in the dispatcher’s chat · Enter to send/);
+    assert.match(collect(v.tree).join(' '), /Bob reads it in the task’s own conversation; it is also kept in the Product Manager’s chat · Enter to send/);
     v.hooks.runCleanups();
   } finally {
     TICKET_DETAIL.tquestion = saved;
@@ -3581,7 +3593,7 @@ test('a team: sub-agents are off for the dispatcher, shown as such and not switc
     const v = await openTab('profile', 'bot-a');
     const [row] = findAll(v.tree, (n) => n.props['data-dsh-bots-ability'] === 'delegate');
     assert.equal(row.props['data-on'], false);
-    assert.equal(collect(findAll(row, (n) => n.props['data-dsh-bots-team-off'] === 'delegate')[0]).join(''), 'Off for the dispatcher');
+    assert.equal(collect(findAll(row, (n) => n.props['data-dsh-bots-team-off'] === 'delegate')[0]).join(''), 'Off for the Product Manager');
     assert.equal(findAll(row, (n) => n.props['data-dsh-bots-router-off'] !== undefined).length, 0, 'one reason is enough');
     const [sw] = findAll(row, (n) => n.props['data-dsh-bots-ability-switch'] === 'delegate');
     assert.equal(sw.props.disabled, true);
@@ -3611,7 +3623,7 @@ test('router mode: abilities a router goes without are marked, and each comes ba
       const rows = () => findAll(v.tree, (n) => n.props['data-dsh-bots-ability']).map((n) => [n.props['data-dsh-bots-ability'], n.props['data-on']]);
       assert.deepEqual(rows(), [['web', true], ['code', false], ['plugins', true], ['files', true]]);
       assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-router-off']).map((n) => [n.props['data-dsh-bots-router-off'], collect(n).join('')]), [['code', 'Off for dispatching'], ['files', 'Partly off for dispatching']]);
-      assert.match(collect(v.tree).join(' '), /As the dispatcher it does not search the web, run commands/);
+      assert.match(collect(v.tree).join(' '), /As the Product Manager it does not search the web, run commands/);
       assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-router-tool'] === 'bash').length, 1, 'the per-tool list marks it too');
       // Commands back on: through routerAllow; writing files back on: its own link.
       click(v.tree, 'data-dsh-bots-ability-switch', 'code');
@@ -3689,7 +3701,7 @@ test('the router notice shows once, opens the dispatcher, and is dismissed throu
     const [notice] = findAll(tree, (n) => n.props['data-dsh-bots-router-notice']);
     assert.ok(notice);
     const words = collect(notice).join(' ');
-    assert.match(words, /Your dispatcher now hands out the work/);
+    assert.match(words, /Your Product Manager now hands out the work/);
     assert.match(words, /turn that ability on under Abilities on its profile/);
     // Two sentences: what changed, and where to switch back.
     for (const lang of ['en', 'zh']) assert.equal(seen.locale.dict[lang].routerNoticeBody.split(/(?<=[.。])\s*/).filter(Boolean).length, 2, lang);
@@ -3727,7 +3739,7 @@ test('a team hired before its lead existed is offered it once: Add hires it, No 
       let tree = await renderSettled(panel, {}, hooks);
       const [notice] = findAll(tree, (n) => n.props['data-dsh-bots-lead-offer'] === 'opc');
       assert.match(collect(notice).join(' '), /One-person company now has a lead/);
-      assert.match(collect(notice).join(' '), /Compass: Operations lead: keeps the plan\. It runs the team's routines \(Inbox sweep, Weekly numbers\) in place of the dispatcher/);
+      assert.match(collect(notice).join(' '), /Compass: Operations lead: keeps the plan\. It runs the team's routines \(Inbox sweep, Weekly numbers\) in place of the Product Manager/);
       click(tree, button, 'opc');
       await flush();
       await flush();
@@ -3871,7 +3883,7 @@ test('a dispatcher alone works by itself: no router-only tools or notice until t
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-router-off'] || n.props['data-dsh-bots-router-allowed'] || n.props['data-dsh-bots-router-tool']).length, 0);
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ability'] === 'code')[0].props['data-on'], true);
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-router-model-hint']).length, 0);
-    assert.doesNotMatch(collect(v.tree).join(' '), /As the dispatcher it does not search the web, run commands/);
+    assert.doesNotMatch(collect(v.tree).join(' '), /As the Product Manager it does not search the web, run commands/);
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-router-notice']).length, 0, 'the notice waits until it applies');
     v.hooks.runCleanups();
   });
@@ -5087,7 +5099,7 @@ test('board: cards filter by project; a new card posts what the person filled in
   findAll(v.tree, (n) => n.props['data-dsh-bots-card-description'])[0].props.onChange({ target: { value: 'Calm, blue.' } });
   await v.rerender(1);
   const assignee = findAll(v.tree, (n) => n.props['data-dsh-bots-card-assignee'])[0];
-  assert.deepEqual(findAll(assignee, (n) => n.type === 'option').map((o) => collect(o).join('')), ['Ada (the dispatcher decides)', 'Bob (@bob)', '研究员 (@yj)']);
+  assert.deepEqual(findAll(assignee, (n) => n.type === 'option').map((o) => collect(o).join('')), ['Ada (the Product Manager decides)', 'Bob (@bob)', '研究员 (@yj)']);
   assignee.props.onChange({ target: { value: 'bot-b' } });
   await v.rerender(1);
   assert.match(collect(v.tree).join(' '), /It goes straight to that bot as a task/);
