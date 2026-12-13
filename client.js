@@ -1464,7 +1464,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         inlineBadge ? null : badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
     };
-    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {} }) {
+    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {} }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
       // The two the person asked to see apart: To do cards (no task yet) and cards under way.
       const needsTodo = Number(needCounts?.todo) || 0;
@@ -1662,6 +1662,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 ],
               })
             : null,
+          // The projects the cards and tasks are filed under (Bots 0.30): their own view.
+          onProjects ? h(NavTile, { icon: Icon.folder(15), label: t('projects'), hint: t('projectsNavHint'), active: view === 'projects', attr: 'data-dsh-bots-projects-entry', onClick: onProjects }) : null,
           h(NavTile, { icon: Icon.activity(15), label: t('activity'), hint: t('activityHint', { n: messageCount ?? 0 }), active: view === 'activity', attr: 'data-dsh-bots-activity', onClick: onActivity }),
           onUsage ? h(NavTile, { icon: Icon.chart(15), label: t('usage'), hint: t('usageHint', { tokens: fmtNum(bots.reduce((n, b) => n + (Number(b.usageToday) || 0), 0)) }), active: view === 'usage', attr: 'data-dsh-bots-usage-entry', onClick: onUsage }) : null,
           onMemory ? h(NavTile, { icon: Icon.brain(15), label: t('navMemory'), hint: `${t('teamMemoryTitle')} · ${t('teamMemoryHint', { n: teamNotes ?? 0 })}`, active: view === 'memory', attr: 'data-dsh-bots-memory-entry', onClick: onMemory }) : null,
@@ -4598,6 +4600,238 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               onConfirm: () => remove(removing),
             })
           : null,
+      );
+    }
+    /**
+     * Projects (Bots 0.30): every project as a view of its own — its fields, and the cards and tasks
+     * filed under it. A project is added, changed and removed here; removing one only unfiles its
+     * cards and tasks (they stay, under no project), never deletes them.
+     */
+    function ProjectsView({ t, bots, env, toast, onOpenNeed, onOpenTask, onChanged }) {
+      const { data, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
+      const projects = projectRows(data);
+      const [selectedId, setSelectedId] = useState(null);
+      const [editing, setEditing] = useState(null); // null, {} for a new one, or the project being changed
+      const [form, setForm] = useState({ name: '', key: '', dir: '', repo: '', brief: '' });
+      const [error, setError] = useState('');
+      const [busy, setBusy] = useState(false);
+      const [removing, setRemoving] = useState(null);
+      // The project shown on the right: the one picked, else the first once the list loads.
+      const selected = projects.find((p) => p.id === selectedId) ?? projects[0] ?? null;
+      const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+      // The Host's folder dialog (Bots 0.16), as in adding skills from a folder; typing the path still works.
+      const canPick = typeof env?.pickDirectory === 'function' && env.canPickDirectory?.() !== false;
+      const pickDir = () => {
+        setError('');
+        Promise.resolve()
+          .then(() => env.pickDirectory())
+          .then(
+            (dir) => {
+              if (typeof dir === 'string' && dir !== '') setForm((f) => ({ ...f, dir }));
+            },
+            () => setError(t('pickFailed')),
+          );
+      };
+      const edit = (p) => {
+        setEditing(p ?? {});
+        setForm({ name: p?.name ?? '', key: p?.key ?? '', dir: p?.dir ?? '', repo: p?.repo ?? '', brief: p?.brief ?? '' });
+        setError('');
+      };
+      const save = () => {
+        if (busy || !form.name.trim()) return;
+        setBusy(true);
+        void postJson('projects/save', { project: { ...(editing?.id ? { id: editing.id } : {}), ...form } })
+          .then((r) => {
+            if (r && r.ok !== false) {
+              toast(t('projectSaved'));
+              if (r.project?.id) setSelectedId(r.project.id);
+              setEditing(null);
+              void reloadProjects();
+              onChanged?.();
+            } else setError(r?.reason || t('actionFailed'));
+          })
+          .finally(() => setBusy(false));
+      };
+      const remove = (p) =>
+        postJson('projects/delete', { id: p.id }).then((r) => {
+          if (r && r.ok !== false) {
+            toast(t('projectRemoved', { n: Number(r.cards) || 0 }));
+            setSelectedId(null);
+            setRemoving(null);
+            void reloadProjects();
+            onChanged?.();
+          } else toast(r?.reason || t('actionFailed'), 'error');
+        });
+      // Return the project's own folder to main (Bots 0.28): a fast-forward only, refused when unsafe.
+      const returnMain = (p) =>
+        postJson('projects/return-to-main', { id: p.id }).then((r) => {
+          const res = r?.result || {};
+          if (r && r.ok) {
+            toast(res.advanced ? t('projectReturnMainFf') : t('projectReturnMainDone'));
+            void reloadProjects();
+            onChanged?.();
+          } else toast(t('projectReturnMainRefused', { reason: res.reason || r?.reason || 'unknown' }), 'error');
+        });
+      const formPane = h(
+        'div',
+        { 'data-dsh-bots-project-form': editing?.id ?? 'new', style: { display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 620 } },
+        h(
+          'div',
+          { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
+          h(Field, { label: t('projectName'), style: { flex: '2 1 220px' } }, h(Input, { value: form.name, maxLength: 60, autoFocus: true, 'data-dsh-bots-project-name': true, onChange: set('name') })),
+          h(Field, { label: t('projectKey'), style: { flex: '1 1 120px' } }, h(Input, { value: form.key, maxLength: 6, mono: true, placeholder: t('projectKeyAuto'), 'data-dsh-bots-project-key': true, onChange: set('key') })),
+        ),
+        h('div', { style: { fontSize: TINY, color: C.faint, marginTop: -8 } }, t('projectKeyHint')),
+        h(
+          Field,
+          { label: t('projectDir'), hint: t('projectDirHint') },
+          h(
+            'div',
+            { style: { display: 'flex', gap: 8 } },
+            h(Input, { value: form.dir, mono: true, placeholder: '~/code/app', 'data-dsh-bots-project-dir': true, onChange: set('dir') }),
+            canPick ? h(Btn, { icon: Icon.folder(13), onClick: pickDir, 'data-dsh-bots-project-pick': true }, t('chooseFolder')) : null,
+          ),
+        ),
+        h(Field, { label: t('projectRepo'), hint: t('projectRepoHint') }, h(Input, { value: form.repo, mono: true, placeholder: t('projectRepoPlaceholder'), 'data-dsh-bots-project-repo': true, onChange: set('repo') })),
+        h(Field, { label: t('projectBrief'), hint: t('projectBriefHint') }, h(TextArea, { value: form.brief, rows: 6, maxLength: 4000, placeholder: t('projectBriefPlaceholder'), 'data-dsh-bots-project-brief': true, onChange: set('brief') })),
+        error ? h('div', { 'data-dsh-bots-project-error': true, style: { fontSize: SMALL, color: C.error } }, error) : null,
+        h(
+          'div',
+          { style: { display: 'flex', gap: 8 } },
+          h(Btn, { onClick: () => setEditing(null) }, t('cancel')),
+          h(Btn, { kind: 'primary', disabled: busy || !form.name.trim(), onClick: save, 'data-dsh-bots-project-save': true }, t('save')),
+        ),
+      );
+      const list = h(
+        'div',
+        { 'data-dsh-bots-projects': projects.length, style: { width: 300, flex: 'none', display: 'flex', flexDirection: 'column', gap: 8, borderRight: `.5px solid ${C.border3}`, paddingRight: 14, minHeight: 0 } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h('span', { style: { flex: 1, fontSize: TINY, fontWeight: 700, color: C.muted, letterSpacing: '.03em', textTransform: 'uppercase' } }, t('projects')),
+          h(Btn, { size: 'sm', kind: 'primary', icon: Icon.plus(12), onClick: () => edit(null), 'data-dsh-bots-projects-new': true }, t('projectNew')),
+        ),
+        projects.length === 0
+          ? h('div', { style: { fontSize: SMALL, color: C.faint, padding: '8px 2px', lineHeight: 1.6 } }, t('projectsEmpty'))
+          : h(
+              'div',
+              { className: 'dshb-scroll', style: { display: 'flex', flexDirection: 'column', gap: 2, minHeight: 0 } },
+              projects.map((p) =>
+                h(
+                  'button',
+                  {
+                    key: p.id,
+                    type: 'button',
+                    className: 'dshb-row',
+                    'data-active': !editing && selected?.id === p.id,
+                    'data-dsh-bots-project': p.id,
+                    onClick: () => {
+                      setEditing(null);
+                      setSelectedId(p.id);
+                    },
+                    style: { alignItems: 'flex-start', padding: '9px 10px', textAlign: 'left' },
+                  },
+                  h(CardRef, { text: p.key }),
+                  h(
+                    'span',
+                    { style: { display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 0 } },
+                    h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.name),
+                    h('span', { className: p.dir ? 'dshb-mono' : '', style: { fontSize: TINY, color: C.faint, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, [p.dir || t('projectNoDir'), p.repo ? `GitHub ${p.repo}` : ''].filter(Boolean).join(' · ')),
+                  ),
+                ),
+              ),
+            ),
+      );
+      const detail = editing
+        ? formPane
+        : selected
+          ? h(ProjectPanel, { key: `${selected.id}:${selected.updatedAt ?? ''}`, t, project: selected, env, toast, onEdit: () => edit(selected), onRemove: () => setRemoving(selected), onReturnMain: () => returnMain(selected), onOpenNeed, onOpenTask })
+          : h('div', { 'data-dsh-bots-project-none': true, style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.faint, fontSize: SMALL, padding: 24, textAlign: 'center' } }, data ? t('projectSelectOne') : t('loading'));
+      return h(
+        'div',
+        { 'data-dsh-bots-projects-view': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}` } },
+          h('span', { style: { width: 44, height: 44, borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: C.layer2, color: C.label } }, Icon.folder(20)),
+          h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 700, fontSize: 17 } }, t('projects')), h('div', { style: { fontSize: SMALL, color: C.muted } }, t('projectsIntro'))),
+        ),
+        h('div', { style: { display: 'flex', gap: 18, flex: 1, minHeight: 0, padding: '18px 24px 28px' } }, list, h('div', { className: 'dshb-scroll', style: { flex: 1, minWidth: 0, minHeight: 0 } }, detail)),
+        removing
+          ? h(Confirm, {
+              t,
+              title: t('projectRemoveTitle', { name: removing.name }),
+              body: t('projectRemoveBody'),
+              confirmLabel: t('projectRemove'),
+              onClose: () => setRemoving(null),
+              onConfirm: () => remove(removing),
+            })
+          : null,
+      );
+    }
+    /** One project as the Projects view shows it: its fields, and the cards and tasks filed under it. */
+    function ProjectPanel({ t, project, env, toast, onEdit, onRemove, onReturnMain, onOpenNeed, onOpenTask }) {
+      const { data: ndata } = useJson(`needs?project=${encodeURIComponent(project.id)}&limit=300&archived=all`, STATE_POLL_MS);
+      const { data: tdata } = useJson(`tickets?project=${encodeURIComponent(project.id)}&limit=200`, STATE_POLL_MS);
+      // Defensive: keep only this project's cards (the Host filters, but an older answer must not leak another's).
+      const needs = needRows(ndata).filter((n) => n.projectId === project.id);
+      const tasks = (Array.isArray(tdata?.items) ? tdata.items : []).filter((r) => r && typeof r.id === 'string');
+      const fact = (label, value) =>
+        h(
+          'div',
+          { 'data-dsh-bots-project-fact': true, style: { display: 'flex', gap: 10, fontSize: SMALL, minWidth: 0, alignItems: 'baseline' } },
+          h('span', { style: { color: C.muted, flex: 'none', width: 92 } }, label),
+          h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, value),
+        );
+      return h(
+        'div',
+        { 'data-dsh-bots-project-detail': project.id, style: { display: 'flex', flexDirection: 'column', gap: 18 } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+          h(CardRef, { text: project.key }),
+          h('span', { style: { fontWeight: 700, fontSize: 17, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, project.name),
+          h('span', { style: { flex: 1 } }),
+          h(Btn, { size: 'sm', kind: 'ghost', title: t('projectReturnMain'), onClick: onReturnMain, 'data-dsh-bots-project-return-main': project.id }, t('projectReturnMain')),
+          h(Btn, { size: 'sm', icon: Icon.edit(12), onClick: onEdit, 'data-dsh-bots-project-edit': project.id }, t('edit')),
+          h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.trash(12), title: t('projectRemove'), onClick: onRemove, 'data-dsh-bots-project-remove': project.id }),
+        ),
+        h(
+          'div',
+          { className: 'dshb-card', style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          fact(t('projectName'), project.name),
+          fact(t('projectKey'), h(CardRef, { text: project.key })),
+          fact(t('projectDir'), project.dir ? h('span', { className: 'dshb-mono' }, project.dir) : h('span', { style: { color: C.faint } }, t('projectNoDir'))),
+          fact(t('projectRepo'), project.repo ? h(ExtLink, { href: repoUrl(project.repo) }, project.repo) : h('span', { style: { color: C.faint } }, '—')),
+          project.brief ? fact(t('projectBrief'), h('span', { style: { whiteSpace: 'pre-wrap' } }, project.brief)) : null,
+        ),
+        h(
+          Section,
+          { title: t('projectNeeds'), hint: t('projectNeedsHint'), right: h('span', { style: { fontSize: TINY, color: C.faint } }, needs.length) },
+          needs.length
+            ? h(
+                'div',
+                { 'data-dsh-bots-project-needs': needs.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
+                needs.map((n) =>
+                  h(
+                    'button',
+                    { key: n.id, type: 'button', className: 'dshb-row', 'data-dsh-bots-project-need': n.id, onClick: () => onOpenNeed?.(n.id), style: { alignItems: 'center', padding: '8px 10px' } },
+                    h(CardRef, { text: n.ref }),
+                    h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, n.title),
+                    h(NeedChip, { t, row: n }),
+                    h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
+                  ),
+                ),
+              )
+            : h('div', { 'data-dsh-bots-project-needs-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '2px 2px 4px' } }, t('projectNeedsEmpty')),
+        ),
+        h(
+          Section,
+          { title: t('projectTasks'), hint: t('projectTasksHint'), right: h('span', { style: { fontSize: TINY, color: C.faint } }, tasks.length) },
+          tasks.length
+            ? h(TaskList, { attr: 'data-dsh-bots-project-task-list' }, tasks.map((r) => h(TaskRow, { key: r.id, t, row: r, onOpen: onOpenTask })))
+            : h('div', { 'data-dsh-bots-project-tasks-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '2px 2px 4px' } }, t('projectTasksEmpty')),
+        ),
       );
     }
     /**
@@ -11323,6 +11557,26 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         main = h(TeamMemoryView, { t, toast: showToast, onSettings: () => setSettings(true) });
       } else if (shownView === 'apps') {
         main = h(AppsView, { t, toast: showToast, catalog, bots, focusApp, onFocused: () => setFocusApp(null) });
+      } else if (shownView === 'projects') {
+        main = h(ProjectsView, {
+          key: 'projects',
+          t,
+          bots,
+          env: env2,
+          toast: showToast,
+          onOpenNeed: (id) => {
+            setView('needs');
+            setNeedId(id);
+          },
+          onOpenTask: (id) => {
+            setView('tasks');
+            setTasksBot('');
+            setTicketId(id);
+          },
+          onChanged: () => {
+            void refreshState();
+          },
+        });
       } else if (shownView === 'hero' || shownView === 'teams' || !current) {
         main = h(TeamsGallery, { t, lang, teams, hero: shownView !== 'teams', onHire: (team) => startHire(team), onDetail: (team) => setDetail(team), onBlank: () => setCreating(true), busy: Boolean(hire), onNewTeam: () => setTeamEdit({}), onEditTeam: (id) => setTeamEdit({ id }) });
       } else {
@@ -11361,6 +11615,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             setTicketId(null);
             setTasksBot('');
           },
+          onProjects: () => setView('projects'),
           attention: Array.isArray(s.state?.attention) ? s.state.attention.length : 0,
           openTasks: bots.reduce((n, b) => n + openTaskCount(b), 0),
           // The tasks tile's two badges: running (working/question/stalled) and queued.
@@ -12685,6 +12940,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectReturnMainDone: 'The project folder is back on main.',
         projectReturnMainFf: 'The project folder is back on main, fast-forwarded to origin/main.',
         projectReturnMainRefused: 'Not returned to main: {reason}. Nothing was forced.',
+        projectsNavHint: 'Manage projects and what is filed under them',
+        projectSelectOne: 'Pick a project to see the cards and tasks filed under it.',
+        projectNeeds: 'Cards',
+        projectNeedsHint: 'Requests filed under this project; open one to see its tasks.',
+        projectNeedsEmpty: 'No cards are filed under it yet.',
+        projectTasks: 'Tasks',
+        projectTasksHint: 'Work done for this project; open one to follow it.',
+        projectTasksEmpty: 'No tasks are filed under it yet.',
         tasksSub: 'Work your bots have taken on. Each task runs in its own conversation, so several move at once.',
         tasksNeeds: 'Needs you',
         tasksNeedsEmpty: 'Nothing needs you right now.',
@@ -14022,6 +14285,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectReturnMainDone: '项目主目录已切回 main。',
         projectReturnMainFf: '项目主目录已切回 main，并快进到 origin/main。',
         projectReturnMainRefused: '未归位到 main：{reason}。没有强切。',
+        projectsNavHint: '管理项目和归在它下面的卡片与任务',
+        projectSelectOne: '选一个项目，查看归在它下面的需求卡和任务卡。',
+        projectNeeds: '需求卡',
+        projectNeedsHint: '归在这个项目下的需求卡，点开可看它的任务。',
+        projectNeedsEmpty: '还没有归在它下面的需求卡。',
+        projectTasks: '任务卡',
+        projectTasksHint: '为这个项目做的事，点开可跟进。',
+        projectTasksEmpty: '还没有归在它下面的任务卡。',
         tasksSub: 'Bot 们接手的工作。每个任务在自己的会话里进行，几件事可以同时推进。',
         tasksNeeds: '需要你处理',
         tasksNeedsEmpty: '现在没有需要你处理的。',

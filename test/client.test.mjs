@@ -314,9 +314,9 @@ const TICKETS = [
   ticketRow('tfailed01', 'bot-b', 'failed', 'Deploy the site', { updatedAt: Date.now() - 20 * MIN, lastReport: { status: 'blocked', preview: 'No access to the server' } }),
   ticketRow('tquestion', 'bot-b', 'question', 'Which logo do you prefer?', { via: 'telegram', updatedAt: Date.now() - 2 * MIN, lastReport: { status: 'question', preview: 'Blue or green?' } }),
   ticketRow('tstalled1', 'bot-c', 'stalled', 'Write the launch post', { requester: { kind: 'user' }, via: 'panel', updatedAt: Date.now() - 40 * MIN }),
-  ticketRow('tworking1', 'bot-b', 'working', 'Fix the login bug', { via: 'slack', updatedAt: Date.now() - 5 * MIN, lastReport: { status: 'progress', preview: 'Found the cause' } }),
+  ticketRow('tworking1', 'bot-b', 'working', 'Fix the login bug', { via: 'slack', projectId: 'pjopc00001', updatedAt: Date.now() - 5 * MIN, lastReport: { status: 'progress', preview: 'Found the cause' } }),
   ticketRow('tqueued01', 'bot-c', 'queued', 'Translate the docs', { updatedAt: Date.now() - 1 * MIN }),
-  ticketRow('tdone0001', 'bot-b', 'done', 'Weekly numbers', { updatedAt: Date.now() - 60 * MIN, lastReport: { status: 'done', preview: 'Revenue up 12%' } }),
+  ticketRow('tdone0001', 'bot-b', 'done', 'Weekly numbers', { projectId: 'pjopc00001', updatedAt: Date.now() - 60 * MIN, lastReport: { status: 'done', preview: 'Revenue up 12%' } }),
   ticketRow('tstopped1', 'bot-c', 'stopped', 'Old idea', { updatedAt: Date.now() - 300 * MIN }),
 ];
 const TICKET_DETAIL = {
@@ -472,7 +472,9 @@ function mockFetch(posts = []) {
     }
     if (path.startsWith('/__dsh_bots/tickets')) {
       const q = new URL(path, 'http://x').searchParams;
-      const items = TICKETS.filter((r) => !q.get('bot') || r.botId === q.get('bot'));
+      const project = q.get('project');
+      let items = TICKETS.filter((r) => !q.get('bot') || r.botId === q.get('bot'));
+      if (project) items = project === 'none' ? items.filter((r) => !r.projectId) : items.filter((r) => r.projectId === project);
       return { ok: true, json: async () => ({ items, next_offset: null }) };
     }
     if (path.startsWith('/__dsh_bots/state')) return { ok: true, json: async () => STATE };
@@ -1808,7 +1810,7 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
     const nav = findAll(v.tree, (n) => n.props['data-dsh-bots-nav'])[0];
     assert.equal(nav.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
     const tiles = findAll(nav, (n) => n.type === 'button');
-    assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Requests', 'Tasks', 'Activity', 'Usage', 'Memory', 'Apps', 'Hire']);
+    assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Requests', 'Tasks', 'Projects', 'Activity', 'Usage', 'Memory', 'Apps', 'Hire']);
     // Under way, not waiting for you: the green count badge, no red badge, nothing in To do.
     const requests = tiles[0];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0);
@@ -5794,6 +5796,73 @@ test('board: projects are added, changed and removed from the board', async () =
   await v.rerender();
   assert.equal(v.posts.filter((p) => p.path.endsWith('/projects/save')).at(-1).body.project.id, 'pjopc00001');
   // Removed, after asking.
+  click(v.tree, 'data-dsh-bots-project-remove', 'pjopc00001');
+  await v.rerender(1);
+  assert.match(collect(v.tree).join(' '), /Remove “One-person company”\?/);
+  confirmButton(v.tree).props.onClick();
+  await v.rerender();
+  assert.deepEqual(v.posts.find((p) => p.path.endsWith('/projects/delete')).body, { id: 'pjopc00001' });
+  v.hooks.runCleanups();
+});
+
+test('projects view: the rail opens it; a project shows its fields and the cards and tasks filed under it, each opening its page', async () => {
+  const v = await openView('data-dsh-bots-projects-entry');
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-projects-view']).length, 1, 'the projects view is open');
+  // The list, and the first project on the right.
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project'] === 'pjopc00001').length, 1);
+  const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-project-detail'] === 'pjopc00001')[0];
+  assert.ok(detail, 'a project is shown');
+  const text = collect(detail).join(' ');
+  assert.match(text, /One-person company/);
+  assert.match(text, /Ship weekly/);
+  assert.match(text, /\/Users\/me\/opc/);
+  assert.match(text, /OPC/);
+  // Its cards (with their board references) and its tasks.
+  assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']).sort(), ['nworking1', 'ntodo0001'].sort());
+  assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-task']).map((n) => n.props['data-dsh-bots-task']).sort(), ['tdone0001', 'tworking1']);
+  // A card opens its page.
+  click(v.tree, 'data-dsh-bots-project-need', 'nworking1');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1').length, 1, 'the card opened');
+  // Back to projects: a task opens its page.
+  click(v.tree, 'data-dsh-bots-projects-entry');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-task', 'tworking1');
+  await v.rerender();
+  assert.match(collect(v.tree).join(' '), /Fix it\./, 'the task page opened');
+  v.hooks.runCleanups();
+});
+
+test('projects view: a project is created, changed and removed from the view; removal only unfiles its cards', async () => {
+  const v = await openView('data-dsh-bots-projects-entry');
+  const field = (attr) => findAll(v.tree, (n) => n.props[attr])[0];
+  // New project, with a folder typed (no folder dialog in this Host).
+  click(v.tree, 'data-dsh-bots-projects-new');
+  await v.rerender(1);
+  assert.equal(field('data-dsh-bots-project-pick'), undefined);
+  field('data-dsh-bots-project-name').props.onChange({ target: { value: 'Website' } });
+  await v.rerender(1);
+  field('data-dsh-bots-project-dir').props.onChange({ target: { value: '~/code/site' } });
+  await v.rerender(1);
+  field('data-dsh-bots-project-repo').props.onChange({ target: { value: 'acme/site' } });
+  await v.rerender(1);
+  field('data-dsh-bots-project-brief').props.onChange({ target: { value: 'Astro.' } });
+  await v.rerender(1);
+  click(v.tree, 'data-dsh-bots-project-save');
+  await v.rerender();
+  assert.deepEqual(v.posts.find((p) => p.path.endsWith('/projects/save')).body, { project: { name: 'Website', key: '', dir: '~/code/site', repo: 'acme/site', brief: 'Astro.' } });
+  // Changed: prefilled, and the id goes along.
+  click(v.tree, 'data-dsh-bots-project', 'pjopc00001');
+  await v.rerender(1);
+  click(v.tree, 'data-dsh-bots-project-edit', 'pjopc00001');
+  await v.rerender(1);
+  assert.equal(field('data-dsh-bots-project-key').props.value, 'OPC');
+  field('data-dsh-bots-project-name').props.onChange({ target: { value: 'One-person co' } });
+  await v.rerender(1);
+  click(v.tree, 'data-dsh-bots-project-save');
+  await v.rerender();
+  assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/projects/save')).at(-1).body.project, { id: 'pjopc00001', name: 'One-person co', key: 'OPC', dir: '/Users/me/opc', repo: '', brief: 'Ship weekly.' });
+  // Removed after asking; the route only unfiles its cards.
   click(v.tree, 'data-dsh-bots-project-remove', 'pjopc00001');
   await v.rerender(1);
   assert.match(collect(v.tree).join(' '), /Remove “One-person company”\?/);

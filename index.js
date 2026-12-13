@@ -7826,15 +7826,17 @@ export function apply(ctx, config, deps = {}) {
     };
   }
 
-  /** GET /tickets?bot=&stage=&limit=&offset=: rows, the latest change first; `stage` may list several (a,b). */
+  /** GET /tickets?bot=&stage=&project=&limit=&offset=: rows, the latest change first; `stage` may list several (a,b), and `project` keeps one project's tasks (its id, or `none`). */
   function ticketList(url) {
     const bot = url.searchParams.get('bot') || undefined;
     const stage = (url.searchParams.get('stage') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
     const archived = url.searchParams.get('archived');
+    const project = (url.searchParams.get('project') ?? '').trim();
     const limit = Math.min(200, Math.max(1, Math.floor(Number(url.searchParams.get('limit')) || 50)));
     const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0));
     const all = tickets
       .list({ botId: bot, ...(stage.length ? { stage } : {}), ...(archived === '0' || archived === 'false' ? { archived: false } : archived === '1' || archived === 'true' ? { archived: true } : {}) })
+      .filter((t) => !project || (project === 'none' ? !t.projectId : t.projectId === project))
       .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
     const items = all.slice(offset, offset + limit).map(ticketRow);
     return { items, next_offset: offset + limit < all.length ? offset + limit : null };
