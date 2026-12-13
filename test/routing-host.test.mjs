@@ -3265,8 +3265,8 @@ test('board archive: a card that is done or dropped is put away and restored; Ar
   const later = await api.request('POST', '/needs/create', { title: 'Pricing page', start: false });
   const board = async (query = '') => (await api.request('GET', `/needs${query}`)).items.map((r) => r.id).sort();
   // Only what is finished: not a card under way, nor one in To do.
-  await assert.rejects(api.request('POST', `/needs/${card.id}/archive`, {}), /only a card that is done or dropped can be archived/);
-  await assert.rejects(api.request('POST', `/needs/${later.id}/archive`, {}), /only a card that is done or dropped can be archived/);
+  await assert.rejects(api.request('POST', `/needs/${card.id}/archive`, {}), /only a card that is done, dropped or canceled can be archived/);
+  await assert.rejects(api.request('POST', `/needs/${later.id}/archive`, {}), /only a card that is done, dropped or canceled can be archived/);
   await h.step(t.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Fixed for 16 and 17.' } }] });
   let v = await api.request('POST', `/needs/${card.id}/archive`, {});
   assert.ok(v.archivedAt > 0);

@@ -7923,9 +7923,9 @@ export function apply(ctx, config, deps = {}) {
             scheduleWaiting();
             return { ok: true, ...needView(needs.get(n.id)) };
           }
-          // Put a card that is done or dropped away, off the board; and back.
+          // Put a card that is done, dropped or canceled away, off the board; and back.
           case 'archive':
-            if (!ARCHIVABLE.includes(needStatusOf(n).status)) throw new Error('only a card that is done or dropped can be archived: this one is not finished');
+            if (!ARCHIVABLE.includes(needStatusOf(n).status)) throw new Error('only a card that is done, dropped or canceled can be archived: this one is not finished');
             return { ok: true, ...needView(needs.archive(n.id)) };
           case 'unarchive':
             return { ok: true, ...needView(needs.unarchive(n.id)) };
