@@ -6,13 +6,17 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 
 import {
+  branchNameFor,
+  branchPrefixFor,
   cleanupTaskWorktree,
   clearWorktreeStatusCache,
   ensureProjectOnMain,
   ensureTaskWorktree,
   isGitRepo,
   isWorktree,
+  MAX_BRANCH_LEN,
   repoRootOf,
+  slugForTitle,
   worktreeStatus,
   worktreeViewOf,
 } from '../lib/worktree.mjs';
@@ -36,7 +40,7 @@ function makeRepo() {
 const shortHead = (dir) => git(dir, ['rev-parse', '--short=12', 'HEAD']).trim();
 const norm = (p) => p.replace(/\//g, '\\').toLowerCase();
 
-test('a project folder that is a git repo gets one worktree per task, on branch task/<id>', () => {
+test('a project folder that is a git repo gets one worktree per task, keyed by the ticket id', () => {
   clearWorktreeStatusCache();
   const repo = makeRepo();
   try {
@@ -506,3 +510,124 @@ test('the folder is not moved when main is checked out by another worktree', () 
     rmSync(repo, { recursive: true, force: true });
   }
 });
+
+// --- branch names (issue #48): a branch says what the task does, not which random id it carries -----
+
+test('a branch prefix names the kind of work: the issue label first, then the title, feat as the fallback', () => {
+  // Title words.
+  assert.equal(branchPrefixFor({ title: '修复登录失败的 bug' }), 'fix');
+  assert.equal(branchPrefixFor({ title: 'Fix the login failure' }), 'fix');
+  assert.equal(branchPrefixFor({ title: '新增看板筛选' }), 'feat');
+  assert.equal(branchPrefixFor({ title: '左侧面板加按钮' }), 'feat', 'a task that only adds something is a feature');
+  assert.equal(branchPrefixFor({ title: '重构 worktree 模块' }), 'refactor');
+  assert.equal(branchPrefixFor({ title: '整理并简化任务页' }), 'refactor');
+  assert.equal(branchPrefixFor({ title: '升级依赖' }), 'chore');
+  assert.equal(branchPrefixFor({ title: '写文档说明新流程' }), 'docs');
+  assert.equal(branchPrefixFor({ title: '调研分支命名方案' }), 'docs');
+  // Nothing says otherwise: feat, never an empty or unknown prefix.
+  assert.equal(branchPrefixFor({ title: '把两个插件装进 profile' }), 'feat');
+  assert.equal(branchPrefixFor({}), 'feat');
+  // An issue label or type wins over the title; one it does not know falls back to the title.
+  assert.equal(branchPrefixFor({ title: '修复登录失败', kind: 'docs' }), 'docs');
+  assert.equal(branchPrefixFor({ title: 'some work', kind: 'bug' }), 'fix');
+  assert.equal(branchPrefixFor({ title: 'some work', kind: 'enhancement' }), 'feat');
+  assert.equal(branchPrefixFor({ title: '修复登录失败', kind: 'not-a-kind' }), 'fix');
+});
+
+test('a branch slug is readable kebab-case: English kept, Chinese as English words, nothing else', () => {
+  assert.equal(slugForTitle('Worktree branch names'), 'worktree-branch-names');
+  assert.equal(slugForTitle('Fix: the needs badge  count!'), 'needs-badge-count', 'a leading verb repeats the prefix');
+  assert.equal(slugForTitle('任务「取消」按钮与「已取消」状态'), 'task-cancel-button-cancel-status');
+  assert.equal(slugForTitle('左侧面板「项目」按钮与项目管理'), 'panel-project-button-project-manage');
+  assert.equal(slugForTitle('开发 #48：worktree 分支名改用可读的语义名'), 'worktree-branch-readable-semantic', 'the issue number goes to the prefix');
+  // Never a space, a Chinese character, punctuation or upper case: a slug git and people both read.
+  for (const title of ['Add «看板» 筛选!', 'a/b\\c:d*e?f"g<h>i|j', '  --Hello   World--  ', '修复 登录 失败：v2 (again)']) {
+    const slug = slugForTitle(title);
+    assert.match(slug, /^[a-z0-9]+(?:-[a-z0-9]+)*$/, `${title} -> ${slug}`);
+  }
+});
+
+test('a branch name carries its prefix, issue number and title slug, within 50 characters', () => {
+  assert.equal(branchNameFor({ title: 'Fix the needs badge count', issueNumber: 38, ticketId: 't0000a001' }), 'fix/38-needs-badge-count');
+  assert.equal(branchNameFor({ title: 'Add project view', ticketId: 't0000a002' }), 'feat/project-view');
+  // The title itself may name the issue (`#46`): the branch gets its number from there.
+  assert.equal(branchNameFor({ title: '开发 #46：项目视图', ticketId: 't0000a003' }), 'feat/46-project-view');
+  // An unknown label never becomes a prefix.
+  assert.equal(branchNameFor({ title: 'Fix the needs badge count', issueNumber: 38, kind: 'weird', ticketId: 't0000a004' }), 'fix/38-needs-badge-count');
+  // A task with no title keeps the older ticket-id form: nothing else describes it.
+  assert.equal(branchNameFor({ title: '', ticketId: 't0000a005' }), 'task/t0000a005');
+});
+
+test('a long title is cut to the 50-character limit at a word boundary', () => {
+  const name = branchNameFor({ title: 'Add a comprehensive dashboard for the project overview with filters and counts and many more words to read', issueNumber: 41, ticketId: 't0000b001' });
+  assert.ok(name.length <= MAX_BRANCH_LEN, `${name} is ${name.length} characters`);
+  assert.match(name, /^feat\/41-[a-z0-9]+(?:-[a-z0-9]+)*$/);
+  assert.ok(!name.includes('--') && !name.endsWith('-'), 'no dangling or doubled dashes');
+  // A title the shared vocabulary can describe only partly still fits, and is still all lowercase.
+  const mixed = branchNameFor({ title: '把左侧面板和项目按钮以及看板卡片全部重新整理一遍并补上自动化测试与文档说明', issueNumber: 7, ticketId: 't0000b002' });
+  assert.ok(mixed.length <= MAX_BRANCH_LEN, `${mixed} is ${mixed.length} characters`);
+  assert.match(mixed, /^[a-z]+\/[a-z0-9-]+$/);
+});
+
+test('a name already taken gets a -2 suffix, then -3, and never takes over the branch', () => {
+  const title = 'Fix the needs badge count';
+  const one = branchNameFor({ title, issueNumber: 38, taken: ['fix/38-needs-badge-count'] });
+  assert.equal(one, 'fix/38-needs-badge-count-2');
+  const two = branchNameFor({ title, issueNumber: 38, taken: ['fix/38-needs-badge-count', one] });
+  assert.equal(two, 'fix/38-needs-badge-count-3');
+  // `refs/heads/` in a listing is the same branch, and a suffixed long name still fits the limit.
+  const fromRef = branchNameFor({ title, issueNumber: 38, taken: ['refs/heads/fix/38-needs-badge-count'] });
+  assert.equal(fromRef, 'fix/38-needs-badge-count-2');
+  const long = branchNameFor({ title: 'Add a comprehensive dashboard for the project overview with filters and counts', issueNumber: 41, ticketId: 't0000c001' });
+  const longAgain = branchNameFor({ title: 'Add a comprehensive dashboard for the project overview with filters and counts', issueNumber: 41, ticketId: 't0000c002', taken: [long] });
+  assert.ok(longAgain.length <= MAX_BRANCH_LEN, `${longAgain} is ${longAgain.length} characters`);
+  assert.ok(longAgain.endsWith('-2'));
+});
+
+test('a new task worktree is named after its work; the folder stays the ticket id', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 't0000d001', title: 'Fix the needs badge count', issueNumber: 38 });
+    assert.equal(wt.created, true);
+    assert.equal(wt.branch, 'fix/38-needs-badge-count');
+    assert.equal(norm(wt.path), norm(join(repo, '.worktrees', 't0000d001')));
+    assert.equal(git(wt.path, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'fix/38-needs-badge-count');
+
+    // A parallel task with the same title gets a branch of its own: nothing is overwritten.
+    const other = ensureTaskWorktree({ projectDir: repo, ticketId: 't0000d002', title: 'Fix the needs badge count', issueNumber: 38 });
+    assert.equal(other.branch, 'fix/38-needs-badge-count-2');
+    assert.equal(git(other.path, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'fix/38-needs-badge-count-2');
+    assert.equal(git(repo, ['branch', '--list', 'fix/38-needs-badge-count']).trim() !== '', true, 'the first branch is still there');
+
+    // A task without a title (an older caller) keeps the ticket-id form.
+    const legacy = ensureTaskWorktree({ projectDir: repo, ticketId: 't0000d003' });
+    assert.equal(legacy.branch, 'task/t0000d003');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('a task keeps the branch it already has: an old task/<id> branch is never renamed', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    // An older worktree on its task/<id> branch, whose ticket now carries a title: reused as it is.
+    const old = 'task/t0000e001';
+    git(repo, ['branch', old, 'main']);
+    const replay = ensureTaskWorktree({ projectDir: repo, ticketId: 't0000e001', title: 'Add a whole new thing', issueNumber: 99, existing: { branch: old, base: { ref: 'main', sha: shortHead(repo) } } });
+    assert.equal(replay.branch, old);
+    assert.equal(git(replay.path, ['rev-parse', '--abbrev-ref', 'HEAD']).trim(), old);
+
+    // Its branch survives a removed worktree too: the same task continues on it, never on a new -2.
+    const first = ensureTaskWorktree({ projectDir: repo, ticketId: 't0000e002', title: 'Add page info' });
+    assert.equal(first.branch, 'feat/page-info');
+    git(repo, ['worktree', 'remove', '--force', first.path]);
+    const again = ensureTaskWorktree({ projectDir: repo, ticketId: 't0000e002', title: 'Add page info', existing: { branch: first.branch, base: first.base } });
+    assert.equal(again.branch, 'feat/page-info');
+    assert.equal(git(repo, ['branch', '--list', 'feat/page-info-2']).trim(), '', 'no -2 branch was made for the same task');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
