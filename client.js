@@ -1411,20 +1411,42 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     /**
      * One of the rail's views (requests, tasks, activity, …) as a one-line tile: its name, and on the
-     * right what needs you (red) or what is under way (a plain count). The longer words are its tooltip.
+     * right what needs you (red), the counts it carries (`extra`), or what is under way (a plain count).
+     * The longer words are its tooltip. `span`: the tile takes the whole row (the requests tile, whose
+     * To do and under-way counts need the room).
      */
-    const NavTile = ({ icon, label, hint, active, attr, onClick, badge = 0, badgeLabel, badgeAttr, count = 0 }) =>
-      h(
+    /** A count on the rail's requests tile: a small icon (hollow circle for To do, filled for under way) and the number; nothing at 0. */
+    const NeedCountChip = ({ kind, n, label, attr }) => {
+      if (!(n > 0)) return null;
+      const icon = kind === 'working'
+        ? h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', 'aria-hidden': 'true', style: { flex: 'none' } }, h('circle', { cx: 12, cy: 12, r: 6, fill: 'currentColor' }))
+        : h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': 'true', style: { flex: 'none' } }, h('circle', { cx: 12, cy: 12, r: 8.5 }));
+      return h('span', { [attr]: n, title: label, 'aria-label': label, style: { display: 'inline-flex', alignItems: 'center', gap: 3, flex: 'none', color: kind === 'working' ? C.label : C.muted, fontSize: TINY, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, icon, h('span', null, n > 99 ? '99+' : String(n)));
+    };
+    const NavTile = ({ icon, label, hint, active, attr, onClick, badge = 0, badgeLabel, badgeAttr, count = 0, extra = null, span = false }) => {
+      const extraNodes = (Array.isArray(extra) ? extra : extra ? [extra] : []).filter(Boolean);
+      return h(
         'button',
-        { type: 'button', className: 'dshb-row dshb-navtile', 'data-active': active, [attr]: true, title: hint ? `${label} · ${hint}` : label, 'aria-label': hint ? `${label} · ${hint}` : label, onClick },
+        { type: 'button', className: 'dshb-row dshb-navtile', 'data-active': active, [attr]: true, title: hint ? `${label} · ${hint}` : label, 'aria-label': hint ? `${label} · ${hint}` : label, onClick, style: span ? { gridColumn: '1 / -1' } : undefined },
         h('span', { style: { color: C.label, display: 'inline-flex', flex: 'none' } }, icon),
         h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
+        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' } }, ...extraNodes) : null,
         badge > 0 ? h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr }) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, style: { flex: 'none', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
+    };
     function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, attention = 0, openTasks = 0, onNeeds, needCounts = {} }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
+      // The two the person asked to see apart: To do cards (no task yet) and cards under way.
+      const needsTodo = Number(needCounts?.todo) || 0;
+      const needsWorking = Number(needCounts?.working) || 0;
       // Every card on the board (To do, under way, waiting, done, dropped), not just those under way.
       const needsTotal = Number(needCounts?.total) || 0;
+      // The tile's words: what needs them first, else how the board splits, else the plain total.
+      const needsHintText = needsWaiting > 0
+        ? t('needsWaitingHint', { n: needsWaiting })
+        : needsTodo > 0 || needsWorking > 0
+          ? [needsTodo > 0 ? t('needsTodoHint', { n: needsTodo }) : '', needsWorking > 0 ? t('needsWorkingChipHint', { n: needsWorking }) : '', needsTotal > 0 ? t('needsTotalHint', { n: needsTotal }) : ''].filter(Boolean).join(' · ')
+          : needsTotal > 0 ? t('needsTotalHint', { n: needsTotal }) : t('needsHint');
       const lang = langOf(t);
       const [q, setQ] = useState('');
       const [menu, setMenu] = useState(false);
@@ -1574,14 +1596,19 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             ? h(NavTile, {
                 icon: Icon.target(15),
                 label: t('needs'),
-                hint: needsWaiting > 0 ? t('needsWaitingHint', { n: needsWaiting }) : needsTotal > 0 ? t('needsTotalHint', { n: needsTotal }) : t('needsHint'),
+                hint: needsHintText,
                 active: view === 'needs',
                 attr: 'data-dsh-bots-needs-entry',
                 onClick: onNeeds,
                 badge: needsWaiting,
                 badgeLabel: t('needsWaitingHint', { n: needsWaiting }),
                 badgeAttr: 'data-dsh-bots-needs-badge',
-                count: needsTotal,
+                span: true,
+                extra: [
+                  h(NeedCountChip, { kind: 'todo', n: needsTodo, label: t('needsTodoHint', { n: needsTodo }), attr: 'data-dsh-bots-need-todo-count' }),
+                  h(NeedCountChip, { kind: 'working', n: needsWorking, label: t('needsWorkingChipHint', { n: needsWorking }), attr: 'data-dsh-bots-need-working-count' }),
+                  needsTotal > 0 ? h('span', { 'data-dsh-bots-nav-count': needsTotal, title: t('needsTotalHint', { n: needsTotal }), style: { flex: 'none', fontSize: TINY, color: C.faint, fontVariantNumeric: 'tabular-nums', borderLeft: `1px solid ${C.border1}`, paddingLeft: 8 } }, needsTotal > 99 ? '99+' : String(needsTotal)) : null,
+                ],
               })
             : null,
           onTasks
@@ -12331,7 +12358,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needs: 'Requests',
         needsHint: 'What you asked for',
         needsWaitingHint: '{n} waiting for you',
-        needsWorkingHint: '{n} in progress',
+        needsTodoHint: '{n} to do',
+        needsWorkingChipHint: '{n} in progress',
         needsTotalHint: '{n} cards',
         needsSub: 'Everything you asked the team for, as cards on a board, and how far each got. File one with New card, or ask the Product Manager in the chat.',
         needsYou: 'Waiting for you',
@@ -13646,7 +13674,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needs: '需求',
         needsHint: '你提的每件事',
         needsWaitingHint: '{n} 个等你处理',
-        needsWorkingHint: '{n} 个进行中',
+        needsTodoHint: '{n} 个待办',
+        needsWorkingChipHint: '{n} 个正在开发',
         needsTotalHint: '{n} 张卡',
         needsSub: '你交给团队的每件事都是看板上的一张卡，写清要什么、做到哪一步了。点「新建卡片」，或在聊天里交给产品经理。',
         needsYou: '等你处理',
