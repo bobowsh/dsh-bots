@@ -306,6 +306,8 @@ const TICKET_DETAIL = {
   tquestion: {
     text: 'Draw two logo options and ask Kada which one he prefers.',
     sessionId: 'ticket-tquestion',
+    project: { id: 'pjopc00001', key: 'OPC', name: 'One-person company', dir: '/Users/me/opc', branch: 'main' },
+    userMessages: [{ at: Date.now() - 90 * MIN, text: '请画两个 logo 方案，蓝色或绿色？' }],
     origin: { threadKey: 'telegram:tg:42', via: 'telegram', who: 'Kada', label: 'Telegram · Kada' },
     threads: [{ key: 'telegram:tg:42', kind: 'telegram', label: 'Telegram · Kada' }],
     parentId: 'tworking1',
@@ -328,12 +330,36 @@ const TICKET_DETAIL = {
     runs: [],
     ended: { at: Date.now() - 20 * MIN, by: 'system', outcome: 'failed' },
   },
+  tworking1: {
+    text: 'Fix it.',
+    sessionId: 'ticket-tworking1',
+    origin: { threadKey: 'slack:acme:C1', via: 'slack', who: 'Kada', label: 'Slack · Acme' },
+    threads: [{ key: 'slack:acme:C1', kind: 'slack', label: 'Slack · Acme' }],
+    reports: [],
+    runs: [],
+    // What its conversation does right now, so the live block (and its process toggle) shows.
+    activity: { kind: 'tool', tool: 'bash', detail: 'npm test', startedAt: Date.now() - 4000, stepAt: Date.now() - 1000, steps: 3 },
+  },
 };
 const ticketView = (id) => {
   const row = TICKETS.find((r) => r.id === id);
   return row ? { ...row, reports: [], threads: [], runs: [], sessionId: `ticket-${id}`, ...(TICKET_DETAIL[id] ?? {}) } : null;
 };
 const TICKET_AFTER = { stop: 'stopped', retry: 'working', close: 'done' };
+// What GET /tickets/:id/process answers while the task runs.
+const TICKET_PROCESS = {
+  tworking1: {
+    ok: true,
+    id: 'tworking1',
+    items: [
+      { kind: 'tool', name: 'bash', detail: 'npm test', args: '{"command":"npm test"}' },
+      { kind: 'result', text: '12 passing' },
+      { kind: 'assistant', text: 'All green.' },
+    ],
+    count: 3,
+    truncated: false,
+  },
+};
 // The person's requests (Bots 0.11), as GET /needs lists them.
 const NEEDS = [
   { id: 'nwaiting1', title: 'A logo for the launch', status: 'waiting', done: 0, total: 1, waiting: ['tquestion'], bots: ['bot-b'], via: 'telegram', who: 'Kada', asked: 'Make us a logo', latest: { status: 'question', at: Date.now() - 2 * MIN, botId: 'bot-b', ticket: 'tquestion', preview: 'Blue or green?' }, createdAt: Date.now() - 50 * MIN, updatedAt: Date.now() - 2 * MIN },
@@ -419,6 +445,8 @@ function mockFetch(posts = []) {
     if (path.startsWith('/__dsh_bots/needs')) return { ok: true, json: async () => ({ items: NEEDS, next_offset: null }) };
     if (path.startsWith('/__dsh_bots/projects')) return { ok: true, json: async () => ({ items: PROJECTS }) };
     if (path.startsWith('/__dsh_bots/tickets/')) {
+      const proc = /^\/__dsh_bots\/tickets\/([^/]+)\/process$/.exec(path);
+      if (proc) return { ok: true, json: async () => TICKET_PROCESS[decodeURIComponent(proc[1])] ?? { ok: true, items: [], count: 0 } };
       const view = ticketView(decodeURIComponent(path.slice('/__dsh_bots/tickets/'.length).split('?')[0]));
       return view ? { ok: true, json: async () => view } : { ok: false, status: 404, json: async () => null };
     }
@@ -2868,6 +2896,55 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   click(tree, 'data-dsh-bots-ticket-retry', 'tfailed01');
   await rerender();
   assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tfailed01/retry'));
+  hooks.runCleanups();
+});
+
+test('tasks: the detail shows the project, the person\'s own message, and a process that unfolds', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tquestion');
+  await rerender();
+  // The project block: its name, real folder and checked-out branch.
+  assert.ok(findAll(tree, (n) => n.props['data-dsh-bots-ticket-project'] === 'OPC').length === 1, 'project block');
+  const projectFact = (name) => collect(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === name)[0]).join(' ').trim();
+  assert.match(projectFact('project-name'), /One-person company/);
+  assert.match(projectFact('project-dir'), /\/Users\/me\/opc/);
+  assert.match(projectFact('project-branch'), /main/);
+  // The person's own message is on the page, beside the reports.
+  assert.match(collect(findAll(tree, (n) => n.props['data-dsh-bots-user-message'])[0]).join(' '), /画两个 logo/);
+
+  // A working task: its process is folded, then unfolds with the real steps, then folds again.
+  click(tree, 'data-dsh-bots-tasks-back');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tworking1');
+  await rerender();
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0, 'folded at first');
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  const [box] = findAll(tree, (n) => n.props['data-dsh-bots-process'] === 'tworking1');
+  assert.ok(box, 'the process unfolded');
+  assert.deepEqual(findAll(box, (n) => n.props['data-dsh-bots-process-step']).map((n) => n.props['data-dsh-bots-process-step']), ['tool', 'result', 'assistant']);
+  assert.match(collect(box).join(' '), /npm test/);
+  assert.match(collect(box).join(' '), /12 passing/);
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0, 'folded again');
   hooks.runCleanups();
 });
 
