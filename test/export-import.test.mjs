@@ -243,3 +243,18 @@ test('optional tickets and cards are scrubbed of secret fields and secret text',
   assert.ok(!text.includes('ghp_abcdefghijklmnopqrstuvwxyz'));
   for (const key of ['apiKey', 'appSecret', 'x-api-key', 'token']) assert.ok(!text.includes(key), `${key} is dropped`);
 });
+
+test('a note with repeated whitespace is not inserted twice when the same package is imported again', async () => {
+  const pkg = {
+    version: 1, kind: 'dsh-bots-bot', bot: { name: 'Whitespace', handle: 'ws-bot' },
+    notes: [{ id: 'n-ws', text: 'line one\n\nline   two', kind: 'fact', until: '2030-01-01' }], journal: [],
+  };
+  const dst = boot();
+  assert.equal((await dst.api.request('POST', '/__dsh_bots/import', { pkg })).ok, true);
+  assert.equal((await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge' })).ok, true);
+  const bot = dst.api.store.find('ws-bot');
+  const notes = dst.api.memory.notes(bot.id);
+  assert.equal(notes.length, 1, 'the folded text is treated as the same note');
+  assert.equal(notes[0].text, 'line one line two');
+  assert.equal(notes[0].until, '2030-01-01');
+});
