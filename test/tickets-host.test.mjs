@@ -3,7 +3,7 @@ import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-tickets-'));
 const { apply } = await import('../index.js');
@@ -789,12 +789,15 @@ test('a project task runs isolated in a git worktree; its page shows path, branc
   // Clear what still waits so this task holds a slot at once, in a worktree of its own.
   for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
-  const made = api.tickets.create({ title: 'Isolated task', text: 'Ship it.', botId: forge().id, projectId: project.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id } });
+  const made = api.tickets.create({ title: 'Isolated task #38', text: 'Ship it.', botId: forge().id, projectId: project.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id } });
   await api.pump();
   const t = api.tickets.get(made.id);
   assert.ok(t.startedAt, 'the task started');
   assert.ok(t.worktree && t.worktree.isolated === true, 'a worktree is recorded on the ticket');
-  assert.equal(t.worktree.branch, `task/${t.id}`);
+  // The branch names the work (issue #48), not the random ticket id; the folder keeps the ticket id.
+  assert.equal(t.worktree.branch, 'feat/38-isolated-task');
+  assert.equal(dirname(t.worktree.path).toLowerCase(), join(repo, '.worktrees').toLowerCase());
+  assert.equal(basename(t.worktree.path), t.id);
   assert.ok(existsSync(t.worktree.path), 'the worktree folder exists on disk');
 
   const view = await api.request('GET', `/__dsh_bots/tickets/${t.id}`);
@@ -834,6 +837,9 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
   const t = api.tickets.get(made.id);
   assert.ok(t.worktree && t.worktree.isolated === true, 'the task started in its own worktree');
   const path = t.worktree.path;
+  // A new task gets a branch named after its work (issue #48); recovery must keep that exact branch.
+  const firstBranch = t.worktree.branch;
+  assert.equal(firstBranch, 'feat/comes-back');
   assert.equal(isWorktree(path), true);
 
   // Done with nothing unique: the worktree is cleaned and the ticket keeps the removal mark.
@@ -851,7 +857,7 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
   assert.equal(back.worktree.isolated, true);
   assert.equal(back.worktree.removedAt, undefined, 'the old removal mark is not carried over');
   assert.equal(back.worktree.path, path);
-  assert.equal(back.worktree.branch, `task/${t.id}`, 'the same branch, so nothing committed is lost');
+  assert.equal(back.worktree.branch, firstBranch, 'the same branch, so nothing committed is lost');
   assert.equal(isWorktree(path), true, 'the worktree folder is back');
 
   // And its page shows it as there, not as cleaned.

@@ -780,12 +780,21 @@ export function apply(ctx, config, deps = {}) {
 
   /**
    * The folder a project task runs in, isolated in a git worktree (Bots 0.27): one task, one worktree,
-   * one branch, so parallel tasks in the same project stop tripping over one another. Records the
-   * worktree (or why it could not isolate) on the ticket for its page. A project folder that is no git
-   * repository is not isolated — the task runs in the folder itself, and the page says so.
+   * one branch, so parallel tasks in the same project stop tripping over one another. The branch names
+   * the work (issue #48): its prefix from the title's words (an issue label or type when the caller has
+   * one — the board does not store labels today), its number from the issue the card links, its slug
+   * from the title. Records the worktree (or why it could not isolate) on the ticket for its page. A
+   * project folder that is no git repository is not isolated — the task runs in the folder itself, and
+   * the page says so.
    */
   function ticketWorktreeDir(t, p) {
-    const wt = ensureTaskWorktree({ projectDir: p.dir, ticketId: t.id, existing: t.worktree });
+    const wt = ensureTaskWorktree({
+      projectDir: p.dir,
+      ticketId: t.id,
+      title: t.title,
+      issueNumber: issueNumberOfTask(t),
+      existing: t.worktree,
+    });
     const prev = t.worktree ?? {};
     if (wt.isolated) {
       // A task taken up again after its worktree was cleaned (`removedAt`) gets a fresh record: the old
@@ -817,6 +826,21 @@ export function apply(ctx, config, deps = {}) {
     const p = projects.get(cur.projectId);
     if (!p?.dir || !isDirectory(p.dir)) return;
     ticketWorktreeDir(cur, p);
+  }
+
+  /**
+   * The issue a task serves, as a number for its branch name (0 when none is known): the GitHub issue
+   * whose card it works on, else the `#48` a title names. The board card's own number (DB-40) is not an
+   * issue number, so it is not used here.
+   */
+  function issueNumberOfTask(t) {
+    const n = needOfTicket(t);
+    for (const l of n?.links ?? []) {
+      const m = /#(\d+)\s*$/.exec(String(l?.ref ?? ''));
+      if (m && Number(m[1]) > 0) return Number(m[1]);
+    }
+    const m = /(?:^|[^\w])#(\d{1,5})\b/.exec(String(t?.title ?? ''));
+    return m ? Number(m[1]) : 0;
   }
 
   /** The bot's home session, created on first need. Returns the session id. */
