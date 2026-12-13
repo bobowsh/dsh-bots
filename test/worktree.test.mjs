@@ -145,6 +145,134 @@ test('cleanup removes a merged, clean worktree and keeps one with unique work', 
   rmSync(repo, { recursive: true, force: true });
 });
 
+test('ahead is counted from the recorded base, else origin/main, then main (#51)', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    // Two commits on main; the worktree is cut from the second.
+    writeFileSync(join(repo, 'second.txt'), 'second\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'second']);
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 'tEE000004' });
+    writeFileSync(join(wt.path, 'work.txt'), 'work\n');
+    git(wt.path, ['add', '.']);
+    git(wt.path, ['commit', '-q', '-m', 'work']);
+    // An origin/main one commit behind the worktree's base, so which ref was counted is visible.
+    git(repo, ['update-ref', 'refs/remotes/origin/main', `${shortHead(repo)}~1`]);
+
+    assert.equal(worktreeStatus({ path: wt.path, base: wt.base }).ahead, 1, 'the recorded base wins');
+    assert.equal(worktreeStatus({ path: wt.path, base: null }).ahead, 2, 'origin/main is the fallback');
+    assert.equal(worktreeStatus({ path: wt.path, base: { ref: 'gone', sha: 'deadbeefdead' } }).ahead, 2, 'an unresolvable base falls back instead of guessing');
+    git(repo, ['update-ref', '-d', 'refs/remotes/origin/main']);
+    assert.equal(worktreeStatus({ path: wt.path, base: null }).ahead, 1, 'then the local main');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('a worktree whose record lost its base keeps its unmerged commits (#51: "unknown" is not "nothing to lose")', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 'tEE000001' });
+    for (const name of ['one', 'two', 'three']) {
+      writeFileSync(join(wt.path, `${name}.txt`), `${name}\n`);
+      git(wt.path, ['add', '.']);
+      git(wt.path, ['commit', '-q', '-m', name]);
+    }
+    // The record carries no base (an older ticket, or one written before the base was kept): the count
+    // comes from the trunk, and the unmerged commits keep the worktree.
+    const kept = cleanupTaskWorktree({ repoRoot: repo, path: wt.path, base: null });
+    assert.equal(kept.removed, false);
+    assert.equal(kept.reason, 'unmerged');
+    assert.equal(isWorktree(wt.path), true, 'committed work is not deleted');
+    assert.equal(git(repo, ['rev-list', '--count', `main..${wt.branch}`]).trim(), '3', 'the three commits are still there');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('with neither a base nor a trunk to count from, cleanup keeps the worktree and says unknown', () => {
+  clearWorktreeStatusCache();
+  const repo = mkdtempSync(join(tmpdir(), 'bots-wt-'));
+  try {
+    // A repository whose only branch is not `main`, and no `origin` at all: nothing resolves as a base.
+    git(repo, ['init', '-q']);
+    git(repo, ['config', 'user.email', 'test@example.com']);
+    git(repo, ['config', 'user.name', 'Test']);
+    git(repo, ['checkout', '-q', '-b', 'trunk']);
+    writeFileSync(join(repo, 'README.md'), '# x\n');
+    git(repo, ['add', '.']);
+    git(repo, ['commit', '-q', '-m', 'init']);
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 'tEE000006' });
+    writeFileSync(join(wt.path, 'work.txt'), 'work\n');
+    git(wt.path, ['add', '.']);
+    git(wt.path, ['commit', '-q', '-m', 'work']);
+
+    const st = worktreeStatus({ path: wt.path, base: null });
+    assert.equal(st.ahead, null, 'cannot tell how far ahead it is');
+    const kept = cleanupTaskWorktree({ repoRoot: repo, path: wt.path, base: null });
+    assert.equal(kept.removed, false);
+    assert.equal(kept.reason, 'unknown');
+    assert.equal(isWorktree(wt.path), true);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('a clean worktree, and one whose commits are merged, are still cleaned when the base is unknown', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    // Nothing in it at all: safe to drop even with no recorded base.
+    const clean = ensureTaskWorktree({ projectDir: repo, ticketId: 'tEE000002' });
+    const gone = cleanupTaskWorktree({ repoRoot: repo, path: clean.path, base: null });
+    assert.equal(gone.removed, true);
+    assert.equal(isWorktree(clean.path), false);
+
+    // Committed work that is already in main: nothing is lost by dropping it.
+    const merged = ensureTaskWorktree({ projectDir: repo, ticketId: 'tEE000003' });
+    writeFileSync(join(merged.path, 'm.txt'), 'm\n');
+    git(merged.path, ['add', '.']);
+    git(merged.path, ['commit', '-q', '-m', 'merged work']);
+    git(repo, ['merge', '--no-ff', '-q', merged.branch, '-m', 'merge it']);
+    const after = cleanupTaskWorktree({ repoRoot: repo, path: merged.path, base: null });
+    assert.equal(after.removed, true);
+    assert.equal(isWorktree(merged.path), false);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('a cleaned worktree is rebuilt for a task taken up again, on its branch and with its commits', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    const first = ensureTaskWorktree({ projectDir: repo, ticketId: 'tEE000005' });
+    writeFileSync(join(first.path, 'kept.txt'), 'kept\n');
+    git(first.path, ['add', '.']);
+    git(first.path, ['commit', '-q', '-m', 'work']);
+    // Its commits are merged, so cleanup drops the worktree but keeps the branch.
+    git(repo, ['merge', '--no-ff', '-q', first.branch, '-m', 'merge work']);
+    const cleaned = cleanupTaskWorktree({ repoRoot: repo, path: first.path, base: first.base });
+    assert.equal(cleaned.removed, true);
+    assert.equal(isWorktree(first.path), false);
+
+    // The ticket is taken up again with its old record (path gone, marked removed): the folder is made
+    // again, and the branch that survived the cleanup brings its commits back.
+    const record = { isolated: true, path: first.path, branch: first.branch, repoRoot: first.repoRoot, base: first.base, removedAt: Date.now() };
+    const again = ensureTaskWorktree({ projectDir: repo, ticketId: 'tEE000005', existing: record });
+    assert.equal(again.isolated, true);
+    assert.equal(again.created, true, 'the folder is made again, not reused');
+    assert.equal(again.path, first.path);
+    assert.equal(again.branch, first.branch, 'the branch (and its commits) survive the cleanup');
+    assert.equal(isWorktree(again.path), true);
+    assert.equal(existsSync(join(again.path, 'kept.txt')), true, 'the committed work is back in the folder');
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test('a folder that is not a git repository degrades gracefully: not isolated, no error', () => {
   clearWorktreeStatusCache();
   const plain = mkdtempSync(join(tmpdir(), 'bots-plain-'));
