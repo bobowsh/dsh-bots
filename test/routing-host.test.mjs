@@ -743,6 +743,42 @@ test('a parent waiting for its sub-tasks yields its worker slot so they can run 
   env.dispose();
 });
 
+test('a dead-session parent holding the only slot with a queued child no longer deadlocks: the sweep frees it', async () => {
+  // The DB-10 corner: the parent's Session is gone (crash/eviction) so no 'idle' event ever yields its
+  // slot, and its sub-task waits for the very slot it holds. Counting the queued child as "background
+  // work" would keep the dead parent alive forever and starve the child — a slot deadlock.
+  const clock = { t: Date.now() };
+  const env = boot({ now: () => clock.t });
+  const { h, api, call } = env;
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 1 } } });
+  assert.equal(api.slots.max(), 1, 'one worker slot, so a child can only run on the slot its parent frees');
+  api.store.save({ name: 'Forge', bio: 'Engineer' });
+  api.store.save({ name: 'Scout', bio: 'Researcher' });
+  const sid = await api.userSend(api.store.find('atlas'), 'Plan it');
+  const [r] = await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Do the big thing.' } }] });
+  await settle();
+  const parent = api.tickets.get(r.ticket.id);
+  // The parent is running and holds the only slot; it delegates one sub-task, which can only wait for a slot.
+  h.agentsById.get(parent.sessionId).status = 'running';
+  await call('bot_send_message', { to: '@scout', text: 'sub one' }, parent.sessionId);
+  await settle();
+  const kids = api.tickets.children(parent.id).filter((c) => !c.ended);
+  assert.equal(kids.length, 1, 'one sub-task opened');
+  assert.equal(api.slots.holds(parent.id), true, 'the parent holds the only slot');
+  assert.equal(api.tickets.get(kids[0].id).startedAt, undefined, 'the child is queued, waiting for a slot');
+  // The parent's Session dies with no turn-end: ticketIdle never fires for it.
+  h.agentsById.delete(parent.sessionId);
+  // Past the orphan grace, one sweep must heal the dead parent, free its slot, and let the child start.
+  clock.t += 6 * 60_000;
+  await api.ticketUpkeep(clock.t);
+  await settle();
+  const view = await api.request('GET', `/__dsh_bots/tickets/${parent.id}`);
+  assert.equal(view.stage, 'stalled', 'the dead parent is stalled, not left holding the slot');
+  assert.equal(api.slots.holds(parent.id), false, 'the dead parent gave its slot back');
+  assert.ok(api.tickets.get(kids[0].id).startedAt, 'the queued child finally started on the freed slot');
+  env.dispose();
+});
+
 test('after a restart: a working task whose Session cannot be revived is stalled at startup, not left running', async () => {
   const first = boot();
   first.api.store.save({ name: 'Forge', bio: 'Engineer' });

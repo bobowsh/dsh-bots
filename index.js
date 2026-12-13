@@ -3499,8 +3499,10 @@ export function apply(ctx, config, deps = {}) {
     for (const t of tickets.open()) {
       if (stageOf(t) !== 'working' || askingIn(t.sessionId)) continue;
       if (agentStatusOf(t.sessionId) !== 'offline') continue;
-      // A sub-task still working (or waiting for a slot) is this ticket's background work too.
-      const children = tickets.children(t.id).filter((c) => ['working', 'queued'].includes(stageOf(c))).length;
+      // Only a sub-task genuinely running is this dead ticket's background work. A child merely queued for a
+      // slot cannot make progress while this dead parent holds one, so counting it as background would keep the
+      // parent alive forever and starve the child — the DB-10 dead-session corner.
+      const children = tickets.children(t.id).filter((c) => stageOf(c) === 'working').length;
       items.push({ ticket: t, stage: 'working', agentStatus: 'offline', backgroundJobs: children });
     }
     for (const action of checkTickets(items, {}, now)) {
@@ -3526,8 +3528,14 @@ export function apply(ctx, config, deps = {}) {
       const stage = stageOf(t);
       if (stage !== 'working' || askingIn(t.sessionId)) continue;
       const status = agentStatusOf(t.sessionId);
-      // A sub-task still working (or waiting for a slot) is this ticket's background work too: it waits for its report.
-      const children = tickets.children(t.id).filter((c) => ['working', 'queued'].includes(stageOf(c))).length;
+      // A sub-task still running is this ticket's background work too: it waits for its report. A child merely
+      // queued for a slot counts only while the parent's Session is live (it yields its slot, ticketIdle). With
+      // the Session gone, a queued child must not keep the dead ticket alive — it would starve on the very slot
+      // the parent holds (the DB-10 dead-session corner).
+      const childStages = tickets.children(t.id).map((c) => stageOf(c));
+      const children = status === 'offline'
+        ? childStages.filter((s) => s === 'working').length
+        : childStages.filter((s) => s === 'working' || s === 'queued').length;
       items.push({ ticket: t, stage, agentStatus: status, backgroundJobs: children + (status === 'idle' && t.sessionId ? await backgroundOf(t.sessionId) : 0) });
     }
     for (const action of checkTickets(items, { stallMinutes }, now)) {
