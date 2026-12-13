@@ -43,20 +43,35 @@ window.__ModuleLoader__.load({
       layer3: 'var(--dsw-alias-bg-layer-3, var(--dsw-alias-bg-layer-2))',
       border: 'var(--dsw-alias-border-l2, rgba(127,127,127,.25))',
       border1: 'var(--dsw-alias-border-l1, rgba(127,127,127,.15))',
+      // The window's own sidebar edge (its list column is cut off from the content by the l3 line).
+      border3: 'var(--dsw-alias-border-l3, var(--dsw-alias-border-l2, rgba(127,127,127,.25)))',
       label: 'var(--dsw-alias-brand-primary)',
       // Text on a brand fill (a primary button, your own message): white on a colour, dark on the white of a dark theme.
       onLabel: 'var(--dsw-alias-label-primary-foreground, #fff)',
       primary: 'var(--dsw-alias-label-primary)',
-      muted: 'var(--dsw-alias-label-secondary)',
-      faint: 'var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary))',
+      // Secondary text is the window's dimmed primary, not its grey secondary/tertiary: on the light base those
+      // are #61666b (5.8:1) and #81858c (3.7:1), which read as washed out next to the main window's own text.
+      muted: 'var(--dsw-alias-label-primary-dimmed, var(--dsw-alias-label-primary))',
+      // The faintest text still has to be read: the same dimmed primary at 68% (at least 4.8:1 on the light and
+      // the dark base, on the sidebar and on its open row; the window's own tertiary is 3.7:1 on the light base).
+      faint: 'color-mix(in srgb, var(--dsw-alias-label-primary-dimmed, var(--dsw-alias-label-primary)) 68%, transparent)',
+      // A placeholder is a hint, not text: use the window's own dimmed placeholder colour so it stays behind what is typed.
+      placeholder: 'var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary, rgba(127,127,127,.6)))',
       hover: 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12))',
+      // The window's own sidebar: its fill, and the fill of the item it has open.
+      sidebar: 'var(--dsw-specific-sidebar-fill, var(--dsw-alias-bg-base))',
+      active: 'var(--dsw-specific-sidebar-nav-item-active, var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12)))',
       error: 'var(--dsw-alias-state-error-primary, #f25a5a)',
       ok: 'var(--dsw-alias-state-success-primary, #22c55e)',
       warn: 'var(--dsw-alias-state-warn-primary, #f59e0b)',
     };
-    const FONT = 'var(--dsh-content-font-size, 13.5px)';
-    const SMALL = 'var(--dsh-content-font-size-secondary, 12.5px)';
-    const TINY = '11.5px';
+    // The window's text font and sizes: its body and its Markdown both use these (14px / 24px, 13px / 20px).
+    const FAMILY = 'var(--dsw-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif)';
+    const CODE_FAMILY = 'var(--ds-font-family-code, var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace))';
+    const FONT = 'var(--dsh-content-font-size, 14px)';
+    const SMALL = 'var(--dsh-content-font-size-secondary, 13px)';
+    const TINY = '12px';
+    const LEADING = 'calc(24px + var(--dsh-content-font-delta, 0px))';
     const tint = (color, pct) => `color-mix(in srgb, ${color} ${pct}%, transparent)`;
 
     const COLORS = ['#7c5cff', '#3b82f6', '#06b6d4', '#10b981', '#84cc16', '#f59e0b', '#f97316', '#ef4444', '#ec4899', '#64748b'];
@@ -696,7 +711,7 @@ window.__ModuleLoader__.load({
     };
     const CSS = `
 .dshb,.dshb *{box-sizing:border-box}
-.dshb{font-size:${FONT};color:${C.primary};line-height:1.45}
+.dshb{font-family:${FAMILY};font-size:${FONT};color:${C.primary};line-height:1.45}
 .dshb-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 12px;border-radius:8px;border:1px solid ${C.border};background:${C.layer1};color:${C.primary};font:inherit;font-size:${SMALL};font-weight:500;cursor:pointer;white-space:nowrap;transition:background .12s,border-color .12s,opacity .12s,filter .12s;user-select:none}
 .dshb-btn:hover{background:${C.hover}}
 .dshb-btn:focus-visible{outline:2px solid ${C.label};outline-offset:1px}
@@ -711,18 +726,18 @@ window.__ModuleLoader__.load({
 .dshb-btn-icon{width:30px;padding:0}
 .dshb-btn-sm.dshb-btn-icon{width:26px}
 .dshb-input{display:block;width:100%;height:32px;padding:0 10px;border-radius:8px;border:1px solid ${C.border};background:${C.layer1};color:${C.primary};font:inherit;font-size:${FONT};outline:none;transition:border-color .12s,box-shadow .12s}
-.dshb-input::placeholder{color:${C.faint}}
+.dshb-input::placeholder{color:${C.placeholder}}
 .dshb-input:focus{border-color:${C.label};box-shadow:0 0 0 3px ${tint(C.label, 18)}}
 .dshb-input[data-invalid=true]{border-color:${C.error}}
 textarea.dshb-input{height:auto;padding:8px 10px;line-height:1.55;resize:vertical;min-height:64px}
 select.dshb-input{padding-right:6px}
-.dshb-mono{font-family:var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);font-size:12.5px}
+.dshb-mono{font-family:${CODE_FAMILY};font-size:calc(12px + var(--dsh-code-font-delta, 0px))}
 .dshb-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:none;border-radius:10px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .1s}
 .dshb-taskopen{display:flex;align-items:center;gap:4px;min-width:0}
 .dshb-taskopen>.dshb-row{flex:0 1 auto;min-width:0}
 .dshb-taskopen>.dshb-row[data-dsh-bots-task]{flex:1}
 .dshb-row:hover{background:${C.hover}}
-.dshb-row[data-active=true]{background:${tint(C.label, 13)}}
+.dshb-row[data-active=true]{background:${C.active}}
 .dshb-navtile{padding:7px 9px;gap:7px;border-radius:8px;font-size:${SMALL}}
 .dshb-grouphead:hover{background:${C.hover};color:${C.muted}}
 .dshb-groupedit{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:2px;border:none;border-radius:6px;background:transparent;color:${C.faint};cursor:pointer;opacity:0;transition:opacity .1s}
@@ -777,7 +792,7 @@ select.dshb-input{padding-right:6px}
 .dshb-mdf li.dshb-mdf-task input{margin:0 6px 0 0;vertical-align:-1px}
 .dshb-mdf blockquote{margin:0 0 8px;padding:2px 0 2px 10px;border-left:3px solid ${C.border};color:${C.muted}}
 .dshb-mdf hr{border:none;border-top:1px solid ${C.border};margin:10px 0}
-.dshb-mdf code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.88em;padding:1px 5px;border-radius:5px;background:${C.layer3}}
+.dshb-mdf code{font-family:${CODE_FAMILY};font-size:.88em;padding:1px 5px;border-radius:5px;background:${C.layer3}}
 .dshb-mdf pre{margin:0 0 8px;padding:10px 12px;border-radius:9px;background:${C.layer1};border:1px solid ${C.border1};overflow:auto}
 .dshb-mdf pre code{padding:0;background:none;white-space:pre}
 .dshb-mdf a{color:${C.label};text-decoration:none}
@@ -796,7 +811,7 @@ a.dshb-lc:hover{border-color:${C.border};background:${C.layer2}}
 .dshb-play{position:absolute;inset:0;border:none;padding:0;margin:0;cursor:pointer;background:#000;display:block;width:100%;height:100%}
 .dshb-play-btn{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:inline-flex;filter:drop-shadow(0 2px 6px rgba(0,0,0,.45));transition:transform .15s}
 .dshb-play:hover .dshb-play-btn{transform:translate(-50%,-50%) scale(1.08)}
-.dshb-act-code{font-family:var(--dsh-code-font, ui-monospace, SFMono-Regular, Menlo, monospace);font-size:.9em;padding:1px 5px;border-radius:5px;background:${C.layer3}}
+.dshb-act-code{font-family:${CODE_FAMILY};font-size:.9em;padding:1px 5px;border-radius:5px;background:${C.layer3}}
 .dshb-act-detail{font-weight:600}
 .dshb-live{min-width:0}
 .dshb-liveline{display:inline-flex;align-items:baseline;gap:4px;max-width:100%;min-width:0;vertical-align:bottom}
@@ -825,7 +840,7 @@ button.dshb-tline:hover{background:${C.hover}}
 .dshb-ttime{flex:none;min-width:58px;text-align:right;color:${C.faint};font-size:${TINY};font-variant-numeric:tabular-nums;white-space:nowrap}
 .dshb-tbody{padding:0 8px 4px 30px;font-size:${SMALL};color:${C.muted};line-height:1.5;min-width:0}
 .dshb-titem[data-level=full] .dshb-tbody{padding:2px 8px 4px 30px;display:flex;flex-direction:column;gap:6px}
-.dshb-reply{font-size:${FONT};line-height:1.65;color:${C.primary};min-width:0}
+.dshb-reply{font-size:${FONT};line-height:${LEADING};color:${C.primary};min-width:0}
 .dshb-reply [data-dsh-bots-md] > div{font:inherit;color:inherit}
 .dshb-reply [data-dsh-bots-md] p{margin:0 0 9px}
 .dshb-reply [data-dsh-bots-md] :is(ul,ol){margin:0 0 9px}
@@ -896,7 +911,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 .dshb-dfile[data-missing] .dshb-dfile-main{cursor:default}
 .dshb-dfile-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;pointer-events:none}
 .dshb-dfile-name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.dshb-dfile-sub{font-size:11.5px;color:${C.muted};overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshb-dfile-sub{font-size:${TINY};color:${C.muted};overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshb-dfile-sub[data-error]{color:${C.error}}
 .dshb-dfile-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:7px;background:transparent;color:${C.muted};cursor:pointer;flex:none}
 .dshb-dfile-act:hover:not(:disabled){background:${C.hover};color:${C.primary}}
@@ -912,7 +927,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 .dshb-img:focus-visible{outline:2px solid ${C.label};outline-offset:1px}
 .dshb-lightbox{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.82);cursor:zoom-out}
 .dshb-lightbox img{max-width:92vw;max-height:86vh;object-fit:contain;border-radius:6px;box-shadow:0 10px 40px rgba(0,0,0,.5);cursor:default}
-.dshb-lightbox-bar{position:absolute;left:0;right:0;bottom:18px;display:flex;justify-content:center;align-items:center;gap:12px;color:#fff;font-size:12.5px}
+.dshb-lightbox-bar{position:absolute;left:0;right:0;bottom:18px;display:flex;justify-content:center;align-items:center;gap:12px;color:#fff;font-size:${TINY}}
 .dshb-lightbox-btn{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border:none;border-radius:50%;background:rgba(255,255,255,.14);color:#fff;cursor:pointer}
 .dshb-lightbox-btn:hover{background:rgba(255,255,255,.26)}
 @keyframes dshb-blink{0%,100%{opacity:.25}50%{opacity:1}}
@@ -1452,7 +1467,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       };
       return h(
         ResizablePane,
-        { kind: 'rail', t, 'data-dsh-bots-rail': true, style: { position: 'relative', width: `var(--dshb-pane-width, ${paneSizes.rail.initial}px)`, flex: 'none', display: 'flex', flexDirection: 'column', borderRight: `1px solid ${C.border1}`, background: C.base, minHeight: 0 } },
+        { kind: 'rail', t, 'data-dsh-bots-rail': true, style: { position: 'relative', width: `var(--dshb-pane-width, ${paneSizes.rail.initial}px)`, flex: 'none', display: 'flex', flexDirection: 'column', borderRight: `.5px solid ${C.border3}`, background: C.sidebar, minHeight: 0 } },
         h(
           'div',
           // With Harness's sidebar collapsed (or a drawer), the window's traffic lights and the sidebar's
@@ -14039,6 +14054,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
       // --- the bar ---------------------------------------------------------------------------------
 
+      // The upgrade bar has its own palette: it uses the window's own secondary/tertiary greys on purpose
+      // (they are the shell's upgrade-note colours), unlike the panel body which strengthens them above.
       const C = {
         tint: 'color-mix(in srgb, var(--dsw-alias-brand-primary, #4d6bfe) 8%, var(--dsw-alias-bg-layer-1, #fff))',
         border: 'var(--dsw-alias-border-l1, rgba(0,0,0,.08))',
