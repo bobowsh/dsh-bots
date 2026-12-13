@@ -716,6 +716,13 @@ window.__ModuleLoader__.load({
 
     // --- styles ----------------------------------------------------------------------------
 
+    // Rail tile spacing (issue #47, the visual follow-up to #42): the tile's own gap sets the room
+    // between the icon and the label; the counts pull back only enough to leave 5px of air before the first badge and 4px
+    // between badges — separate enough to read, small enough that three badges still fit a half-width
+    // tile. One source of truth so the compensation and the tile gap cannot drift apart.
+    const NAV_TILE_GAP = 7;
+    const NAV_LABEL_BADGE_GAP = 5;
+    const NAV_BADGE_GAP = 4;
     const paneSizes = {
       rail: { min: 224, compact: 760, initial: 264, label: 'resizeRail' },
       thread: { min: 300, compact: 860, initial: 420, label: 'resizeThread' },
@@ -750,7 +757,7 @@ select.dshb-input{padding-right:6px}
 .dshb-taskopen>.dshb-row[data-dsh-bots-task]{flex:1}
 .dshb-row:hover{background:${C.hover}}
 .dshb-row[data-active=true]{background:${C.active}}
-.dshb-navtile{padding:7px 9px;gap:7px;border-radius:8px;font-size:${SMALL}}
+.dshb-navtile{padding:7px 9px;gap:${NAV_TILE_GAP}px;border-radius:8px;font-size:${SMALL}}
 .dshb-grouphead:hover{background:${C.hover};color:${C.muted}}
 .dshb-groupedit{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:2px;border:none;border-radius:6px;background:transparent;color:${C.faint};cursor:pointer;opacity:0;transition:opacity .1s}
 .dshb-grouprow:hover .dshb-groupedit,.dshb-groupedit:focus-visible{opacity:1}
@@ -1457,9 +1464,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // instead — an ellipsis on one line, never a wrap — with its full words in the tile's tooltip. 「需求」 always
         // fits beside them, so the Chinese panel never sees an ellipsis.
         h('span', { style: { flex: extraNodes.length ? '0 1 auto' : 1, minWidth: 0, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, label),
-        // The counts hug the name, taking back most of the tile's own gap so the badges sit right beside the word.
-        // A 1px gap keeps three badges inside a half-width tile without cutting any of them.
-        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 1, flex: 'none', marginLeft: -8 } }, ...extraNodes, inlineBadge) : null,
+        // The name keeps 5px of air before the first badge, and badges keep 4px between them (issue #47).
+        // The negative margin takes back only the tile's own gap beyond that 5px, so three badges still fit
+        // a half-width tile without any badge being cut; the label stays one line with its ellipsis in the tooltip.
+        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: NAV_BADGE_GAP, flex: 'none', marginLeft: NAV_LABEL_BADGE_GAP - NAV_TILE_GAP } }, ...extraNodes, inlineBadge) : null,
         // Without counts, a half-width tile fits one right-hand number: what waits for you wins, else the total.
         inlineBadge ? null : badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );

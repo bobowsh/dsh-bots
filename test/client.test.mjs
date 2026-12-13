@@ -1903,6 +1903,27 @@ test('0.16.1: the Tasks tile shows 0 rather than hiding a bucket, so it never ju
   });
 });
 
+test('0.16.1: the rail badges keep air from the label and a steady gap between them — one line, never cut (issue #47)', async () => {
+  await withTaskState({ state: { attention: [], needs: { waiting: 0, todo: 1, working: 2, total: 3 } }, ...TASK_COUNTS }, async () => {
+    const v = await mountPanel();
+    for (const attr of ['data-dsh-bots-needs-entry', 'data-dsh-bots-tasks-entry']) {
+      const entry = findAll(v.tree, (n) => n.props[attr] !== undefined)[0];
+      assert.ok(entry, `${attr} exists`);
+      const counts = findAll(entry, (n) => n.props.className === 'dshb-navcounts')[0];
+      assert.ok(counts, `${attr} draws its badges in one counts container`);
+      assert.equal(counts.props.style.gap, 4, 'a steady 4px between badges');
+      // The tile's own gap is 7px; pulling back 2 leaves 5px of air between the name and the first badge.
+      assert.equal(counts.props.style.marginLeft, -2, 'the label keeps 5px of air (7px tile gap - 2px)');
+      assert.equal(counts.props.style.flex, 'none', 'badges never shrink into slivers');
+      const label = findAll(entry, (n) => n.props.style?.textOverflow === 'ellipsis')[0];
+      assert.ok(label, 'the name stays a single line with an ellipsis, never wrapped');
+      assert.equal(label.props.style.whiteSpace, 'nowrap');
+      assert.equal(label.props.style.overflow, 'hidden', 'an over-long name is clipped to one line, never overflows the tile');
+    }
+    v.hooks.runCleanups();
+  });
+});
+
 test('0.16.1: the Requests tile shows only the two counts; the board\'s total stays in its tooltip (issue #38)', async () => {
   await withTaskState({ state: { needs: { waiting: 0, todo: 3, working: 2, total: 6 } }, ...TASK_COUNTS }, async () => {
     const { exports, hooks } = await loadClient();
