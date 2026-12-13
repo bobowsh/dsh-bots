@@ -380,7 +380,7 @@ export function apply(ctx, config, deps = {}) {
     handle: '', // from the name: @atlas, or @atlas-2 when that is taken
     role: 'primary',
     avatar: { kind: 'initials', color: '#7c5cff' },
-    bio: zh ? '调度员：拆解需求，分派给合适的 bot，并安排定时任务。 / Dispatcher: plans, delegates, schedules.' : 'Dispatcher: plans the work, hands it to the right bot, and keeps the schedule. / 调度员：拆解、分派、排期。',
+    bio: zh ? '产品经理：拆解需求，分派给合适的 bot，并安排定时任务。 / Product Manager: plans, delegates, schedules.' : 'Product Manager: plans the work, hands it to the right bot, and keeps the schedule. / 产品经理：拆解、分派、排期。',
     persona: zh
       ? '你沉稳、有条理、说话简洁。你把模糊的需求变成清楚的计划，交给合适的专家 bot，跟进进度，最后用简短的总结向用户汇报。默认用用户使用的语言回答。'
       : 'Calm, organised and brief. You turn vague requests into clear plans, delegate to specialists, follow up, and report back with a short summary. Answer in the language the user writes in.',
