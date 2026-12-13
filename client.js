@@ -5296,7 +5296,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     const wtPath = showGit && wt ? str(wt.path) : '';
                     const branchRaw = (wt && str(wt.branch)) || str(v.project.branch);
                     // This row names the branch, never a commit id: a detached HEAD (git reports a short SHA)
-                    // shows as detached, and the id belongs in the base row.
+                    // says so, and the id belongs in the base row.
                     const detached = branchRaw !== '' && /^[0-9a-f]{7,40}(\s*\(detached\))?$/i.test(branchRaw.trim());
                     const branch = detached ? '' : branchRaw;
                     const base = wt && wt.base && (wt.base.ref || wt.base.sha) ? [str(wt.base.ref), str(wt.base.sha)].filter(Boolean).join(' @ ') : '';
@@ -5332,7 +5332,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                         true,
                       ),
                       // The branch the work happens on, right under the folder it is checked out in.
-                      fact(t('taskBranch'), branch ? h('span', { className: 'dshb-mono' }, branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
+                      fact(t('taskBranch'), branch ? h('span', { className: 'dshb-mono' }, branch) : h('span', { style: { color: C.faint } }, detached ? t('taskBranchDetached') : t('taskBranchUnknown')), 'project-branch'),
                       showGit && !wt.removed ? fact(t('taskWorktreeBase'), base ? h('span', { className: 'dshb-mono' }, base) : h('span', { style: { color: C.faint } }, t('taskWorktreeBaseUnknown')), 'worktree-base') : null,
                       showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeDirty'), wt.dirty ? h('span', { style: { color: C.primary } }, t('taskWorktreeDirtyYes')) : h('span', { style: { color: C.faint } }, t('taskWorktreeDirtyNo')), 'worktree-dirty') : null,
                       showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeAhead'), ahead !== '' ? h('span', { className: 'dshb-mono' }, ahead) : h('span', { style: { color: C.faint } }, t('taskWorktreeAheadUnknown')), 'worktree-ahead') : null,
@@ -12586,6 +12586,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskWorkdirUnknown: '(not set)',
         taskWorktreePath: 'Working tree:',
         taskBranch: 'Branch',
+        taskBranchDetached: '(detached HEAD)',
         taskBranchUnknown: '(not a git repo)',
         taskNoProject: 'No project',
         taskWorktreeBase: 'Base',
@@ -13900,6 +13901,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskWorktreePath: '工作树：',
         taskBranch: '当前分支',
         taskBranchUnknown: '（不是 git 仓库）',
+        taskBranchDetached: '（游离 HEAD，没有分支）',
         taskNoProject: '无项目',
         taskWorktreeBase: '基线',
         taskWorktreeBaseUnknown: '（未知）',

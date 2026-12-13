@@ -3215,6 +3215,13 @@ test('tasks: one information card holds who runs the task, the project and the r
     // No task field is left outside it.
     const outside = findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact']).filter((n) => !findAll(card, (x) => x === n).length);
     assert.equal(outside.length, 0, 'nothing left outside the information card');
+    // The field order the person asked for: the branch follows the folder, last update ends the card.
+    const order = findAll(card, (n) => n.props['data-dsh-bots-ticket-fact']).map((n) => n.props['data-dsh-bots-ticket-fact']);
+    assert.equal(order.at(-1), 'updated', 'last update is the last field');
+    assert.ok(order.indexOf('project-dir') < order.indexOf('project-branch'), 'the branch follows the folder');
+    assert.ok(order.indexOf('need') < order.indexOf('bot'), 'the requirement comes before the task fields');
+    // The source row is gone for good: a task from a chat names no chat here.
+    assert.equal(order.includes('from'), false, 'no source row');
     // Two columns, the long values taking a whole row.
     assert.equal(card.props['data-dsh-bots-ticket-facts'], '2');
     const wide = findAll(card, (n) => n.props['data-wide'] === 'true').map((n) => n.props['data-dsh-bots-ticket-fact']).filter(Boolean);
