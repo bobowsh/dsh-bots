@@ -3136,7 +3136,13 @@ test('tasks: the project block shows the isolated worktree (path, branch, base, 
     click(tree, 'data-dsh-bots-task', 'tquestion');
     await rerender();
     assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree'] === 'yes').length, 1, 'worktree block');
-    assert.match(projectFact('project-dir'), /\.worktrees[\\/]tquestion/);
+    // 工作目录 shows the project folder, with the worktree path as a small line right after it, in the
+    // same row (DB-29) — not a separate block.
+    assert.match(projectFact('project-dir'), /\/Users\/me\/opc\s+Working tree:/);
+    const wtLine = findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree-line'] === 'yes');
+    assert.equal(wtLine.length, 1, 'worktree line under the folder row');
+    assert.match(collect(wtLine[0]).join(' '), /\.worktrees[\\/]tquestion/);
+    assert.match(collect(wtLine[0]).join(' '), /branch task\/tquestion/);
     assert.match(projectFact('project-branch'), /task\/tquestion/);
     assert.match(projectFact('worktree-base'), /main @ abc1234/);
     assert.match(projectFact('worktree-dirty'), /Yes/);
@@ -3174,6 +3180,10 @@ test('tasks: a project folder that is no git repository shows as not isolated, w
     assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree'] === 'none').length, 1, 'not isolated');
     assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree-note'] === 'not-isolated').length, 1);
     assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'worktree-base').length, 0, 'no base row');
+    // No worktree line: a task that is not isolated shows only the folder, with the "not isolated" note.
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree-line'] === 'yes').length, 0, 'no worktree line when not isolated');
+    const dirFact = findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'project-dir')[0];
+    assert.match(collect(dirFact).join(' '), /\/Users\/me\/opc/);
     hooks.runCleanups();
   } finally {
     TICKET_DETAIL.tquestion.project = original;
@@ -4314,6 +4324,8 @@ test('task words: every stage, report status and action has English and Chinese'
     ...['stop', 'retry', 'close'].map((a) => `taskDid_${a}`),
     'kind_report',
     ...['notSent', 'notSentChats', 'threadPart', 'threadTopic', 'followUpTask', 'followUpHint'],
+    'taskWorktreePath',
+    'taskWorktreeBranchNote',
   ];
   for (const k of keys) {
     assert.ok(en[k], `en ${k}`);
