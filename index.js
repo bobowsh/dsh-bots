@@ -32,7 +32,7 @@
 
 import { copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, isAbsolute, join, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 
@@ -48,7 +48,7 @@ import { maskedApp, scanExternalMcp } from './lib/mcp-import.mjs';
 import { createUnfurler } from './lib/unfurl.mjs';
 import { isLogoName, withLogo } from './lib/logos.mjs';
 import { askNoticeText, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
-import { clipLine, createActivity, scrub } from './lib/activity.mjs';
+import { clipLine, createActivity, scrub, summarizeCall } from './lib/activity.mjs';
 import { describeTiming, dmBody, dmHeader, isNoReply, NO_REPLY, noWaitReason, personaText, reportsGoDirect, ROUTER_DENY, textOf, timingFrom, timingOfEntry } from './lib/prompt.mjs';
 import { MAX_TEAMS, createSettings, normalizeTeamMeta } from './lib/settings.mjs';
 import { createPriceCatalog, priceOf } from './lib/prices.mjs';
@@ -160,6 +160,54 @@ const tzMinutes = () => -new Date().getTimezoneOffset();
 
 function homeDir() {
   return process.env.DSH_HOME && process.env.DSH_HOME !== '' ? process.env.DSH_HOME : join(homedir(), '.dsh');
+}
+
+/** The branch a folder's repository has checked out, or '' when it is no git repository: `.git/HEAD`, walking up. */
+function gitBranchOf(dir) {
+  if (!dir) return '';
+  let cur = dir;
+  for (let hops = 0; hops < 40; hops += 1) {
+    const dotgit = join(cur, '.git');
+    try {
+      const st = statSync(dotgit);
+      // A worktree has a `.git` file naming its real git dir; an ordinary checkout has a `.git` folder.
+      let head = '';
+      if (st.isDirectory()) head = join(dotgit, 'HEAD');
+      else if (st.isFile()) {
+        const gitdir = dirOfGitFile(dotgit);
+        if (gitdir) head = join(gitdir, 'HEAD');
+      }
+      if (head) return readBranchHead(head);
+    } catch {
+      // Not here: look in the parent folder.
+    }
+    const up = dirname(cur);
+    if (!up || up === cur) break;
+    cur = up;
+  }
+  return '';
+}
+/** The git dir a `.git` file in a worktree points at (`gitdir: <path>`), else ''. */
+function dirOfGitFile(file) {
+  try {
+    const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(file, 'utf8').trim());
+    if (!m) return '';
+    return isAbsolute(m[1].trim()) ? m[1].trim() : join(dirname(file), m[1].trim());
+  } catch {
+    return '';
+  }
+}
+/** `ref: refs/heads/<branch>` → `<branch>`; a detached HEAD → its short commit id. */
+function readBranchHead(file) {
+  try {
+    const s = readFileSync(file, 'utf8').trim();
+    const m = /^ref:\s*refs\/heads\/(.+)$/.exec(s);
+    if (m) return m[1].trim();
+    if (/^[0-9a-f]{40}$/i.test(s)) return `${s.slice(0, 7)} (detached)`;
+    return '';
+  } catch {
+    return '';
+  }
 }
 
 export function ocuPath() {
@@ -2328,7 +2376,30 @@ export function apply(ctx, config, deps = {}) {
     const parsed = parseThreadKey(key);
     return { key, kind: th?.kind ?? parsed?.kind ?? '', label: th?.label ?? threadLabel(key) };
   };
-  /** One ticket in full for the panel (`TicketView`): the row, the text, reports, Threads, runs with their cost. */
+  /**
+   * The project a task works under, for its page's project block (Bots 0.26): its name, the real
+   * folder its tasks work in, and the branch that folder's repository has checked out — or null
+   * when the task belongs to no project (its page shows "no project").
+   */
+  function ticketProjectOf(t) {
+    const p = t.projectId ? projects.get(t.projectId) : undefined;
+    if (!p) return null;
+    return { id: p.id, key: p.key, name: p.name, dir: p.dir || '', branch: p.dir ? gitBranchOf(p.dir) : '' };
+  }
+  /**
+   * The person's own words the task page shows beside the reports: the message(s) on the card it
+   * serves (`need.asks`), else the chat message it was opened from (`origin.said`). Never the
+   * dispatcher's restatement — that is the task's own text.
+   */
+  function ticketUserMessages(t) {
+    const n = needOfTicket(t);
+    const asks = Array.isArray(n?.asks) ? n.asks : [];
+    const onCard = asks.filter((a) => a && String(a.text ?? '').trim()).map((a) => ({ at: Number(a.at) || 0, text: String(a.text) }));
+    if (onCard.length) return onCard;
+    const said = typeof t.origin?.said === 'string' ? t.origin.said.trim() : '';
+    return said ? [{ at: t.createdAt, text: said }] : [];
+  }
+  /** One task in full for the panel (`TicketView`): the row, the text, reports, Threads, runs with their cost. */
   function ticketView(t) {
     const overrides = settings.get().prices;
     const catalog = prices.peek();
@@ -2343,6 +2414,9 @@ export function apply(ctx, config, deps = {}) {
       children: tickets.children(t.id).map((c) => c.id),
       requesterSessionId: t.requester?.sessionId ?? null,
       origin: t.origin ?? {},
+      // The project it works under, and the person's own message it serves (Bots 0.26).
+      project: ticketProjectOf(t),
+      userMessages: ticketUserMessages(t),
       ...(t.startedAt ? { startedAt: t.startedAt } : {}),
       ...(t.ended ? { ended: t.ended } : {}),
       ...(t.error ? { error: t.error } : {}),
@@ -2365,6 +2439,59 @@ export function apply(ctx, config, deps = {}) {
     if (!n) return {};
     const ref = cardRefOf(n);
     return { need: { id: n.id, title: n.title, ...(ref ? { ref } : {}) } };
+  }
+  /** Most steps one task page keeps from a conversation log. */
+  const MAX_PROCESS_STEPS = 300;
+  /** How a tool call reads on the task page: its name and a short summary of what it works on. */
+  function processCall(name, argsRaw, secrets = []) {
+    const s = summarizeCall(name, argsRaw, { secrets, handleOf: (ref) => (store.find(String(ref)) ? `@${store.find(String(ref)).handle}` : '') });
+    return { kind: 'tool', name: s.tool, ...(s.detail ? { detail: s.detail } : {}) };
+  }
+  /**
+   * A task's own conversation as steps for its page: the assistant's notes, each tool call and the
+   * output it returned. The same stored Session events the main chat's process view reads; the
+   * assignment message and the bot's own reports are left out (the page shows those elsewhere).
+   */
+  function processItemsOf(events, secrets = []) {
+    const items = [];
+    const text = (v, max) => clip(scrub(String(v ?? ''), secrets), max).text;
+    for (const e of events ?? []) {
+      const d = e?.data ?? {};
+      if (e?.type === 'assistant/message') {
+        const blocks = Array.isArray(d.message?.content) ? d.message.content : [];
+        for (const b of blocks) {
+          if (b?.type === 'text' && String(b.text ?? '').trim() && !isNoReply(b.text)) {
+            items.push({ kind: 'assistant', text: text(String(b.text).trim(), 8000) });
+          } else if (b?.type === 'tool-call') {
+            let args = '';
+            try {
+              // Harness may hand the arguments already as a JSON string (`argsRaw`, or `arguments` a string); keep it, do not stringify a string twice.
+              const raw = b.argsRaw ?? b.arguments ?? b.args ?? b.input ?? {};
+              args = typeof raw === 'string' ? raw : JSON.stringify(raw);
+            } catch {
+              args = '';
+            }
+            items.push({ ...processCall(b.name ?? b.toolName ?? 'tool', args, secrets), args: text(args, 2000) });
+          }
+        }
+      } else if (e?.type === 'tool/result') {
+        const said = textOf(d.message?.content ?? d.content);
+        if (String(said ?? '').trim()) items.push({ kind: 'result', text: text(said, 4000) });
+      }
+    }
+    return items;
+  }
+  /** GET /tickets/:id/process: the steps a task's conversation has taken, for the live block to unfold. */
+  async function ticketProcess(t) {
+    const secrets = typeof channelSecrets === 'function' ? channelSecrets() : [];
+    const events = t.sessionId ? await readHistory(t.sessionId).catch(() => null) : null;
+    let items = processItemsOf(events, secrets);
+    if (!items.length) {
+      // Harness keeps no log this process can read: the run lines the Host recorded stand in.
+      const lines = [...(doneLogs.get(t.id) ?? []), ...(ticketLogs.get(t.id)?.log ?? []), ...(t.sessionId ? openTasks.get(t.sessionId)?.log ?? [] : [])];
+      items = lines.filter((l) => String(l ?? '').trim()).map((line) => ({ kind: 'line', text: clip(scrub(String(line), secrets), 4000).text }));
+    }
+    return { ok: true, id: t.id, items: items.slice(-MAX_PROCESS_STEPS), count: items.length, truncated: items.length > MAX_PROCESS_STEPS };
   }
 
   // --- needs: what the person asked for, one level above its tasks (Bots 0.11, lib/needs.mjs) ---
@@ -7557,7 +7684,9 @@ export function apply(ctx, config, deps = {}) {
       },
     },
     tickets: {
-      get: (rest) => {
+      get: async (rest) => {
+        // The steps a running task's conversation has taken, for its page's unfoldable process block.
+        if (rest.length === 2 && rest[1] === 'process') return ticketProcess(ticketOr404(rest[0]));
         if (rest.length !== 1) throw new Error('no such route');
         return ticketView(ticketOr404(rest[0]));
       },

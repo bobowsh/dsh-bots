@@ -101,6 +101,23 @@ async function loadClient({ primitives } = {}) {
   return { exports, hooks };
 }
 
+/** The dsh primitives the task page composes its process from: the native DisclosureRow / CodeBlock / tool icons. */
+function nativePrimitives() {
+  const elem = (type, props, children) => ({ type, props, children: (children ?? []).filter((c) => c !== undefined && c !== null && c !== false) });
+  const icon = (name) => () => elem('span', { 'data-native-icon': name }, []);
+  return {
+    DisclosureRow: (props) => elem('div', { ...props, 'data-native-disclosure': true }, [props.title, props.collapsedContent, props.children]),
+    CodeBlock: (props) => elem('pre', { 'data-native-code': props.lang }, [props.code]),
+    IconApiOutlineRegular: icon('api'),
+    IconBrowseOutlineRegular: icon('browse'),
+    IconEditOutlineRegular: icon('edit'),
+    IconSearchOutlineRegular: icon('search'),
+    IconCodeOutlineRegular: icon('code'),
+    IconCheckOutlineRegular: icon('check'),
+    IconSparkleRegular: icon('sparkle'),
+  };
+}
+
 function fakeContext({ services = {} } = {}) {
   const seen = { slots: [], locale: null, decorations: [], selected: [], opened: [] };
   const all = {
@@ -306,6 +323,8 @@ const TICKET_DETAIL = {
   tquestion: {
     text: 'Draw two logo options and ask Kada which one he prefers.',
     sessionId: 'ticket-tquestion',
+    project: { id: 'pjopc00001', key: 'OPC', name: 'One-person company', dir: '/Users/me/opc', branch: 'main' },
+    userMessages: [{ at: Date.now() - 90 * MIN, text: '请画两个 logo 方案，蓝色或绿色？' }],
     origin: { threadKey: 'telegram:tg:42', via: 'telegram', who: 'Kada', label: 'Telegram · Kada' },
     threads: [{ key: 'telegram:tg:42', kind: 'telegram', label: 'Telegram · Kada' }],
     parentId: 'tworking1',
@@ -328,12 +347,35 @@ const TICKET_DETAIL = {
     runs: [],
     ended: { at: Date.now() - 20 * MIN, by: 'system', outcome: 'failed' },
   },
+  tworking1: {
+    text: 'Fix it.',
+    sessionId: 'ticket-tworking1',
+    origin: { threadKey: 'slack:acme:C1', via: 'slack', who: 'Kada', label: 'Slack · Acme' },
+    threads: [{ key: 'slack:acme:C1', kind: 'slack', label: 'Slack · Acme' }],
+    reports: [],
+    runs: [],
+    activity: { kind: 'tool', tool: 'bash', detail: 'npm test', startedAt: Date.now() - 4000, stepAt: Date.now() - 1000, steps: 3 },
+  },
 };
 const ticketView = (id) => {
   const row = TICKETS.find((r) => r.id === id);
   return row ? { ...row, reports: [], threads: [], runs: [], sessionId: `ticket-${id}`, ...(TICKET_DETAIL[id] ?? {}) } : null;
 };
 const TICKET_AFTER = { stop: 'stopped', retry: 'working', close: 'done' };
+// What GET /tickets/:id/process answers while the task runs.
+const TICKET_PROCESS = {
+  tworking1: {
+    ok: true,
+    id: 'tworking1',
+    items: [
+      { kind: 'tool', name: 'bash', detail: 'npm test', args: '{"command":"npm test"}' },
+      { kind: 'result', text: '12 passing' },
+      { kind: 'assistant', text: 'All green.' },
+    ],
+    count: 3,
+    truncated: false,
+  },
+};
 // The person's requests (Bots 0.11), as GET /needs lists them.
 const NEEDS = [
   { id: 'nwaiting1', title: 'A logo for the launch', status: 'waiting', done: 0, total: 1, waiting: ['tquestion'], bots: ['bot-b'], via: 'telegram', who: 'Kada', asked: 'Make us a logo', latest: { status: 'question', at: Date.now() - 2 * MIN, botId: 'bot-b', ticket: 'tquestion', preview: 'Blue or green?' }, createdAt: Date.now() - 50 * MIN, updatedAt: Date.now() - 2 * MIN },
@@ -419,6 +461,8 @@ function mockFetch(posts = []) {
     if (path.startsWith('/__dsh_bots/needs')) return { ok: true, json: async () => ({ items: NEEDS, next_offset: null }) };
     if (path.startsWith('/__dsh_bots/projects')) return { ok: true, json: async () => ({ items: PROJECTS }) };
     if (path.startsWith('/__dsh_bots/tickets/')) {
+      const proc = /^\/__dsh_bots\/tickets\/([^/]+)\/process$/.exec(path);
+      if (proc) return { ok: true, json: async () => TICKET_PROCESS[decodeURIComponent(proc[1])] ?? { ok: true, items: [], count: 0 } };
       const view = ticketView(decodeURIComponent(path.slice('/__dsh_bots/tickets/'.length).split('?')[0]));
       return view ? { ok: true, json: async () => view } : { ok: false, status: 404, json: async () => null };
     }
@@ -2786,11 +2830,11 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   const fact = (name) => collect(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === name)[0]).join(' ');
   assert.match(fact('bot'), /Bob/);
   assert.match(fact('requester'), /Ada/);
-  assert.match(fact('from'), /Telegram · Kada/);
-  assert.doesNotMatch(fact('from'), /Kada .*Kada/, 'who is not repeated when the label has it');
   assert.match(text, /Draw two logo options/);
   // Reports newest first, rendered like bot replies (Markdown).
-  assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-bots-report-item']).map((n) => n.props['data-dsh-bots-report-item']), ['question', 'progress']);
+  assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-bots-report-item']).map((n) => n.props['data-dsh-bots-report-item']), ['question', 'progress', 'supplement']);
+  // The person's message joins the reports timeline as a "supplement" entry, by its own time.
+  assert.match(collect(findAll(tree, (n) => n.props['data-dsh-bots-report-item'] === 'supplement')[0]).join(' '), /画两个 logo/);
   assert.ok(findAll(tree, (n) => n.type === 'strong' && collect(n).join('') === 'Blue').length === 1);
   // Usage: the Host's totals, and the number of runs.
   const tile = (attr) => collect(findAll(tree, (n) => n.props['data-dsh-bots-tile'] === attr)[0]).join(' ');
@@ -2860,7 +2904,6 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   await rerender();
   text = collect(tree).join(' ');
   assert.match(text, /Connection refused \(3 tries\)\./);
-  assert.equal(fact('from'), 'From The Bots panel', 'the panel in words of the page, not the Host');
   assert.doesNotMatch(text, /the user/);
   assert.match(text, /No model calls yet\./);
   assert.match(text, /No report yet\. Bob reports when it is done, stuck, or has a question\./);
@@ -2868,6 +2911,65 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   click(tree, 'data-dsh-bots-ticket-retry', 'tfailed01');
   await rerender();
   assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tfailed01/retry'));
+  hooks.runCleanups();
+});
+
+test('tasks: the detail shows the project, the person\'s own message, and a process that unfolds', async () => {
+  const { exports, hooks } = await loadClient({ primitives: nativePrimitives() });
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tquestion');
+  await rerender();
+  // The project block: its name, real folder and checked-out branch.
+  assert.ok(findAll(tree, (n) => n.props['data-dsh-bots-ticket-project'] === 'OPC').length === 1, 'project block');
+  const projectFact = (name) => collect(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === name)[0]).join(' ').trim();
+  assert.match(projectFact('project-name'), /One-person company/);
+  assert.match(projectFact('project-dir'), /\/Users\/me\/opc/);
+  assert.match(projectFact('project-branch'), /main/);
+  // The person's own message joins the reports timeline as a "supplement" entry, by its own time.
+  const userEntry = findAll(tree, (n) => n.props['data-dsh-bots-report-item'] === 'supplement')[0];
+  assert.ok(userEntry, 'user message shows as a supplement entry');
+  assert.match(collect(userEntry).join(' '), /画两个 logo/);
+
+  // A working task: its process is folded, then unfolds with the real steps, then folds again.
+  click(tree, 'data-dsh-bots-tasks-back');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tworking1');
+  await rerender();
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0, 'folded at first');
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  const [box] = findAll(tree, (n) => n.props['data-dsh-bots-process'] === 'tworking1');
+  assert.ok(box, 'the process unfolded');
+  assert.deepEqual(findAll(box, (n) => n.props['data-dsh-bots-process-step']).map((n) => n.props['data-dsh-bots-process-step']), ['tool', 'result', 'assistant']);
+  // Rendered with the native components: a DisclosureRow per tool/output step, the summary in its collapsed row.
+  assert.ok(findAll(box, (n) => n.props['data-native-disclosure']).length >= 2, 'native DisclosureRow rows');
+  assert.match(collect(box).join(' '), /npm test/);
+  // Unfold the tool row: its arguments render through the native CodeBlock.
+  const [toolRow] = findAll(box, (n) => n.props['data-dsh-bots-process-step'] === 'tool');
+  toolRow.props.onToggle();
+  await rerender();
+  const [box2] = findAll(tree, (n) => n.props['data-dsh-bots-process'] === 'tworking1');
+  assert.ok(findAll(box2, (n) => n.props['data-native-code']).length >= 1, 'native CodeBlock body');
+  assert.match(collect(box2).join(' '), /command/);
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0, 'folded again');
   hooks.runCleanups();
 });
 
@@ -3059,7 +3161,7 @@ test('tasks: the latest report comes first and reads in full, older ones fold; r
     click(v.tree, 'data-dsh-bots-task', 'tquestion');
     await v.rerender();
     const items = findAll(v.tree, (n) => n.props['data-dsh-bots-report-item']);
-    assert.deepEqual(items.map((n) => [n.props['data-dsh-bots-report-item'], n.props['data-latest']]), [['question', 'true'], ['progress', undefined]]);
+    assert.deepEqual(items.map((n) => [n.props['data-dsh-bots-report-item'], n.props['data-latest']]), [['question', 'true'], ['progress', undefined], ['supplement', undefined]]);
     const folded = (n) => findAll(n, (x) => x.props['data-dsh-bots-folded'] === 'true').length;
     assert.equal(folded(items[0]), 0, 'the latest reads in full');
     assert.match(collect(items[0]).join(' '), /Latest line 20 Show less/);
