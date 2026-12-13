@@ -772,6 +772,9 @@ select.dshb-input{padding-right:6px}
    the whole row, so it wraps instead of being cut off at half a row. */
 .dshb-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:7px 22px;align-items:baseline}
 .dshb-facts > [data-wide=true]{grid-column:1/-1}
+/* The embedded Conversation (issue #41): the read-only shield is the conversation.composer chain
+   entry; this only keeps a real composer bar out of sight if a host ever elects none there. */
+[data-dsh-bots-embed] [data-chain-overlay-fallback="conversation.composer"]{display:none!important}
 .dshb-board-card{background:${C.base};transition:border-color .12s,box-shadow .12s}
 .dshb-board-card:hover{border-color:${tint(C.label, 45)}}
 .dshb-board-card:focus-visible{outline:2px solid ${C.label};outline-offset:1px}
@@ -3831,17 +3834,216 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         children: open && hasBody ? h(CodeBlock, { code: body, lang: isTool ? 'json' : 'text', showHeader: false, copyLabel: t('md_copy'), copiedLabel: t('md_copied') }) : null,
       });
     }
+    // --- the task's own Conversation, embedded read-only (issue #41, route B) -------------------
+    //
+    // The task page's 「展开过程」 shows its conversation with Harness's own components instead of a
+    // list of steps: the Session is retained for as long as the view is on screen, and
+    // `conversation.content` renders it inside a SessionProvider.
+    //
+    // Three rules the rest of this block exists to keep (they were measured in the spike):
+    // 1. ONE Session has ONE composer: one `SessionInputShell`, one Lexical editor instance, and
+    //    `ComposerContentEditable` claims the editor root (the last mount wins). A second live
+    //    composer therefore loses what the user types — so the embedded side must never own one.
+    // 2. The composer is read-only by a `conversation.composer` chain entry (an elected read-only
+    //    stand-in), NOT by `conversation.blocks.set()`: that is per Session, so it also locks the
+    //    main window's composer. A DOM attribute selector (the spike's
+    //    `[data-conversation-region="composer"]`) is only the CSS backstop, never the shield.
+    // 3. The hold is reference-counted by source and its release is idempotent (lib/embed.mjs).
+
+    /** The slot the panel declares as a session-scope child, so the framework hands it the seats. */
+    const EMBED_SLOT = 'bots.ticket.embed';
+
+    // >>> embed-core
+    /** The `source` an embedded task view retains its Session under (`retainedBy` shows it beside mainView). */
+    const EMBED_SOURCE = 'botsTaskView';
+
     /**
-     * The live block on a task's page (Bots 0.26): what it does right now, and — unfolded — the steps
-     * its own conversation has taken so far, read from the same stored Session events the main chat's
-     * process view uses. A link at the foot opens the whole conversation natively.
+     * Retain one Session for an embedded view.
+     * @param {{ retain?: Function, retainInfo?: Function } | null} sessions - the Client Session Controller.
+     * @param {string} sessionId - the Session the view shows.
+     * @param {string} [source] - the `retainedBy` label this hold counts under.
+     * @returns {{ ok: boolean, reason: string, message: string, reference: object | null,
+     *   release: () => boolean, describe: () => { count: number, by: Record<string, number> } | null }}
+     */
+    function embedSession(sessions, sessionId, source = EMBED_SOURCE) {
+      const noop = () => false;
+      const nothing = () => null;
+      const fail = (reason, message) => ({ ok: false, reason, message: message ?? '', reference: null, release: noop, describe: nothing });
+      if (typeof sessionId !== 'string' || sessionId === '') return fail('no-session');
+      if (!sessions || typeof sessions.retain !== 'function') return fail('unavailable');
+      let reference;
+      try {
+        reference = sessions.retain(sessionId, { source });
+      } catch (error) {
+        return fail('retain-failed', String((error && error.message) || error || ''));
+      }
+      let released = false;
+      return {
+        ok: true,
+        reason: '',
+        message: '',
+        reference,
+        /** Let the Session go; a second call does nothing and answers false. */
+        release() {
+          if (released) return false;
+          released = true;
+          try {
+            reference.release();
+          } catch {
+            // The Session scope is already gone.
+          }
+          return true;
+        },
+        /** Who holds the Session now, or null when the host cannot say. */
+        describe() {
+          try {
+            const snapshot = sessions.retainInfo(sessionId).getSnapshot();
+            if (!snapshot) return null;
+            return { count: Number(snapshot.referenceCount) || 0, by: { ...(snapshot.retainedBy ?? {}) } };
+          } catch {
+            return null;
+          }
+        },
+      };
+    }
+    // <<< embed-core
+
+    /**
+     * Sessions whose read-only embedded view is mounted right now, by view token (a Session may be
+     * shown in more than one embed over time; the Set makes a re-mark a no-op and a stale one go).
+     */
+    const embedMarks = new Map();
+    function markEmbedded(sessionId, token) {
+      const set = embedMarks.get(sessionId) ?? new Set();
+      embedMarks.set(sessionId, set);
+      set.add(token);
+    }
+    function unmarkEmbedded(sessionId, token) {
+      const set = embedMarks.get(sessionId);
+      if (!set) return;
+      set.delete(token);
+      if (set.size === 0) embedMarks.delete(sessionId);
+    }
+    /** Whether some embedded view holds this Session read-only right now. */
+    function isEmbeddedReadonly(sessionId) {
+      const set = embedMarks.get(sessionId);
+      return Boolean(set && set.size > 0);
+    }
+
+    /** The phases `conversation.content` accepts (the host's unpublished Factory contract). */
+    const EMBED_CONTENT_PHASES = ['settling', 'hero', 'active'];
+    /** The keys the Factory's input carries; asserted so a host change fails here, not as a blank view. */
+    const EMBED_CONTENT_KEYS = 'hero,phase,variant';
+
+    /**
+     * The input one embedded `conversation.content` occurrence gets: `variant`, `phase`, `hero`.
+     * The shape is a Factory contract the host does not publish, so it is checked on every call
+     * (and pinned in the client tests): a renamed field must fail loudly here, not render nothing.
+     */
+    function conversationContentInput(phase, hero) {
+      const input = { variant: 'embedded', phase, hero: Boolean(hero) };
+      const keys = Object.keys(input).sort().join(',');
+      if (keys !== EMBED_CONTENT_KEYS) throw new Error(`bots: conversation.content input shape drifted (${keys})`);
+      if (input.variant !== 'embedded') throw new Error(`bots: conversation.content variant drifted (${input.variant})`);
+      if (!EMBED_CONTENT_PHASES.includes(input.phase)) throw new Error(`bots: conversation.content phase drifted (${input.phase})`);
+      if (typeof input.hero !== 'boolean') throw new Error('bots: conversation.content hero is not a boolean');
+      return input;
+    }
+
+    /** Which content phase a Session's snapshot reads as (the host's own settling/hero/active). */
+    function embedPhaseOf(session) {
+      const blank = !session || session.blank === true;
+      if (blank && session && session.openState === 'loading') return 'settling';
+      return blank ? 'hero' : 'active';
+    }
+
+    /** The fixed Chat view an embedded Conversation shows (the same choice ui-subagent's sidebar makes). */
+    function FixedChatView(props) {
+      return h(React.Fragment, null, props.renderSlot('conversation.session', { view: 'chat' }));
+    }
+
+    /**
+     * The body of the embedded Conversation: the host's `conversation.content` Factory for the
+     * Session the surrounding SessionProvider bound. Registered on the panel's session-scope child
+     * slot, so the framework hands it the content renderer and the Session hooks.
+     */
+    function TicketEmbedBody(props) {
+      const t = typeof props.t === 'function' ? props.t : fallbackT;
+      const seat = typeof props.useSession === 'function' ? props.useSession : null;
+      const session = seat === null ? null : seat((v) => v);
+      if (typeof props.renderFactorySlot !== 'function') {
+        return h('div', { 'data-dsh-bots-embed-unavailable': true, style: { padding: '14px 4px', fontSize: SMALL, color: C.faint } }, t('taskEmbedUnavailable'));
+      }
+      const phase = embedPhaseOf(session);
+      return props.renderFactorySlot('conversation.content', conversationContentInput(phase, phase === 'hero'), { slots: { views: FixedChatView } });
+    }
+
+    /**
+     * The read-only stand-in the `conversation.composer` chain elects inside an embedded view: it
+     * keeps the real composer (and its Lexical editor root) out of the embed entirely.
+     */
+    function EmbeddedReadOnlyComposer({ t }) {
+      const say = typeof t === 'function' ? t : fallbackT;
+      return h(
+        'div',
+        { 'data-dsh-bots-embed-readonly': true, role: 'note', style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderRadius: 10, border: `1px solid ${C.border1}`, background: C.layer1, color: C.muted, fontSize: TINY } },
+        h('span', { style: { display: 'inline-flex', color: C.faint } }, Icon.eye(13)),
+        h('span', { style: { minWidth: 0 } }, say('taskEmbedReadonly')),
+      );
+    }
+
+    /**
+     * One Session's own Conversation, read-only, for the task page. The caller owns `embed`: the
+     * seats the panel registration was handed (`SessionProvider`, `renderSlot`), or null on a host
+     * without the session seats — then `onGiveUp` sends the page back to its step timeline.
+     */
+    function TicketEmbed({ t, sessionId, embed, onGiveUp }) {
+      const [hold, setHold] = useState(null);
+      const token = useRef(null);
+      if (token.current === null) token.current = {};
+      const view = token.current;
+      useEffect(() => {
+        const opened = embedSession(embed?.sessions?.() ?? null, sessionId);
+        if (!opened.ok) {
+          onGiveUp?.(opened);
+          return undefined;
+        }
+        // Marked before the content renders (the effect runs before the render that mounts it), so
+        // the composer chain elects the read-only stand-in from the very first frame.
+        markEmbedded(sessionId, view);
+        setHold(opened);
+        return () => {
+          unmarkEmbedded(sessionId, view);
+          opened.release();
+        };
+      }, [sessionId]);
+      if (!hold) {
+        return h('div', { 'data-dsh-bots-embed': sessionId, 'data-loading': true, style: { padding: '18px 4px', fontSize: SMALL, color: C.faint } }, t('taskEmbedOpening'));
+      }
+      return h(
+        'div',
+        { 'data-dsh-bots-embed': sessionId, style: { display: 'flex', flexDirection: 'column', minHeight: 0, height: 'clamp(320px, 52vh, 560px)', marginTop: 8, paddingTop: 10, borderTop: `1px solid ${C.border1}` } },
+        h(embed.SessionProvider, { session: hold.reference }, embed.renderSlot(EMBED_SLOT, {})),
+      );
+    }
+
+    /**
+     * The live block on a task's page (Bots 0.26): what it does right now, and — unfolded — the
+     * task's own conversation, embedded read-only when the host hands the panel its session seats,
+     * else the steps its conversation has taken so far (read from the same stored Session events
+     * the main chat's process view uses). A link at the foot opens the conversation natively.
      */
     function LiveActivity({ t, v, id, live, env, toast }) {
       const [open, setOpen] = useState(false);
       const [proc, setProc] = useState(null);
       const [failed, setFailed] = useState(false);
       const [loading, setLoading] = useState(false);
+      // Why the page fell back to the step timeline (a host without the seats, or a retain that failed).
+      const [fallback, setFallback] = useState('');
       const bot = botById(v.botId);
+      const embed = env?.embed ?? null;
+      const hasSession = typeof v.sessionId === 'string' && v.sessionId !== '';
+      const canEmbed = Boolean(hasSession && embed && fallback === '');
       const load = () => {
         if (proc || loading) return;
         setLoading(true);
@@ -3856,9 +4058,24 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const toggle = () => {
         const next = !open;
         setOpen(next);
-        if (next) load();
+        if (next && !canEmbed) load();
+      };
+      const giveUp = (held) => {
+        setFallback(held?.reason || 'unavailable');
+        load();
       };
       const items = Array.isArray(proc?.items) ? proc.items : [];
+      const steps = h(
+        'div',
+        { 'data-dsh-bots-process': id, style: { marginTop: 8, paddingTop: 10, borderTop: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 8 } },
+        fallback !== '' ? h('div', { 'data-dsh-bots-embed-fallback': fallback, style: { fontSize: TINY, color: C.faint } }, t('taskEmbedFallback')) : null,
+        loading && !items.length ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('loading')) : null,
+        failed && !items.length ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskProcessFailed')) : null,
+        !loading && !failed && items.length === 0 ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskProcessEmpty')) : null,
+        items.map((item, i) => h(ProcessItem, { key: i, t, item })),
+        proc && proc.truncated ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('taskProcessMore', { n: Math.max(0, Number(proc.count) - items.length) })) : null,
+        env?.canOpen?.() && v.sessionId ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-process-open': id, onClick: () => { if (env.openSession?.(v.sessionId) !== true) toast?.(t('openFailed'), 'error'); }, style: { fontSize: TINY, alignSelf: 'flex-start' } }, t('openConversation')) : null,
+      );
       return h(
         'div',
         { className: 'dshb-card', 'data-dsh-bots-ticket-live': id, style: { padding: '4px 12px 8px', borderColor: tint(C.ok, 35) } },
@@ -3866,24 +4083,17 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
           h('div', { style: { flex: 1, minWidth: 0 } }, h(WorkingRow, { t, bot, a: live, attr: id })),
-          h(
-            Btn,
-            { size: 'sm', kind: 'ghost', icon: h('span', { style: { display: 'inline-flex', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)), onClick: toggle, 'data-dsh-bots-process-toggle': id, 'aria-expanded': open },
-            open ? t('taskProcessHide') : t('taskProcessShow'),
-          ),
+          // The process view is the task's own conversation, so it needs one: without a Session
+          // there is nothing to unfold.
+          !hasSession
+            ? null
+            : h(
+                Btn,
+                { size: 'sm', kind: 'ghost', icon: h('span', { style: { display: 'inline-flex', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)), onClick: toggle, 'data-dsh-bots-process-toggle': id, 'aria-expanded': open },
+                open ? t('taskProcessHide') : t('taskProcessShow'),
+              ),
         ),
-        open
-          ? h(
-              'div',
-              { 'data-dsh-bots-process': id, style: { marginTop: 8, paddingTop: 10, borderTop: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 8 } },
-              loading && !items.length ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('loading')) : null,
-              failed && !items.length ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskProcessFailed')) : null,
-              !loading && !failed && items.length === 0 ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskProcessEmpty')) : null,
-              items.map((item, i) => h(ProcessItem, { key: i, t, item })),
-              proc && proc.truncated ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('taskProcessMore', { n: Math.max(0, Number(proc.count) - items.length) })) : null,
-              env?.canOpen?.() && v.sessionId ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-process-open': id, onClick: () => { if (env.openSession?.(v.sessionId) !== true) toast?.(t('openFailed'), 'error'); }, style: { fontSize: TINY, alignSelf: 'flex-start' } }, t('openConversation')) : null,
-            )
-          : null,
+        open ? (canEmbed ? h(TicketEmbed, { t, sessionId: v.sessionId, embed, onGiveUp: giveUp }) : steps) : null,
       );
     }
 
@@ -11736,6 +11946,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const workspaceFiles = env.workspaceFiles?.();
       const env2 = {
         ...env,
+        // The task page's embedded Conversation (issue #41): the panel registration declares a
+        // session-scope child slot, so the framework hands `BotsPanel` the SessionProvider seat and
+        // a renderSlot for it. A host that hands neither gets null, and the page keeps its timeline.
+        embed:
+          typeof props.SessionProvider === 'function' && typeof props.renderSlot === 'function'
+            ? { SessionProvider: props.SessionProvider, renderSlot: props.renderSlot, sessions: env.sessions }
+            : null,
         previewHere: workspaceFiles ? (f, onGone) => setPreview({ f, path: f.path, onGone }) : null,
         openBot: (bot) =>
           Promise.resolve(env.openBot(bot)).then((ok) => {
@@ -13273,6 +13490,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskProcessResult: 'Output',
         taskProcessLog: 'Log',
         taskProcessUnavailable: 'This host does not provide the native dsh process components.',
+        taskEmbedOpening: 'Opening the conversation…',
+        taskEmbedReadonly: 'Read-only view — type in the main window to reply.',
+        taskEmbedFallback: 'This host cannot embed the conversation; showing its steps instead.',
+        taskEmbedUnavailable: 'This host does not provide the native conversation view.',
         taskAsked: 'What was asked',
         taskReports: 'Reports',
         taskNoReports: 'No report yet. {name} reports when it is done, stuck, or has a question.',
@@ -14654,6 +14875,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskProcessResult: '输出',
         taskProcessLog: '运行记录',
         taskProcessUnavailable: '当前主机没有提供 dsh 的原生过程组件。',
+        taskEmbedOpening: '正在打开会话…',
+        taskEmbedReadonly: '只读视图——要回复请在主窗口输入。',
+        taskEmbedFallback: '当前主机无法在此嵌入会话视图，改为显示步骤。',
+        taskEmbedUnavailable: '当前主机没有提供原生会话视图。',
         taskAsked: '交代的内容',
         taskReports: '汇报',
         taskNoReports: '还没有汇报。{name} 完成、卡住或有问题时会汇报。',
@@ -15918,6 +16143,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           return () => { workspaceFiles = null; };
         }));
         const env = {
+          // The Client Session Controller (the task page's embedded view retains its Session here).
+          sessions: () => service('sessions'),
           workspaceFiles: () => workspaceFiles,
           // Asked at use: the workspace service may come up after this client does.
           canPickDirectory: () => directoryPicker() !== null,
@@ -16000,9 +16227,32 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         }
         ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'bot_list', locale: NS }, withT(BotListView)));
         ctx.slots.inject('tool.call.toolview', () => ctx.slots.register({ name: 'tool.call.toolview', key: 'bot_schedule', locale: NS }, withT(ScheduleView)));
-        // The panel: an icon in the sidebar's panel row, and the main panel it opens.
+        // The panel: an icon in the sidebar's panel row, and the main panel it opens. The panel
+        // declares a session-scope child slot: that is what makes the framework hand it the
+        // SessionProvider seat and a renderSlot for the task page's embedded Conversation (#41).
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({ name: 'sidebar.panellist', id: PANEL_ID, order: 31, label: () => tr('title') }, updates.marks(BotsGlyph)));
-        ctx.slots.inject('main', () => ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS }, updates.opens(withT(BotsPanel))));
+        ctx.slots.inject('main', () =>
+          ctx.slots.register({ name: 'main', key: PANEL_ID, locale: NS, children: { [EMBED_SLOT]: { kind: 'single', scope: 'session' } } }, updates.opens(withT(BotsPanel))),
+        );
+        // The body of the embedded Conversation: the host's own `conversation.content` Factory.
+        ctx.slots.inject(EMBED_SLOT, () => ctx.slots.register({ name: EMBED_SLOT, locale: NS }, withT(TicketEmbedBody)));
+        // The read-only shield of an embedded Conversation: a chain entry that elects a stand-in for
+        // the composer while an embedded view holds that Session. The host's chain contract carries
+        // only the Session (no occurrence identity), so the election also requires the Bots panel to
+        // be the panel on screen: a Session shown in the panel cannot be the main window's at the
+        // same time, and the panel goes inactive before the main conversation mounts again — so this
+        // never leaves the main window's composer read-only.
+        ctx.slots.inject('conversation.composer', () =>
+          ctx.slots.register(
+            {
+              name: 'conversation.composer',
+              priority: -20,
+              locale: NS,
+              select: (owner) => (shownPanel() === PANEL_ID && isEmbeddedReadonly(owner?.sessionId) ? { reason: 'embedded' } : null),
+            },
+            withT(EmbeddedReadOnlyComposer),
+          ),
+        );
         // Which bot a conversation belongs to.
         ctx.slots.inject('conversation.session.header.utilities', () =>
           ctx.slots.register({ name: 'conversation.session.header.utilities', id: 'bots', key: 'bots', order: 40, locale: NS }, withT(SessionBadge)),
