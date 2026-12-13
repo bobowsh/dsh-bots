@@ -758,6 +758,9 @@ select.dshb-input{padding-right:6px}
 .dshb-row:hover{background:${C.hover}}
 .dshb-row[data-active=true]{background:${C.active}}
 .dshb-navtile{padding:7px 9px;gap:${NAV_TILE_GAP}px;border-radius:8px;font-size:${SMALL}}
+.dshb-navmore{display:flex;align-items:center;justify-content:center;width:100%;height:22px;margin-top:2px;border:none;border-radius:7px;background:transparent;color:${C.faint};font:inherit;cursor:pointer;transition:background .1s,color .1s}
+.dshb-navmore:hover{background:${C.hover};color:${C.muted}}
+.dshb-navmore:focus-visible{outline:2px solid ${C.label};outline-offset:1px}
 .dshb-grouphead:hover{background:${C.hover};color:${C.muted}}
 .dshb-groupedit{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:2px;border:none;border-radius:6px;background:transparent;color:${C.faint};cursor:pointer;opacity:0;transition:opacity .1s}
 .dshb-grouprow:hover .dshb-groupedit,.dshb-groupedit:focus-visible{opacity:1}
@@ -1429,6 +1432,22 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // Not kept: it is folded until the panel reloads.
       }
     }
+    /** Whether the rail's extra entries (besides the four pinned views) are unfolded, remembered in this browser only. */
+    const NAV_EXPANDED_KEY = 'dsh-bots:nav-expanded';
+    function readNavExpanded() {
+      try {
+        return globalThis.localStorage?.getItem(NAV_EXPANDED_KEY) === '1';
+      } catch {
+        return false;
+      }
+    }
+    function writeNavExpanded(open) {
+      try {
+        globalThis.localStorage?.setItem(NAV_EXPANDED_KEY, open ? '1' : '0');
+      } catch {
+        // Not kept: it stays as it is until the panel reloads.
+      }
+    }
     /**
      * One of the rail's views (requests, tasks, activity, …) as a one-line tile: its name, right beside it
      * the counts it carries (`extra`), then on the right what needs you (red) or what is under way (a plain
@@ -1498,6 +1517,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const groups = needle ? null : groupByTeam(t, lang, shown);
       // Team groups folded to one line, so many teams fit (the dispatcher's own group always shows).
       const [folded, setFolded] = useState(readFolded);
+      // The four pinned views stay put; the rest fold under a chevron, remembered in this browser.
+      const [navExpanded, setNavExpanded] = useState(readNavExpanded);
+      const toggleNavExpanded = () =>
+        setNavExpanded((cur) => {
+          const next = !cur;
+          writeNavExpanded(next);
+          return next;
+        });
       const fold = (id) =>
         setFolded((cur) => {
           const next = cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id];
@@ -1628,76 +1655,98 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 })
               : shown.map(row),
         ),
-        h(
-          'div',
-          // The views, two to a line: the list of bots above keeps the room (Bots 0.16.1).
-          { 'data-dsh-bots-nav': true, style: { padding: 8, borderTop: `1px solid ${C.border1}`, display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 } },
-          // What you asked for (Bots 0.11), above the tasks that do it.
-          onNeeds
-            ? h(NavTile, {
-                icon: Icon.target(15),
-                label: t('needs'),
-                hint: needsHintText,
-                active: view === 'needs',
-                attr: 'data-dsh-bots-needs-entry',
-                onClick: onNeeds,
-                badge: needsWaiting,
-                badgeLabel: t('needsWaitingHint', { n: needsWaiting }),
-                badgeAttr: 'data-dsh-bots-needs-badge',
-                // No third number on the tile: the board's total stays in the tooltip (the two counts are what the
-                // person reads here), and the red badge takes the right edge when something waits for them.
-                extra: [
-                  // Their own tooltips are Chinese only (the person's call); the tile's keeps the panel's two languages.
-                  h(NeedCountChip, { kind: 'todo', n: needsTodo, attr: 'data-dsh-bots-need-todo-count' }),
-                  h(NeedCountChip, { kind: 'working', n: needsWorking, attr: 'data-dsh-bots-need-working-count' }),
-                ],
-              })
-            : null,
-          onTasks
-            ? h(NavTile, {
-                icon: Icon.tasks(15),
-                label: t('tasks'),
-                hint: attention > 0 ? t('tasksNeedYou', { n: attention }) : openTasks > 0 ? t('tasksInProgress', { n: openTasks }) : t('tasksHint'),
-                active: view === 'tasks',
-                attr: 'data-dsh-bots-tasks-entry',
-                onClick: onTasks,
-                badge: attention,
-                badgeLabel: t('tasksNeedYou', { n: attention }),
-                badgeAttr: 'data-dsh-bots-tasks-badge',
-                // The green badge for running (working / question / stalled) and the amber one for
-                // queued, in the same colour-coded badges as the requests tile. 0 is drawn here (unlike
-                // the requests tile): the two buckets swap as tasks move, a hidden 0 would make them jump.
-                extra: [
-                  h(NeedCountChip, { kind: 'working', n: taskRunning, label: chipTitle('working', taskRunning, '运行中'), attr: 'data-dsh-bots-task-running-count', showZero: true }),
-                  h(NeedCountChip, { kind: 'todo', n: taskQueued, label: chipTitle('todo', taskQueued, '排队'), attr: 'data-dsh-bots-task-queued-count', showZero: true }),
-                ],
-              })
-            : null,
-          // The projects the cards and tasks are filed under (Bots 0.30): their own view, with what the
-          // projects hold queued and under way beside it — the person's call to see both at a glance.
-          onProjects
-            ? h(NavTile, {
-                icon: Icon.folder(15),
-                label: t('projects'),
-                hint: needsTodo > 0 || needsWorking > 0 ? [needsTodo > 0 ? t('projectsTodoHint', { n: needsTodo }) : '', needsWorking > 0 ? t('projectsWorkingHint', { n: needsWorking }) : ''].filter(Boolean).join(' · ') : t('projectsNavHint'),
-                active: view === 'projects',
-                attr: 'data-dsh-bots-projects-entry',
-                onClick: onProjects,
-                extra: [
-                  // The green badge for what is under way and the amber one for queued (To do), in the same
-                  // colour-coded bubbles as the requests and tasks tiles. 0 is hidden, as on the requests tile.
-                  h(NeedCountChip, { kind: 'working', n: needsWorking, label: chipTitle('working', needsWorking, '正在开发'), attr: 'data-dsh-bots-projects-working' }),
-                  h(NeedCountChip, { kind: 'todo', n: needsTodo, label: chipTitle('todo', needsTodo, '排队'), attr: 'data-dsh-bots-projects-todo' }),
-                ],
-              })
-            : null,
-          h(NavTile, { icon: Icon.activity(15), label: t('activity'), hint: t('activityHint', { n: messageCount ?? 0 }), active: view === 'activity', attr: 'data-dsh-bots-activity', onClick: onActivity }),
-          onUsage ? h(NavTile, { icon: Icon.chart(15), label: t('usage'), hint: t('usageHint', { tokens: fmtNum(bots.reduce((n, b) => n + (Number(b.usageToday) || 0), 0)) }), active: view === 'usage', attr: 'data-dsh-bots-usage-entry', onClick: onUsage }) : null,
-          onMemory ? h(NavTile, { icon: Icon.brain(15), label: t('navMemory'), hint: `${t('teamMemoryTitle')} · ${t('teamMemoryHint', { n: teamNotes ?? 0 })}`, active: view === 'memory', attr: 'data-dsh-bots-memory-entry', onClick: onMemory }) : null,
-          // The team's apps (Bots 0.23): added once, connected per bot.
-          onApps ? h(NavTile, { icon: Icon.puzzle(15), label: t('navApps'), hint: appCount ? t('navAppsHint', { n: appCount }) : t('navAppsNone'), active: view === 'apps', attr: 'data-dsh-bots-apps-entry', onClick: onApps }) : null,
-          h(NavTile, { icon: Icon.team(15), label: t('navTemplates'), hint: `${t('teamTemplates')} · ${t('teamTemplatesHint')}`, active: view === 'teams', attr: 'data-dsh-bots-teams-entry', onClick: onTeams }),
-        ),
+        (() => {
+          // The four pinned views in a fixed order: Projects → Requests → Tasks → Apps (issue #27);
+          // #45 reserves the Projects slot, #46 fills it with the real entry. Everything else folds
+          // under a chevron so the bots above keep the room.
+          const pinned = [
+            onProjects
+              ? h(NavTile, {
+                  key: 'projects',
+                  icon: Icon.folder(15),
+                  label: t('projects'),
+                  hint: needsTodo > 0 || needsWorking > 0 ? [needsTodo > 0 ? t('projectsTodoHint', { n: needsTodo }) : '', needsWorking > 0 ? t('projectsWorkingHint', { n: needsWorking }) : ''].filter(Boolean).join(' · ') : t('projectsNavHint'),
+                  active: view === 'projects',
+                  attr: 'data-dsh-bots-projects-entry',
+                  onClick: onProjects,
+                  extra: [
+                    h(NeedCountChip, { kind: 'working', n: needsWorking, label: chipTitle('working', needsWorking, '正在开发'), attr: 'data-dsh-bots-projects-working' }),
+                    h(NeedCountChip, { kind: 'todo', n: needsTodo, label: chipTitle('todo', needsTodo, '排队'), attr: 'data-dsh-bots-projects-todo' }),
+                  ],
+                })
+              : null,
+            // What you asked for (Bots 0.11), above the tasks that do it.
+            onNeeds
+              ? h(NavTile, {
+                  key: 'needs',
+                  icon: Icon.target(15),
+                  label: t('needs'),
+                  hint: needsHintText,
+                  active: view === 'needs',
+                  attr: 'data-dsh-bots-needs-entry',
+                  onClick: onNeeds,
+                  badge: needsWaiting,
+                  badgeLabel: t('needsWaitingHint', { n: needsWaiting }),
+                  badgeAttr: 'data-dsh-bots-needs-badge',
+                  extra: [
+                    h(NeedCountChip, { kind: 'todo', n: needsTodo, attr: 'data-dsh-bots-need-todo-count' }),
+                    h(NeedCountChip, { kind: 'working', n: needsWorking, attr: 'data-dsh-bots-need-working-count' }),
+                  ],
+                })
+              : null,
+            onTasks
+              ? h(NavTile, {
+                  key: 'tasks',
+                  icon: Icon.tasks(15),
+                  label: t('tasks'),
+                  hint: attention > 0 ? t('tasksNeedYou', { n: attention }) : openTasks > 0 ? t('tasksInProgress', { n: openTasks }) : t('tasksHint'),
+                  active: view === 'tasks',
+                  attr: 'data-dsh-bots-tasks-entry',
+                  onClick: onTasks,
+                  badge: attention,
+                  badgeLabel: t('tasksNeedYou', { n: attention }),
+                  badgeAttr: 'data-dsh-bots-tasks-badge',
+                  extra: [
+                    h(NeedCountChip, { kind: 'working', n: taskRunning, label: chipTitle('working', taskRunning, '运行中'), attr: 'data-dsh-bots-task-running-count', showZero: true }),
+                    h(NeedCountChip, { kind: 'todo', n: taskQueued, label: chipTitle('todo', taskQueued, '排队'), attr: 'data-dsh-bots-task-queued-count', showZero: true }),
+                  ],
+                })
+              : null,
+            onApps ? h(NavTile, { key: 'apps', icon: Icon.puzzle(15), label: t('navApps'), hint: appCount ? t('navAppsHint', { n: appCount }) : t('navAppsNone'), active: view === 'apps', attr: 'data-dsh-bots-apps-entry', onClick: onApps }) : null,
+          ].filter(Boolean);
+          const rest = [
+            h(NavTile, { key: 'activity', icon: Icon.activity(15), label: t('activity'), hint: t('activityHint', { n: messageCount ?? 0 }), active: view === 'activity', attr: 'data-dsh-bots-activity', onClick: onActivity }),
+            onUsage ? h(NavTile, { key: 'usage', icon: Icon.chart(15), label: t('usage'), hint: t('usageHint', { tokens: fmtNum(bots.reduce((n, b) => n + (Number(b.usageToday) || 0), 0)) }), active: view === 'usage', attr: 'data-dsh-bots-usage-entry', onClick: onUsage }) : null,
+            onMemory ? h(NavTile, { key: 'memory', icon: Icon.brain(15), label: t('navMemory'), hint: `${t('teamMemoryTitle')} · ${t('teamMemoryHint', { n: teamNotes ?? 0 })}`, active: view === 'memory', attr: 'data-dsh-bots-memory-entry', onClick: onMemory }) : null,
+            h(NavTile, { key: 'teams', icon: Icon.team(15), label: t('navTemplates'), hint: `${t('teamTemplates')} · ${t('teamTemplatesHint')}`, active: view === 'teams', attr: 'data-dsh-bots-teams-entry', onClick: onTeams }),
+          ].filter(Boolean);
+          const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 2 };
+          return h(
+            'div',
+            { 'data-dsh-bots-nav': true, style: { padding: 8, borderTop: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 2 } },
+            h('div', { 'data-dsh-bots-nav-pinned': true, style: gridStyle }, pinned),
+            rest.length
+              ? h(
+                  'button',
+                  {
+                    key: 'more',
+                    type: 'button',
+                    className: 'dshb-navmore',
+                    'data-dsh-bots-nav-more': true,
+                    'aria-expanded': navExpanded,
+                    'aria-controls': 'dsh-bots-nav-rest',
+                    'aria-label': navExpanded ? t('navLess') : t('navMore'),
+                    title: navExpanded ? t('navLess') : t('navMore'),
+                    onClick: toggleNavExpanded,
+                  },
+                  h('span', { style: { display: 'inline-flex', transform: navExpanded ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(13)),
+                )
+              : null,
+            rest.length
+              ? h('div', { id: 'dsh-bots-nav-rest', 'data-dsh-bots-nav-rest': true, 'data-expanded': navExpanded || undefined, style: navExpanded ? gridStyle : { ...gridStyle, display: 'none' } }, rest)
+              : null,
+          );
+        })(),
         // Which Bots this is, and its repository (the head above has no room).
         About ? h('div', { 'data-dsh-bots-about': true, style: { display: 'flex', alignItems: 'center', padding: '0 16px 10px' } }, h(About)) : null,
       );
@@ -12951,6 +13000,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         teamTemplates: "Team templates",
         navMemory: 'Memory',
         navTemplates: 'Hire a team',
+        navMore: 'More',
+        navLess: 'Show less',
         teamTemplatesHint: "Hire a ready-made team",
         teamTemplatesSub: "Each team comes with personas, Harness skills, apps and scheduled tasks. Anything this Harness lacks is skipped.",
         teamsHeroTitle: "Build your bot team",
@@ -14337,6 +14388,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         teamTemplates: "团队模板",
         navMemory: '团队记忆',
         navTemplates: '团队模板',
+        navMore: '更多',
+        navLess: '收起',
         teamTemplatesHint: "雇用一支现成的团队",
         teamTemplatesSub: "每个团队都配好了人设、Harness 技能、应用和定时任务。当前 Harness 没有的会自动跳过。",
         teamsHeroTitle: "组建你的 Bot 团队",
