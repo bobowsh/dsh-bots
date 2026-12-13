@@ -1190,7 +1190,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ),
       );
     }
-    function Confirm({ t, title, body, confirmLabel, onConfirm, onClose }) {
+    function Confirm({ t, title, body, confirmLabel, cancelLabel, onConfirm, onClose }) {
       const [busy, setBusy] = useState(false);
       return h(
         Modal,
@@ -1200,7 +1200,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           width: 420,
           onClose,
           footer: [
-            h(Btn, { key: 'c', onClick: onClose }, t('cancel')),
+            // The dismiss button says "Cancel" by default; a confirmation whose action is itself called
+            // Cancel (canceling a task) passes its own words, so the two buttons never read the same.
+            h(Btn, { key: 'c', onClick: onClose }, cancelLabel ?? t('cancel')),
             h(
               Btn,
               {
@@ -3510,8 +3512,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // --- tasks: the list, one task, a bot's open tasks, cards in the timeline ---------------
 
     const NEEDS_YOU = ['question', 'failed', 'stalled'];
-    const FINISHED = ['done', 'stopped'];
-    const STAGE_COLOR = { question: C.warn, failed: C.error, stalled: C.warn, queued: C.muted, working: C.ok, done: C.label, stopped: C.muted };
+    // Settled for good: done, or canceled. A paused task is resumable, so it stays among the moving ones.
+    const FINISHED = ['done', 'canceled'];
+    // A task the person can pause or cancel from its row: only the plainly open stages. `failed` is left out
+    // of the row's quick actions because a row cannot tell an ended failure from an open (blocked) one; the
+    // task page offers both for every open task, including an open one whose last report is blocked.
+    const PAUSABLE_STAGES = ['queued', 'working', 'question', 'stalled'];
+    const CANCELABLE_STAGES = PAUSABLE_STAGES;
+    const STAGE_COLOR = { question: C.warn, failed: C.error, stalled: C.warn, queued: C.muted, working: C.ok, done: C.label, stopped: C.muted, canceled: C.muted };
     const REPORT_STATUSES = ['progress', 'done', 'blocked', 'question'];
     // `note` is the person's own addition on a task page (Bots 0.27), shown in the reports timeline.
     const REPORT_COLOR = { progress: C.muted, done: C.ok, blocked: C.error, question: C.warn, note: C.label };
@@ -3521,16 +3529,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // A task whose conversation waits for your answer to its question (`asking`) needs you too.
     const groupOf = (row) => (row?.asking || NEEDS_YOU.includes(row?.stage) ? 'needs' : FINISHED.includes(row?.stage) ? 'done' : 'progress');
     /**
-     * The status filter the tasks list offers (DB-9): 运行中 / 排队 / 已完成, beside 全部 (every task).
-     * Every stage maps to exactly one of the three real buckets, so no task is reachable only under 全部:
+     * The status filter the tasks list offers (DB-9, DB-37): 全部 / 运行中 / 排队 / 暂停 / 取消 / 已完成.
+     * Every stage maps to exactly one bucket, so no task is reachable only under 全部:
      *   排队 queued    : `queued` (handed out, not started yet).
-     *   已完成 done    : `done`, `stopped`, `failed` — the task is settled, however it ended.
+     *   暂停 paused    : `stopped` — a person (or the requester) paused it; it can go on again.
+     *   取消 canceled  : `canceled` — given up on purpose; final, only an explicit retry reopens it.
+     *   已完成 done    : `done`, `failed` — it settled with a result, or it did not get done.
      *   运行中 running : `working`, `question`, `stalled`, and any stage not listed here — still in flight or waiting on you.
      * A task waiting for your answer (`asking`) is in flight too, so it lands in 运行中.
      */
-    const DONE_BUCKET_STAGES = ['done', 'stopped', 'failed'];
-    const taskStatusBucket = (row) => (row?.stage === 'queued' ? 'queued' : DONE_BUCKET_STAGES.includes(row?.stage) ? 'done' : 'running');
-    const TASK_STATUS_FILTERS = ['all', 'running', 'queued', 'done'];
+    const BUCKET_OF_STAGE = { queued: 'queued', stopped: 'paused', canceled: 'canceled', done: 'done', failed: 'done' };
+    const taskStatusBucket = (row) => BUCKET_OF_STAGE[row?.stage] ?? 'running';
+    const TASK_STATUS_FILTERS = ['all', 'running', 'queued', 'paused', 'canceled', 'done'];
     const newestFirst = (a, b) => (toMs(b.updatedAt ?? b.createdAt) || 0) - (toMs(a.updatedAt ?? a.createdAt) || 0);
     const taskTitle = (t, row) => str(row?.title).trim() || t('untitledTask');
     const firstLine = (text) => (str(text).split('\n').find((l) => l.trim() !== '') ?? '').trim().slice(0, 120);
@@ -3834,14 +3844,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
 
     /** One task in a list: title and stage, then bot, who asked, where from and when, then the last report. With `env`, its conversation opens from beside it. */
-    function TaskRow({ t, row, onOpen = openTicket, showBot = true, env, toast }) {
+    function TaskRow({ t, row, onOpen = openTicket, showBot = true, env, toast, onCancel = null, onPause = null }) {
       const at = row.updatedAt ?? row.createdAt;
       const last = row.lastReport && typeof row.lastReport === 'object' ? row.lastReport : null;
       // While its conversation runs, the last line says what it does now.
       const live = row.stage === 'working' ? liveTask(row.id) ?? (row.activity && typeof row.activity === 'object' ? row.activity : null) : null;
-      return h(WithOpenTask, { t, env, toast, sessionId: row.sessionId, id: row.id }, h(
+      // An open task can be paused or canceled from its row too, with the same confirmation as on its page.
+      const canPause = Boolean(onPause) && PAUSABLE_STAGES.includes(row.stage);
+      const canCancel = Boolean(onCancel) && CANCELABLE_STAGES.includes(row.stage);
+      const rowId = row.id;
+      const main = h(
         'button',
-        { type: 'button', className: 'dshb-row', 'data-dsh-bots-task': row.id, 'data-stage': row.stage, onClick: () => onOpen(row.id), style: { alignItems: 'flex-start', padding: '9px 10px' } },
+        { key: 'main', type: 'button', className: 'dshb-row', 'data-dsh-bots-task': row.id, 'data-stage': row.stage, onClick: () => onOpen(row.id), style: { alignItems: 'flex-start', padding: '9px 10px' } },
         showBot ? h('span', { style: { paddingTop: 1, display: 'inline-flex' } }, h(BotFace, { id: row.botId, size: 30 })) : null,
         h(
           'span',
@@ -3877,7 +3891,39 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 )
               : null,
         ),
-      ));
+      );
+      // The main row and its quick actions share one flex row: `.dshb-taskopen` gives the main button
+      // `flex: 1`, and each action is a compact button of its own beside it (whether or not an
+      // open-conversation button is added too — WithOpenTask returns its children unwrapped when none is).
+      const quick = (key, attr, label, icon, color, onClick) =>
+        h(
+          'button',
+          {
+            key,
+            type: 'button',
+            className: 'dshb-row',
+            [attr]: rowId,
+            title: label,
+            'aria-label': label,
+            onClick: (e) => {
+              e?.stopPropagation?.();
+              onClick();
+            },
+            // `.dshb-row` is width:100%; these are compact buttons beside the main row: centered, small,
+            // quiet, so a long list of them stays readable.
+            style: { flex: 'none', width: 'auto', alignSelf: 'center', height: 24, alignItems: 'center', justifyContent: 'center', gap: 3, padding: '0 8px', borderRadius: 8, color, fontSize: TINY, whiteSpace: 'nowrap' },
+          },
+          icon,
+          label,
+        );
+      const rowEl = h(
+        'div',
+        { key: 'row', className: 'dshb-taskopen', style: { flex: 1, minWidth: 0 } },
+        main,
+        canPause ? quick('pause', 'data-dsh-bots-task-pause', t('taskPause'), Icon.pause(10), C.muted, () => onPause(row)) : null,
+        canCancel ? quick('cancel', 'data-dsh-bots-task-cancel', t('taskCancel'), Icon.close(10), C.error, () => onCancel(row)) : null,
+      );
+      return h(WithOpenTask, { t, env, toast, sessionId: row.sessionId, id: rowId }, rowEl);
     }
     const TaskList = ({ rows, children, attr }) =>
       h('div', { [attr ?? 'data-dsh-bots-task-list']: true, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } }, rows, children ?? null);
@@ -3919,24 +3965,42 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
 
     /** Every task: what needs you, what is moving, what finished lately. */
-    function TasksView({ t, bots, focusBot = '', onOpen = openTicket }) {
+    function TasksView({ t, bots, focusBot = '', onOpen = openTicket, toast = () => {} }) {
       const [bot, setBot] = useState(focusBot);
       const [doneShown, setDoneShown] = useState(DONE_PAGE);
       // The status filter the person picked (DB-9); `all` shows every task, grouped as before.
       const [statusFilter, setStatusFilter] = useState('all');
+      // The task whose Pause or Cancel button was pressed, waiting for the second click (DB-37).
+      const [pending, setPending] = useState(null);
       useEffect(() => {
         setBot(focusBot);
       }, [focusBot]);
       // The newest 200 (the Host's page limit): open tasks are touched often, so they are near the top.
-      const { data, failed } = useJson(`tickets?limit=200${bot ? `&bot=${encodeURIComponent(bot)}` : ''}`, STATE_POLL_MS);
+      const { data, failed, reload } = useJson(`tickets?limit=200${bot ? `&bot=${encodeURIComponent(bot)}` : ''}`, STATE_POLL_MS);
+      // Pause or cancel a task from the list (the same routes its own page uses), after the confirmation below.
+      // Pause is the stored `stop` (shown as 已暂停, resumable); cancel is its own final outcome.
+      const actOnTask = (row, action) => {
+        const route = action === 'pause' ? 'stop' : action;
+        return postJson(`tickets/${encodeURIComponent(row.id)}/${route}`, {})
+          .then((r) => {
+            if (r && r.ok !== false) {
+              toast(t(`taskDid_${action}`));
+              void reload();
+            } else toast(r?.reason || t('actionFailed'), 'error');
+          })
+          .finally(() => setPending(null));
+      };
       const items = (Array.isArray(data?.items) ? data.items : []).filter((r) => r && typeof r.id === 'string' && (!bot || r.botId === bot));
       // The polled list of what needs you fills in when the page is not loaded yet, or is longer than a page.
       const attention = (Array.isArray(store.state?.attention) ? store.state.attention : []).filter((r) => r && typeof r.id === 'string' && (!bot || r.botId === bot) && !items.some((x) => x.id === r.id));
       const all = [...items, ...attention];
       // How many tasks each status holds, over everything the host returned (so the numbers follow a refresh, a bot change too).
-      const counts = { all: all.length, running: 0, queued: 0, done: 0 };
+      const counts = { all: all.length, running: 0, queued: 0, paused: 0, canceled: 0, done: 0 };
       for (const r of all) counts[taskStatusBucket(r)] += 1;
       const filtered = statusFilter === 'all' ? all : all.filter((r) => taskStatusBucket(r) === statusFilter);
+      // One row component for both the flat filtered list and the grouped one, with its quick actions.
+      const taskRowOf = (r) =>
+        h(TaskRow, { key: r.id, t, row: r, onOpen, onPause: (row) => setPending({ row, action: 'pause' }), onCancel: (row) => setPending({ row, action: 'cancel' }) });
       const groups = [
         { id: 'needs', title: t('tasksNeeds'), empty: t('tasksNeedsEmpty') },
         { id: 'progress', title: t('tasksProgress'), empty: t('tasksProgressEmpty') },
@@ -3951,7 +4015,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // One status picked: a flat list of just those tasks, newest first, so the person sees exactly that bucket.
         const rows = filtered.slice().sort(newestFirst);
         body = rows.length
-          ? h('div', { 'data-dsh-bots-tasks-filtered': statusFilter }, h(TaskList, { rows: rows.map((r) => h(TaskRow, { key: r.id, t, row: r, onOpen })) }))
+          ? h('div', { 'data-dsh-bots-tasks-filtered': statusFilter }, h(TaskList, { rows: rows.map((r) => taskRowOf(r)) }))
           : h('div', { 'data-dsh-bots-tasks-filter-empty': statusFilter, style: { padding: 24, color: C.faint, fontSize: SMALL, textAlign: 'center' } }, t('tasksFilterEmpty'));
       } else {
         body = h(
@@ -3964,7 +4028,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               h(
                 Section,
                 { title: [g.title, h('span', { key: 'n', style: { marginLeft: 6, fontWeight: 500, color: C.faint } }, g.id === 'done' ? doneCount : g.rows.length)] },
-                g.rows.length === 0 ? h('div', { style: { fontSize: SMALL, color: C.faint, padding: '2px 2px 4px' } }, g.empty) : h(TaskList, { rows: g.rows.map((r) => h(TaskRow, { key: r.id, t, row: r, onOpen })) }),
+                g.rows.length === 0 ? h('div', { style: { fontSize: SMALL, color: C.faint, padding: '2px 2px 4px' } }, g.empty) : h(TaskList, { rows: g.rows.map((r) => taskRowOf(r)) }),
                 g.id === 'done' && doneCount > doneShown ? h('div', null, h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setDoneShown((n) => n + DONE_PAGE), 'data-dsh-bots-tasks-more': true }, t('showMore'))) : null,
               ),
             ),
@@ -4005,15 +4069,27 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             : null,
           body,
         )),
+        pending
+          ? h(Confirm, {
+              t,
+              title: t(pending.action === 'pause' ? 'taskPauseTitle' : 'taskCancelTitle', { title: taskTitle(t, pending.row) }),
+              body: t(pending.action === 'pause' ? 'taskPauseBody' : 'taskCancelBody', { name: botName(t, pending.row.botId) }),
+              confirmLabel: t(pending.action === 'pause' ? 'taskPause' : 'taskCancel'),
+              // Neither confirmation's dismiss button may repeat the action's own word.
+              cancelLabel: t('keepTask'),
+              onClose: () => setPending(null),
+              onConfirm: () => actOnTask(pending.row, pending.action),
+            })
+          : null,
       );
     }
 
     // --- needs: what the person asked for, one level above the tasks (Bots 0.11) ------------------
 
-    const NEED_COLOR = { waiting: C.warn, working: C.ok, failed: C.error, done: C.label, stopped: C.muted, todo: C.muted };
-    /** The board's column of a card (Bots 0.12): To do, In progress, what waits for you (a question, or it did not get done), Done; dropped ones fold away. */
-    const needGroupOf = (r) => (r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? 'done' : r?.status === 'stopped' ? 'stopped' : 'working');
-    const needIcon = (status) => (status === 'waiting' ? Icon.question(14) : status === 'failed' ? Icon.alert(14) : status === 'done' ? Icon.check(14) : status === 'stopped' ? Icon.stop(12) : status === 'todo' ? Icon.clock(14) : Icon.target(14));
+    const NEED_COLOR = { waiting: C.warn, working: C.ok, failed: C.error, done: C.label, stopped: C.muted, canceled: C.muted, paused: C.muted, todo: C.muted };
+    /** The board's column of a card (Bots 0.12): To do, In progress, what waits for you (a question, or it did not get done), Done; dropped, canceled and paused ones fold away. */
+    const needGroupOf = (r) => (r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? 'done' : r?.status === 'stopped' || r?.status === 'canceled' || r?.status === 'paused' ? 'stopped' : 'working');
+    const needIcon = (status) => (status === 'waiting' ? Icon.question(14) : status === 'failed' ? Icon.alert(14) : status === 'done' ? Icon.check(14) : status === 'paused' ? Icon.pause(12) : status === 'stopped' || status === 'canceled' ? Icon.stop(12) : status === 'todo' ? Icon.clock(14) : Icon.target(14));
     const needRows = (data) => (Array.isArray(data?.items) ? data.items : []).filter((r) => r && typeof r.id === 'string' && typeof r.status === 'string');
     const projectRows = (data) => (Array.isArray(data?.items) ? data.items : []).filter((p) => p && typeof p.id === 'string' && typeof p.key === 'string');
     /** A need's status as a badge; one in progress with several tasks says how many are done. */
@@ -4030,11 +4106,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** Their references (`OPC-11, OPC-12`); `stuck`: only those that will not get done. */
     const afterRefs = (row, stuck = false) =>
       afterList(row)
-        .filter((x) => !stuck || x.status === 'stopped' || x.status === 'failed')
+        .filter((x) => !stuck || x.status === 'stopped' || x.status === 'failed' || x.status === 'canceled')
         .map((x) => x.ref || str(x.title))
         .join(', ');
-    /** Cards another card may wait for: not itself, not dropped, not already waited for. */
-    const waitable = (rows, self, taken = []) => rows.filter((r) => r.id !== self && r.status !== 'stopped' && !taken.includes(r.id));
+    /** Cards another card may wait for: not itself, not dropped or canceled, not already waited for. */
+    const waitable = (rows, self, taken = []) => rows.filter((r) => r.id !== self && r.status !== 'stopped' && r.status !== 'canceled' && !taken.includes(r.id));
     const cardLabel = (r) => `${r.ref ? `${r.ref} · ` : ''}${str(r.title)}`;
     /** A repository's web address: `owner/repo` is on github.com, `host/owner/repo` on a GitHub Enterprise server (0.16). */
     const repoUrl = (repo) => (str(repo).split('/').length === 3 ? `https://${str(repo)}` : `https://github.com/${str(repo)}`);
@@ -4047,8 +4123,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** What dropping a card on a column does: start one in To do (or a dropped one), or mark one done; '' when it cannot go there. */
     const dropAction = (row, column) => {
       if (!row) return '';
-      if (column === 'working' && (row.status === 'todo' || row.status === 'stopped')) return 'start';
-      if (column === 'done' && row.status !== 'done' && row.status !== 'stopped') return 'done';
+      if (column === 'working' && (row.status === 'todo' || row.status === 'stopped' || row.status === 'canceled' || row.status === 'paused')) return 'start';
+      if (column === 'done' && row.status !== 'done' && row.status !== 'stopped' && row.status !== 'canceled' && row.status !== 'paused') return 'done';
       return '';
     };
     /** The periods the board filters by: when a card was filed, in days of the person's own calendar. */
@@ -4097,7 +4173,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               { a: 'done', icon: Icon.check(12), title: t('cardMarkDone') },
               { a: 'drop', icon: Icon.stop(11), title: t('needDrop'), danger: true },
             ]
-          : row.status === 'stopped'
+          : row.status === 'stopped' || row.status === 'canceled' || row.status === 'paused'
             ? [
                 { a: 'start', icon: Icon.play(12), title: t('cardStart') },
                 { a: 'archive', icon: Icon.layers(12), title: t('cardArchive') },
@@ -4772,7 +4848,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const asking = v.latest && waiting.has(v.latest.ticket) ? v.latest : null;
       const open = v.status === 'waiting' || v.status === 'working' || v.status === 'failed';
       const projects = projectRows(pdata);
-      const startable = v.status === 'todo' || v.status === 'stopped';
+      const startable = v.status === 'todo' || v.status === 'stopped' || v.status === 'canceled' || v.status === 'paused';
       // Who it starts with: the person's pick (`who`), else the card's own `start_with`; '' is the dispatcher.
       const assignee = who === null ? (v.startWith || '') : who;
       const front = bots.find((b) => b.id === primaryId) ?? null;
@@ -4881,7 +4957,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               // Done or dropped: put it away, off the board; an archived one comes back.
               v.archivedAt
                 ? h(Btn, { icon: Icon.refresh(13), disabled: busy, onClick: () => void post('unarchive', {}, t('cardRestored')), 'data-dsh-bots-need-unarchive': v.id }, t('cardRestore'))
-                : v.status === 'done' || v.status === 'stopped'
+                : v.status === 'done' || v.status === 'stopped' || v.status === 'canceled' || v.status === 'paused'
                   ? h(Btn, { icon: Icon.layers(13), disabled: busy, title: t('cardArchiveHint'), onClick: () => void post('archive', {}, t('cardArchivedToast')), 'data-dsh-bots-need-archive': v.id }, t('cardArchive'))
                   : null,
             ),
@@ -4919,7 +4995,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                         waits.map((x) =>
                           h(
                             'span',
-                            { key: x.id, className: 'dshb-chip', 'data-dsh-bots-need-after-item': x.id, 'data-status': x.status, style: { cursor: 'default', borderColor: x.status === 'stopped' || x.status === 'failed' ? C.warn : undefined } },
+                            { key: x.id, className: 'dshb-chip', 'data-dsh-bots-need-after-item': x.id, 'data-status': x.status, style: { cursor: 'default', borderColor: x.status === 'stopped' || x.status === 'failed' || x.status === 'canceled' || x.status === 'paused' ? C.warn : undefined } },
                             h(CardRef, { text: x.ref }),
                             h('span', { style: { maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis' } }, str(x.title)),
                             h('span', { style: { color: NEED_COLOR[x.status] ?? C.muted } }, t(`need_${x.status}`)),
@@ -5210,10 +5286,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         toast(r?.reason || t('actionFailed'), 'error');
         return false;
       };
-      const act = (action) => {
+      // `action` is the route; `said` its toast (pause goes through `stop`, but says "paused").
+      const act = (action, said = null) => {
         setBusy(action);
         return postJson(`tickets/${encodeURIComponent(id)}/${action}`, {})
-          .then((r) => void after(r, t(`taskDid_${action}`)))
+          .then((r) => void after(r, t(said ?? `taskDid_${action}`)))
           .finally(() => setBusy(''));
       };
       const send = (body, imgs, files, clear) => {
@@ -5304,9 +5381,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               'div',
               { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
               env?.canOpen?.() ? h(Btn, { icon: Icon.chat(14), disabled: !v.sessionId, title: v.sessionId ? undefined : t('taskNoConversation'), onClick: openConversation, 'data-dsh-bots-ticket-open': id }, t('openConversation')) : null,
-              ['failed', 'stalled', 'stopped'].includes(stage) ? h(Btn, { icon: Icon.refresh(13), disabled: Boolean(busy), onClick: () => void act('retry'), 'data-dsh-bots-ticket-retry': id }, t('taskRetry')) : null,
+              // Paused (or failed/stuck): go on again from where it stopped.
+              ['failed', 'stalled', 'stopped', 'canceled'].includes(stage) ? h(Btn, { icon: Icon.refresh(13), disabled: Boolean(busy), onClick: () => void act('retry'), 'data-dsh-bots-ticket-retry': id }, t(stage === 'stopped' ? 'taskResume' : 'taskRetry')) : null,
               open ? h(Btn, { icon: Icon.check(13), disabled: Boolean(busy), onClick: () => setConfirm('close'), 'data-dsh-bots-ticket-close': id }, t('taskClose')) : null,
-              open ? h(Btn, { kind: 'danger', icon: Icon.stop(12), disabled: Boolean(busy), onClick: () => setConfirm('stop'), 'data-dsh-bots-ticket-stop': id }, t('taskStop')) : null,
+              // Pause keeps the task resumable (it ends as `stopped`, shown as 已暂停); cancel is final.
+              open ? h(Btn, { icon: Icon.pause(12), disabled: Boolean(busy), onClick: () => setConfirm('pause'), 'data-dsh-bots-ticket-pause': id }, t('taskPause')) : null,
+              open ? h(Btn, { kind: 'danger', icon: Icon.close(12), disabled: Boolean(busy), onClick: () => setConfirm('cancel'), 'data-dsh-bots-ticket-cancel': id }, t('taskCancel')) : null,
             ),
           ),
         ),
@@ -5450,11 +5530,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         confirm
           ? h(Confirm, {
               t,
-              title: t(confirm === 'stop' ? 'taskStopTitle' : 'taskCloseTitle', { title: taskTitle(t, v) }),
-              body: t(confirm === 'stop' ? 'taskStopBody' : 'taskCloseBody', { name }),
-              confirmLabel: t(confirm === 'stop' ? 'taskStop' : 'taskClose'),
+              title: t(confirm === 'cancel' ? 'taskCancelTitle' : confirm === 'pause' ? 'taskPauseTitle' : 'taskCloseTitle', { title: taskTitle(t, v) }),
+              body: t(confirm === 'cancel' ? 'taskCancelBody' : confirm === 'pause' ? 'taskPauseBody' : 'taskCloseBody', { name }),
+              confirmLabel: t(confirm === 'cancel' ? 'taskCancel' : confirm === 'pause' ? 'taskPause' : 'taskClose'),
+              // Pause and cancel both need their own words for the dismiss button, so no two buttons read alike.
+              ...(confirm === 'cancel' || confirm === 'pause' ? { cancelLabel: t('keepTask') } : {}),
               onClose: () => setConfirm(null),
-              onConfirm: () => act(confirm),
+              onConfirm: () => act(confirm === 'pause' ? 'stop' : confirm, confirm === 'pause' ? 'taskDid_pause' : null),
             })
           : null,
       );
@@ -11185,7 +11267,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           ? h(NeedDetail, { key: needId, t, id: needId, bots, primaryId, env: env2, toast: showToast, onBack: () => setNeedId(null), onOpenTask: toTask })
           : h(NeedsView, { t, bots, primaryId, env: env2, toast: showToast, onOpen: setNeedId, onTasks: () => toTask(null) });
       } else if (shownView === 'tasks') {
-        main = ticketId ? h(TicketDetail, { key: ticketId, t, id: ticketId, env: env2, toast: showToast, onBack: () => setTicketId(null) }) : h(TasksView, { t, bots, focusBot: tasksBot, onOpen: setTicketId });
+        main = ticketId ? h(TicketDetail, { key: ticketId, t, id: ticketId, env: env2, toast: showToast, onBack: () => setTicketId(null) }) : h(TasksView, { t, bots, focusBot: tasksBot, onOpen: setTicketId, toast: showToast });
       } else if (shownView === 'activity') {
         main = h(ActivityView, { t, bots });
       } else if (shownView === 'usage') {
@@ -12385,8 +12467,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsWorkingEmpty: 'Nothing is in progress.',
         needsDone: 'Done',
         needsDoneEmpty: 'Nothing delivered yet.',
-        needsShowStopped: 'Show dropped ({n})',
-        needsHideStopped: 'Hide dropped',
+        needsShowStopped: 'Show paused, canceled and dropped ({n})',
+        needsHideStopped: 'Hide paused, canceled and dropped',
         needsEmptyTitle: 'No requests yet',
         needsEmptyBody: 'File a card with New card, or ask your Product Manager for something in the chat. Each request shows up here as a card, with how far the team got.',
         needsUnavailable: 'Could not load your requests.',
@@ -12397,6 +12479,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         need_failed: 'Not done',
         need_done: 'Done',
         need_stopped: 'Dropped',
+        // `paused`: every task of the card was paused; it can go on again. `canceled`: every task was given up on.
+        need_paused: 'Paused',
+        // `canceled`: every task of the card was canceled on purpose (DB-37); keeps it apart from a card the
+        // person simply gave up on (`stopped` → "Dropped").
+        need_canceled: 'Canceled',
         needWorkingOf: '{done}/{total} done',
         needSomeFailed: '{n} of its tasks did not get done',
         needSomeStalled: '{n} of its tasks got stuck',
@@ -12561,6 +12648,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         tasksFilter_all: 'All',
         tasksFilter_running: 'Running',
         tasksFilter_queued: 'Queued',
+        tasksFilter_paused: 'Paused',
+        tasksFilter_canceled: 'Canceled',
         tasksFilter_done: 'Done',
         tasksFilterEmpty: 'No tasks in this status.',
         untitledTask: 'Untitled task',
@@ -12576,7 +12665,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         stage_queued: 'Queued',
         stage_working: 'Working',
         stage_done: 'Done',
-        stage_stopped: 'Stopped',
+        // The stored outcome is `stopped`; the panel shows a person's stop as "Paused" (it can go on again).
+        stage_stopped: 'Paused',
+        stage_canceled: 'Canceled',
         report_progress: 'Progress',
         report_done: 'Done',
         report_blocked: 'Blocked',
@@ -12591,13 +12682,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskStarted: 'started {when}',
         taskNoConversation: 'It has not started yet.',
         taskRetry: 'Retry',
+        taskResume: 'Resume',
         taskClose: 'Mark done',
-        taskStop: 'Stop',
-        taskDid_stop: 'Task stopped.',
+        taskPause: 'Pause',
+        taskCancel: 'Cancel',
+        taskDid_stop: 'Task paused.',
+        taskDid_pause: 'Task paused.',
+        taskDid_cancel: 'Task canceled.',
         taskDid_retry: 'Task started again.',
         taskDid_close: 'Task marked done.',
-        taskStopTitle: 'Stop “{title}”?',
-        taskStopBody: '{name} stops working on it now. You can retry it later.',
+        taskPauseTitle: 'Pause “{title}”?',
+        taskPauseBody: '{name} stops working on it now, and it shows as paused. You can go on again from its page.',
+        taskCancelTitle: 'Cancel “{title}”?',
+        taskCancelBody: '{name} stops working on it, and it shows as canceled. You can retry it later.',
+        // The dismiss button of the pause and cancel confirmations: "Cancel" twice would be a trap.
+        keepTask: 'Keep it',
         taskCloseTitle: 'Mark “{title}” done?',
         taskCloseBody: '{name} stops working on it, and the task counts as done.',
         taskFactBot: 'Bot',
@@ -13701,8 +13800,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsWorkingEmpty: '没有进行中的事。',
         needsDone: '已完成',
         needsDoneEmpty: '还没有交付的事。',
-        needsShowStopped: '显示已取消的（{n}）',
-        needsHideStopped: '收起已取消的',
+        needsShowStopped: '显示已暂停或已取消的（{n}）',
+        needsHideStopped: '收起已暂停或已取消的',
         needsEmptyTitle: '还没有需求',
         needsEmptyBody: '点「新建卡片」，或在聊天里交给产品经理一件事，它就会作为一张卡出现在这里，写清要什么、团队做到了哪一步。',
         needsUnavailable: '没能加载需求。',
@@ -13713,6 +13812,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         need_failed: '没做成',
         need_done: '已完成',
         need_stopped: '已取消',
+        need_paused: '已暂停',
+        // 中文里「放弃整张需求」(stopped) 与「任务被全部取消」(canceled) 都用「已取消」；英文用 Dropped / Canceled 区分。
+        // 任务卡片上的阶段徽标另有区分：stage_stopped「已暂停」 vs stage_canceled「已取消」。
+        need_canceled: '已取消',
         needWorkingOf: '完成 {done}/{total}',
         needSomeFailed: '其中 {n} 项没做成',
         needSomeStalled: '其中 {n} 项卡住了',
@@ -13877,6 +13980,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         tasksFilter_all: '全部',
         tasksFilter_running: '运行中',
         tasksFilter_queued: '排队',
+        tasksFilter_paused: '暂停',
+        tasksFilter_canceled: '取消',
         tasksFilter_done: '已完成',
         tasksFilterEmpty: '这一档暂时没有任务。',
         untitledTask: '未命名任务',
@@ -13892,7 +13997,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         stage_queued: '排队中',
         stage_working: '进行中',
         stage_done: '已完成',
-        stage_stopped: '已停止',
+        // 后端存的是 stopped；界面上把「人停下的」显示成「已暂停」，因为之后可以继续。
+        stage_stopped: '已暂停',
+        stage_canceled: '已取消',
         report_progress: '进展',
         report_done: '完成',
         report_blocked: '受阻',
@@ -13907,13 +14014,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskStarted: '开始于{when}',
         taskNoConversation: '还没开始。',
         taskRetry: '重试',
+        taskResume: '继续',
         taskClose: '标为完成',
-        taskStop: '停止',
-        taskDid_stop: '任务已停止。',
+        taskPause: '暂停',
+        taskCancel: '取消',
+        taskDid_stop: '任务已暂停。',
+        taskDid_pause: '任务已暂停。',
+        taskDid_cancel: '任务已取消。',
         taskDid_retry: '任务已重新开始。',
         taskDid_close: '任务已标为完成。',
-        taskStopTitle: '停止“{title}”？',
-        taskStopBody: '{name} 会马上停下这件事，之后可以重试。',
+        taskPauseTitle: '暂停“{title}”？',
+        taskPauseBody: '{name} 会马上停下这件事，任务显示为已暂停，之后可以在任务页点「继续」。',
+        taskCancelTitle: '取消“{title}”？',
+        taskCancelBody: '{name} 会停下这件事，任务显示为已取消，之后可以重试。',
+        // 暂停/取消确认框里的“不做”按钮：两个按钮都写“取消”会误点。
+        keepTask: '保留任务',
         taskCloseTitle: '把“{title}”标为完成？',
         taskCloseBody: '{name} 会停下这件事，任务算作完成。',
         taskFactBot: '执行的 Bot',

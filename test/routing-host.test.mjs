@@ -1176,7 +1176,7 @@ test('personas: a worker home in router mode expects reports; hands-on text is u
   assert.deepEqual(Object.keys(env.h.tools.get('bot_reply').parameters).sort(), ['files', 'text', 'thread', 'ticket']);
   assert.deepEqual(Object.keys(env.h.tools.get('bot_recall').parameters).sort(), ['offset', 'ref']);
   assert.deepEqual(Object.keys(env.h.tools.get('bot_ticket').parameters).sort(), ['action', 'id']);
-  assert.deepEqual(env.h.tools.get('bot_ticket').parameters.action.enum, ['stop', 'close', 'retry', 'status']);
+  assert.deepEqual(env.h.tools.get('bot_ticket').parameters.action.enum, ['cancel', 'stop', 'close', 'retry', 'status']);
   const router = personaText(atlas, roster, { dispatcher: 'router' });
   for (const name of [...router.matchAll(/`(bot_[a-z_]+)`/g)].map((m) => m[1])) assert.ok(env.h.tools.has(name), name);
   env.dispose();
@@ -1262,6 +1262,11 @@ test('bot_ticket: the requester or Router acts on a task; a task conversation on
   const retried = await call('bot_ticket', { id: c.id, action: 'retry' }, p.sessionId);
   assert.equal(retried.ticket.stage, 'working');
   assert.match(textOfMsg(sub.deliveries.at(-1).message), /^\[Retry\] @forge asked you to take task/);
+  // Cancel (not stop): the same sub-task turns canceled, and a requester's cancel is recorded as such.
+  const canceled = await call('bot_ticket', { id: c.id, action: 'cancel' }, p.sessionId);
+  assert.equal(canceled.ticket.stage, 'canceled');
+  assert.equal(api.tickets.get(c.id).ended.outcome, 'canceled');
+  assert.equal(api.tickets.get(c.id).ended.by, 'requester');
   const closed = await call('bot_ticket', { id: s.id, action: 'close' }, sid);
   assert.equal(closed.ticket.stage, 'done');
   // A task the user stopped stays stopped for a bot's retry.
@@ -1328,6 +1333,46 @@ test('a queued task stopped while the queue starts others never starts, and keep
   assert.deepEqual([api.slots.count(), api.slots.holds(t1)], [1, true]);
   // The Session made for t2 is recorded, so upkeep archives it with the task.
   assert.equal(api.tickets.get(t2).sessionId, `ticket-${t2}`);
+  env.dispose();
+});
+
+test('cancel: the task and its open sub-tasks turn canceled (not stopped), free their slots, and the watchdog never stalls or retries it', async () => {
+  const clock = { t: Date.now() };
+  const env = boot({ now: () => clock.t });
+  const { h, api, call } = env;
+  api.store.save({ name: 'Forge' });
+  api.store.save({ name: 'Scout' });
+  const sid = await api.userSend(api.store.find('atlas'), 'Ship the feature');
+  await h.step(sid);
+  // The parent opens a sub-task, which is the work cancel has to take down too.
+  const parent = (await call('bot_send_message', { to: '@forge', text: 'Ship it.' }, sid)).ticket.id;
+  await h.step(api.tickets.get(parent).sessionId, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Research the API.' } }] });
+  await api.pump();
+  const child = api.tickets.list().find((t) => t.parentId === parent);
+  assert.ok(child && api.tickets.get(child.id).sessionId, 'the sub-task started in its own Session');
+  assert.equal(api.slots.holds(child.id), true, 'the sub-task holds a worker slot before it is canceled');
+  // The person cancels the parent from the panel.
+  const res = await api.request('POST', `/__dsh_bots/tickets/${parent}/cancel`, {});
+  assert.equal(res.stage, 'canceled');
+  for (const id of [parent, child.id]) {
+    const t = api.tickets.get(id);
+    assert.equal(t.ended.outcome, 'canceled', `${id} is canceled, not stopped`);
+    assert.equal(t.ended.by, 'user', `${id} records who canceled it`);
+    assert.equal((await api.request('GET', `/__dsh_bots/tickets/${id}`)).stage, 'canceled');
+    assert.equal(api.slots.holds(id), false, `${id} gave its worker slot back`);
+  }
+  assert.ok(h.agentsById.get(`ticket-${parent}`)?.cancels.length >= 1, 'its running turn is cancelled');
+  // The status filter files them under canceled, and nothing is left in stopped.
+  const cancelledList = await api.request('GET', `/__dsh_bots/tickets?stage=canceled`);
+  assert.deepEqual(cancelledList.items.map((x) => x.id).sort(), [parent, child.id].sort());
+  assert.equal((await api.request('GET', `/__dsh_bots/tickets?stage=stopped`)).items.length, 0, 'nothing is stopped');
+  // Long after, the watchdog neither stalls it nor starts a retry: a cancel is settled.
+  clock.t += 60 * 60_000;
+  await api.ticketUpkeep(clock.t);
+  const again = api.tickets.get(parent);
+  assert.equal(again.stalledAt, undefined, 'a canceled task is never marked stalled');
+  assert.equal(again.ended.outcome, 'canceled', 'and never reopened by a retry');
+  assert.equal(api.slots.holds(parent), false);
   env.dispose();
 });
 
@@ -3173,6 +3218,53 @@ test('waiting cards: a card in To do waits for others and starts by itself with 
 
 // --- the board's filters and its archive ------------------------------------------------------------
 
+test('cancel on a card\'s task: the card turns canceled with a finishedAt, and a card waiting on it becomes stuck', async () => {
+  const env = boardBoot();
+  const { api } = env;
+  await api.request('POST', '/projects/save', { project: { name: 'One-person company', key: 'OPC' } });
+  const upstream = await api.request('POST', '/needs/create', { title: 'Upstream', projectId: 'OPC', assignee: '@scout' });
+  const downstream = await api.request('POST', '/needs/create', { title: 'Downstream', projectId: 'OPC', after: [upstream.id] });
+  const task = api.tickets.get(upstream.tickets[0].id);
+  assert.ok(task && task.sessionId, 'the upstream card has a running task');
+  // The person cancels that task (the same route the panel's Cancel button posts to).
+  await api.request('POST', `/tickets/${task.id}/cancel`, {});
+  await tick();
+  await settle();
+  const up = await api.request('GET', `/needs/${upstream.id}`);
+  assert.equal(up.status, 'canceled', 'a card whose every task was canceled reads canceled');
+  assert.ok(up.finishedAt, 'a canceled card carries a finishedAt so the board can order it');
+  // A card waiting on the canceled one will never start: it is stuck, not merely waiting.
+  const down = await api.request('GET', `/needs/${downstream.id}`);
+  assert.deepEqual([down.status, down.afterStuck, down.after[0].status], ['todo', true, 'canceled']);
+  env.dispose();
+});
+
+test('a card whose every task paused can start again (its start guard knows paused); one canceled cannot', async () => {
+  const env = boardBoot();
+  const { api } = env;
+  await api.request('POST', '/projects/save', { project: { name: 'One-person company', key: 'OPC' } });
+  const card = await api.request('POST', '/needs/create', { title: 'Paused work', projectId: 'OPC', assignee: '@scout' });
+  const task = api.tickets.get(card.tickets[0].id);
+  assert.ok(task && task.sessionId, 'the card has a running task');
+  // Every task paused (= the stored `stop`, shown as 已暂停): the card reads paused, not dropped.
+  await api.request('POST', `/tickets/${task.id}/stop`, {});
+  await tick();
+  await settle();
+  const paused = await api.request('GET', `/needs/${card.id}`);
+  assert.equal(paused.status, 'paused');
+  assert.ok(paused.finishedAt, 'a paused card carries a finishedAt for board ordering');
+  // The panel may start it again from the card (its guard must accept paused), and it goes back to work.
+  // It starts with the card's own `start_with`, as the panel passes it.
+  await api.request('POST', `/needs/${card.id}/start`, { assignee: '@scout' });
+  await tick();
+  await settle();
+  const again = await api.request('GET', `/needs/${card.id}`);
+  assert.notEqual(again.status, 'paused');
+  assert.ok(again.status === 'working' || again.status === 'todo', `started again: ${again.status}`);
+  assert.ok(again.tickets.length > card.tickets.length, 'starting it again hands out a new task');
+  env.dispose();
+});
+
 test('board filters: by the day a card was filed, by words in its number, title or description, with the project; a match past the first page is found', async () => {
   // Days of the local calendar, as the panel sends them.
   const day = (y, m, d, ...time) => new Date(y, m - 1, d, ...time).getTime();
@@ -3230,8 +3322,8 @@ test('board archive: a card that is done or dropped is put away and restored; Ar
   const later = await api.request('POST', '/needs/create', { title: 'Pricing page', start: false });
   const board = async (query = '') => (await api.request('GET', `/needs${query}`)).items.map((r) => r.id).sort();
   // Only what is finished: not a card under way, nor one in To do.
-  await assert.rejects(api.request('POST', `/needs/${card.id}/archive`, {}), /only a card that is done or dropped can be archived/);
-  await assert.rejects(api.request('POST', `/needs/${later.id}/archive`, {}), /only a card that is done or dropped can be archived/);
+  await assert.rejects(api.request('POST', `/needs/${card.id}/archive`, {}), /only a card that is done, dropped, canceled or paused can be archived/);
+  await assert.rejects(api.request('POST', `/needs/${later.id}/archive`, {}), /only a card that is done, dropped, canceled or paused can be archived/);
   await h.step(t.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Fixed for 16 and 17.' } }] });
   let v = await api.request('POST', `/needs/${card.id}/archive`, {});
   assert.ok(v.archivedAt > 0);

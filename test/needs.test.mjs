@@ -28,7 +28,12 @@ test('a need\'s status comes from its tasks: waiting for the person first, then 
   const settled = s([task('t1', ended('done', T0 + 5000)), task('t2', ended('failed', T0 + 9000))]);
   assert.deepEqual([settled.status, settled.endedAt], ['done', T0 + 9000], 'one result in is done; the failure is counted');
   assert.equal(s([task('t1', ended('failed')), task('t2', ended('stopped'))]).status, 'failed');
-  assert.equal(s([task('t1', ended('stopped'))]).status, 'stopped');
+  assert.equal(s([task('t1', ended('stopped'))]).status, 'paused', 'every task paused: the card can go on again');
+  // Canceled tasks (the person gave up) show as canceled when that is how every task ended, and never as a failure.
+  assert.equal(s([task('t1', ended('canceled'))]).status, 'canceled');
+  assert.equal(s([task('t1', ended('canceled', T0 + 9000)), task('t2', ended('canceled', T0 + 12000))]).status, 'canceled');
+  assert.equal(s([task('t1', ended('canceled')), task('t2', ended('stopped'))]).status, 'stopped', 'a mix of canceled and paused falls back to dropped');
+  assert.equal(s([task('t1', ended('canceled')), task('t2', ended('done'))]).status, 'done', 'any done result wins over canceled');
   assert.equal(s([task('t1', { stalledAt: T0 + 5000 })]).stalled, 1);
   // Dropped by the person, whatever its tasks say.
   assert.equal(needStatus({ ...need, closed: { at: T0, by: 'user' } }, [task('t1')], stageOf).status, 'stopped');

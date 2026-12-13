@@ -365,7 +365,7 @@ const ticketView = (id) => {
   const row = TICKETS.find((r) => r.id === id);
   return row ? { ...row, reports: [], threads: [], runs: [], sessionId: `ticket-${id}`, ...(TICKET_DETAIL[id] ?? {}) } : null;
 };
-const TICKET_AFTER = { stop: 'stopped', retry: 'working', close: 'done' };
+const TICKET_AFTER = { stop: 'stopped', cancel: 'canceled', retry: 'working', close: 'done' };
 // What GET /tickets/:id/process answers while the task runs.
 const TICKET_PROCESS = {
   tworking1: {
@@ -448,7 +448,7 @@ function mockFetch(posts = []) {
         const after = { drop: { status: 'stopped' }, rename: { title: body.title }, start: { status: 'working' }, done: { status: 'done' }, save: body };
         return { ok: true, json: async () => ({ ok: true, ...view, ...after[needAct[2]] }) };
       }
-      const act = /^\/__dsh_bots\/tickets\/([^/]+)\/(stop|retry|close|message)$/.exec(path);
+      const act = /^\/__dsh_bots\/tickets\/([^/]+)\/(stop|cancel|retry|close|message)$/.exec(path);
       if (act) {
         const view = ticketView(decodeURIComponent(act[1]));
         if (!view) return { ok: false, status: 404, json: async () => null };
@@ -2885,8 +2885,9 @@ test('tasks: the rail badge counts what needs you; the view groups needs you, in
     const groups = findAll(v.tree, (n) => n.props['data-dsh-bots-task-group']).map((n) => [n.props['data-dsh-bots-task-group'], findAll(n, (x) => x.props['data-dsh-bots-task']).map((x) => x.props['data-dsh-bots-task'])]);
     assert.deepEqual(groups, [
       ['needs', ['tquestion', 'tfailed01', 'tstalled1']],
-      ['progress', ['tqueued01', 'tworking1']],
-      ['done', ['tdone0001', 'tstopped1']],
+      // A paused task stays among the moving ones (it can go on), not in "recently done".
+      ['progress', ['tqueued01', 'tworking1', 'tstopped1']],
+      ['done', ['tdone0001']],
     ]);
     const row = findAll(v.tree, (n) => n.props['data-dsh-bots-task'] === 'tquestion')[0];
     const text = collect(row).join(' ');
@@ -2931,47 +2932,100 @@ test('tasks: the rail badge counts what needs you; the view groups needs you, in
   }
 });
 
-test('tasks: a status filter splits every task into 运行中 / 排队 / 已完成 beside 全部, counts them, and shows only that bucket', async () => {
+test('tasks: a status filter splits every task into 运行中 / 排队 / 暂停 / 取消 / 已完成 beside 全部, counts them, and shows only that bucket', async () => {
+  const saved = TICKETS.slice();
+  // A canceled task has a bucket of its own: it is not filed under 已完成 any more.
+  TICKETS.push(ticketRow('tcancel01', 'bot-b', 'canceled', 'Shelved idea', { updatedAt: Date.now() - 15 * MIN }));
+  try {
+    await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
+      const v = await openView('data-dsh-bots-tasks-entry');
+      const ids = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-task']).map((n) => n.props['data-dsh-bots-task']);
+      const chips = () => findAll(v.tree, (n) => n.props['data-dsh-bots-task-filter']).map((n) => [n.props['data-dsh-bots-task-filter'], n.props['data-active'], collect(n).join(' ')]);
+      // 全部 counts all 8; every stage falls in exactly one bucket, so nothing is only reachable under 全部:
+      // running = working + question + stalled, queued = queued, paused = stopped, canceled = canceled,
+      // done = done + failed (it settled with a result, or it did not get done).
+      assert.deepEqual(chips(), [
+        ['all', true, 'All 8'],
+        ['running', false, 'Running 3'],
+        ['queued', false, 'Queued 1'],
+        ['paused', false, 'Paused 1'],
+        ['canceled', false, 'Canceled 1'],
+        ['done', false, 'Done 2'],
+      ]);
+      // 排队: only the queued task.
+      click(v.tree, 'data-dsh-bots-task-filter', 'queued');
+      await v.rerender(1);
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered'] === 'queued').length, 1);
+      assert.deepEqual(ids(v.tree), ['tqueued01']);
+      assert.equal(chips().find((c) => c[0] === 'queued')[1], true, 'the picked chip is active');
+      // 运行中: working, question and stalled, newest first.
+      click(v.tree, 'data-dsh-bots-task-filter', 'running');
+      await v.rerender(1);
+      assert.deepEqual(ids(v.tree), ['tquestion', 'tworking1', 'tstalled1']);
+      // 暂停: the stopped task, on its own; it is not counted as running any more.
+      click(v.tree, 'data-dsh-bots-task-filter', 'paused');
+      await v.rerender(1);
+      assert.deepEqual(ids(v.tree), ['tstopped1']);
+      // 取消: the canceled task, on its own; it is not counted as done any more.
+      click(v.tree, 'data-dsh-bots-task-filter', 'canceled');
+      await v.rerender(1);
+      assert.deepEqual(ids(v.tree), ['tcancel01']);
+      // 已完成: done and failed only — a canceled task is under its own chip now.
+      click(v.tree, 'data-dsh-bots-task-filter', 'done');
+      await v.rerender(1);
+      assert.deepEqual(ids(v.tree), ['tfailed01', 'tdone0001']);
+      // 全部: back to everything, grouped as before.
+      click(v.tree, 'data-dsh-bots-task-filter', 'all');
+      await v.rerender(1);
+      assert.deepEqual(ids(v.tree), ['tquestion', 'tfailed01', 'tstalled1', 'tqueued01', 'tworking1', 'tstopped1', 'tcancel01', 'tdone0001']);
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered']).length, 0);
+      // The numbers follow a refresh: bot-c has one task in running, queued and paused.
+      findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-bot'])[0].props.onChange({ target: { value: 'bot-c' } });
+      await v.rerender();
+      assert.deepEqual(chips(), [
+        ['all', true, 'All 3'],
+        ['running', false, 'Running 1'],
+        ['queued', false, 'Queued 1'],
+        ['paused', false, 'Paused 1'],
+        ['canceled', false, 'Canceled 0'],
+        ['done', false, 'Done 0'],
+      ]);
+      v.hooks.runCleanups();
+    });
+  } finally {
+    TICKETS.splice(0, TICKETS.length, ...saved);
+  }
+});
+
+test('tasks: a task row can be canceled from the list, asking first and posting to its cancel route', async () => {
   await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
     const v = await openView('data-dsh-bots-tasks-entry');
-    const ids = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-task']).map((n) => n.props['data-dsh-bots-task']);
-    const chips = () => findAll(v.tree, (n) => n.props['data-dsh-bots-task-filter']).map((n) => [n.props['data-dsh-bots-task-filter'], n.props['data-active'], collect(n).join(' ')]);
-    // 全部 counts all 7; every stage falls in exactly one concrete bucket, so nothing is only reachable under 全部:
-    // running = working + question + stalled, queued = queued, done = done + stopped + failed.
-    assert.deepEqual(chips(), [
-      ['all', true, 'All 7'],
-      ['running', false, 'Running 3'],
-      ['queued', false, 'Queued 1'],
-      ['done', false, 'Done 3'],
-    ]);
-    // 排队: only the queued task.
-    click(v.tree, 'data-dsh-bots-task-filter', 'queued');
+    // An open task's row has a Cancel button; a settled one does not.
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-cancel'] === 'tworking1').length, 1);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-cancel'] === 'tdone0001').length, 0, 'a done task has no cancel button');
+    // Pause sits beside Cancel on the same open row, and a settled row has neither.
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-pause'] === 'tworking1').length, 1);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-pause'] === 'tdone0001').length, 0, 'a done task cannot be paused');
+    click(v.tree, 'data-dsh-bots-task-pause', 'tworking1');
     await v.rerender(1);
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered'] === 'queued').length, 1);
-    assert.deepEqual(ids(v.tree), ['tqueued01']);
-    assert.equal(chips().find((c) => c[0] === 'queued')[1], true, 'the picked chip is active');
-    // 运行中: working, question and stalled, newest first.
-    click(v.tree, 'data-dsh-bots-task-filter', 'running');
-    await v.rerender(1);
-    assert.deepEqual(ids(v.tree), ['tquestion', 'tworking1', 'tstalled1']);
-    // 已完成: done, stopped and failed — a failed task is settled too, so it is here, not lost.
-    click(v.tree, 'data-dsh-bots-task-filter', 'done');
-    await v.rerender(1);
-    assert.deepEqual(ids(v.tree), ['tfailed01', 'tdone0001', 'tstopped1']);
-    // 全部: back to everything, grouped as before.
-    click(v.tree, 'data-dsh-bots-task-filter', 'all');
-    await v.rerender(1);
-    assert.deepEqual(ids(v.tree), ['tquestion', 'tfailed01', 'tstalled1', 'tqueued01', 'tworking1', 'tdone0001', 'tstopped1']);
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered']).length, 0);
-    // The numbers follow a refresh: bot-c has one task in each bucket.
-    findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-bot'])[0].props.onChange({ target: { value: 'bot-c' } });
+    assert.match(collect(v.tree).join(' '), /Pause “Fix the login bug”\?/);
+    assert.equal(v.posts.length, 0, 'nothing posted before confirming');
+    confirmButton(v.tree).props.onClick();
     await v.rerender();
-    assert.deepEqual(chips(), [
-      ['all', true, 'All 3'],
-      ['running', false, 'Running 1'],
-      ['queued', false, 'Queued 1'],
-      ['done', false, 'Done 1'],
-    ]);
+    assert.ok(v.posts.some((p) => p.path === '/__dsh_bots/tickets/tworking1/stop'), 'pause goes through the stop route');
+    click(v.tree, 'data-dsh-bots-task-cancel', 'tworking1');
+    await v.rerender(1);
+    assert.match(collect(v.tree).join(' '), /Cancel “Fix the login bug”\?/);
+    assert.equal(v.posts.length, 1, 'nothing more posted before confirming');
+    // The dialog's dismiss button must not read "Cancel" as well: it says the task is kept.
+    const dialogBtns = findAll(v.tree, (n) => n.type === 'button' && typeof n.props.className === 'string' && n.props.className.includes('dshb-btn') && n.props.className.includes('dshb-btn-danger'));
+    assert.equal(dialogBtns.length, 1, 'one danger button in the dialog');
+    const footerTexts = findAll(v.tree, (n) => n.type === 'button' && n.props.className === 'dshb-btn').map((n) => collect(n).join('').trim());
+    assert.ok(footerTexts.includes('Keep it'), 'the dismiss button says the task is kept');
+    assert.ok(!footerTexts.includes('Cancel'), 'no plain "Cancel" beside the Cancel action');
+    confirmButton(v.tree).props.onClick();
+    await v.rerender();
+    assert.ok(v.posts.some((p) => p.path === '/__dsh_bots/tickets/tworking1/cancel'));
     v.hooks.runCleanups();
   });
 });
@@ -3026,15 +3080,23 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   click(tree, 'data-dsh-bots-ticket-open', 'tquestion');
   assert.deepEqual(seen.opened, ['ticket-tquestion']);
 
-  // Stop and Close ask first, then post.
-  click(tree, 'data-dsh-bots-ticket-stop', 'tquestion');
+  // Pause and Cancel sit side by side on an open task; each asks first, and Pause posts to `stop`.
+  click(tree, 'data-dsh-bots-ticket-pause', 'tquestion');
   await rerender(1);
-  assert.match(collect(tree).join(' '), /Stop “Which logo do you prefer\?”\?/);
+  assert.match(collect(tree).join(' '), /Pause “Which logo do you prefer\?”\?/);
   assert.equal(posts.length, 0, 'nothing posted before confirming');
   confirmButton(tree).props.onClick();
   await rerender();
-  assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tquestion/stop'));
-  assert.match(collect(tree).join(' '), /Task stopped\./);
+  assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tquestion/stop'), 'pause goes through the stop route');
+  assert.match(collect(tree).join(' '), /Task paused\./);
+  click(tree, 'data-dsh-bots-ticket-cancel', 'tquestion');
+  await rerender(1);
+  assert.match(collect(tree).join(' '), /Cancel “Which logo do you prefer\?”\?/);
+  assert.equal(posts.length, 1, 'nothing more posted before confirming');
+  confirmButton(tree).props.onClick();
+  await rerender();
+  assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tquestion/cancel'));
+  assert.match(collect(tree).join(' '), /Task canceled\./);
   click(tree, 'data-dsh-bots-ticket-close', 'tquestion');
   await rerender(1);
   assert.match(collect(tree).join(' '), /Mark “Which logo do you prefer\?” done\?/);
@@ -3082,7 +3144,7 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   assert.doesNotMatch(text, /the user/);
   assert.match(text, /No model calls yet\./);
   assert.match(text, /No report yet\. Bob reports when it is done, stuck, or has a question\./);
-  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-stop']).length, 0, 'a failed task that ended cannot be stopped');
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-cancel']).length, 0, 'a failed task that ended cannot be canceled');
   click(tree, 'data-dsh-bots-ticket-retry', 'tfailed01');
   await rerender();
   assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tfailed01/retry'));
@@ -4364,9 +4426,12 @@ test('task words: every stage, report status and action has English and Chinese'
   exports.apply(ctx);
   const { en, zh } = seen.locale.dict;
   const keys = [
-    ...['question', 'failed', 'stalled', 'queued', 'working', 'done', 'stopped'].map((s) => `stage_${s}`),
+    ...['question', 'failed', 'stalled', 'queued', 'working', 'done', 'stopped', 'canceled'].map((s) => `stage_${s}`),
     ...['progress', 'done', 'blocked', 'question'].map((s) => `report_${s}`),
-    ...['stop', 'retry', 'close'].map((a) => `taskDid_${a}`),
+    ...['cancel', 'pause', 'stop', 'retry', 'close'].map((a) => `taskDid_${a}`),
+    // The status filter's six chips, the pause/cancel confirmations, and the two actions' buttons.
+    ...['all', 'running', 'queued', 'paused', 'canceled', 'done'].map((s) => `tasksFilter_${s}`),
+    ...['taskPause', 'taskCancel', 'taskResume', 'taskRetry', 'taskClose', 'taskPauseTitle', 'taskPauseBody', 'taskCancelTitle', 'taskCancelBody', 'keepTask'],
     'kind_report',
     ...['notSent', 'notSentChats', 'threadPart', 'threadTopic', 'followUpTask', 'followUpHint'],
     'taskWorktreePath',
@@ -4376,6 +4441,9 @@ test('task words: every stage, report status and action has English and Chinese'
     assert.ok(en[k], `en ${k}`);
     assert.ok(zh[k] && zh[k] !== en[k], `zh ${k}`);
   }
+  // A person's stop is shown as "Paused": the stored outcome stays `stopped`, the panel's word does not.
+  assert.equal(en.stage_stopped, 'Paused');
+  assert.equal(zh.stage_stopped, '已暂停');
   // The screen says task, never ticket.
   for (const [k, v] of Object.entries(en)) assert.doesNotMatch(String(v), /ticket/i, k);
   for (const [k, v] of Object.entries(zh)) assert.doesNotMatch(String(v), /ticket|工单/i, k);

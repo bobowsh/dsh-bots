@@ -2560,8 +2560,8 @@ export function apply(ctx, config, deps = {}) {
   const needOfTicket = (t) => (t ? needs.byTicket(rootTicketOf(t).id) : undefined);
   const needTasks = (n) => n.tickets.map((id) => tickets.get(id)).filter(Boolean);
   const needStatusOf = (n) => needStatus(n, needTasks(n), stageOf);
-  /** What a card must be for the person to archive it: done, or dropped. */
-  const ARCHIVABLE = ['done', 'stopped'];
+  /** What a card must be for the person to archive it: done, dropped, canceled, or paused (its tasks can go on). */
+  const ARCHIVABLE = ['done', 'stopped', 'canceled', 'paused'];
   /** Keep a need's latest status (for when its tasks are pruned). */
   const refreshNeed = (n) => {
     if (!n) return undefined;
@@ -2678,11 +2678,11 @@ export function apply(ctx, config, deps = {}) {
   const afterOf = (n) => (n?.after ?? []).map((id) => needs.get(id)).filter((x) => x && x.id !== n.id);
   /**
    * Where a card's wait stands: `ready` when every card it waits for is done, `stuck` when one of them
-   * will not get done (dropped, or ended without a result), else `waiting`; and those cards with their status.
+   * will not get done (dropped, canceled, or ended without a result), else `waiting` (a paused one may still go on); and those cards with their status.
    */
   function afterState(n) {
     const list = afterOf(n).map((x) => ({ need: x, status: needStatusOf(x).status }));
-    const state = list.every((x) => x.status === 'done') ? 'ready' : list.some((x) => x.status === 'stopped' || x.status === 'failed') ? 'stuck' : 'waiting';
+    const state = list.every((x) => x.status === 'done') ? 'ready' : list.some((x) => x.status === 'stopped' || x.status === 'failed' || x.status === 'canceled') ? 'stuck' : 'waiting';
     return { state, list };
   }
   /** What a card that waited reads when it starts: each card it waited for, and the start of what that delivered. */
@@ -2819,9 +2819,10 @@ export function apply(ctx, config, deps = {}) {
       createdAt: n.createdAt,
       updatedAt,
       ...(s.endedAt ? { endedAt: s.endedAt } : {}),
-      // When a done or dropped card finished, for the board to order them by: a change after that (its tasks
-      // archived, a new title) does not move it. Marked done or dropped by hand, then; else when its tasks ended.
-      ...(s.status === 'done' || s.status === 'stopped' ? { finishedAt: n.closed?.at || s.endedAt || updatedAt } : {}),
+      // When a done, dropped, canceled or paused card finished, for the board to order them by: a change after
+      // that (its tasks archived, a new title) does not move it. Marked done or dropped by hand, then; else when
+      // its tasks ended.
+      ...(s.status === 'done' || s.status === 'stopped' || s.status === 'canceled' || s.status === 'paused' ? { finishedAt: n.closed?.at || s.endedAt || updatedAt } : {}),
       ...(n.closed ? { closed: n.closed } : {}),
       ...(n.archivedAt ? { archivedAt: n.archivedAt } : {}),
     };
@@ -3186,7 +3187,7 @@ export function apply(ctx, config, deps = {}) {
   }
 
   /**
-   * A ticket ended (done, stopped, failed; by anyone): its slot frees for the next queued one, and
+   * A ticket ended (done, stopped, failed, canceled; by anyone): its slot frees for the next queued one, and
    * its bot's memory summary runs now, or after the run still being recorded in its Session.
    */
   function ticketEnded(t) {
@@ -3283,7 +3284,10 @@ export function apply(ctx, config, deps = {}) {
     let cur = t;
     if (cur.ended) {
       const back = tickets.resume(cur.id, { force });
-      if (back === null) throw new Error(`task ${t.id} was stopped by the user; it stays stopped (open a new task if the work is still wanted)`);
+      if (back === null) {
+        const how = t.ended?.outcome === 'canceled' ? 'canceled' : 'stopped';
+        throw new Error(`task ${t.id} was ${how} by the user; it stays ${how} (open a new task if the work is still wanted)`);
+      }
       cur = back ?? cur;
     }
     cur = tickets.touch(cur.id, human ? { human: true } : { requester: true }) ?? cur;
@@ -3480,7 +3484,7 @@ export function apply(ctx, config, deps = {}) {
     const next = tickets.end(t.id, { by, outcome, ...(error ? { error } : {}) });
     if (next.sessionId) {
       try {
-        agents()?.get?.(next.sessionId)?.cancel?.(by === 'user' ? { kind: 'user' } : { kind: 'hook', reason: `bots: task ${t.id} ${outcome === 'done' ? 'closed' : 'stopped'}` });
+        agents()?.get?.(next.sessionId)?.cancel?.(by === 'user' ? { kind: 'user' } : { kind: 'hook', reason: `bots: task ${t.id} ${outcome === 'done' ? 'closed' : outcome}` });
       } catch {
         // Nothing running.
       }
@@ -3489,7 +3493,23 @@ export function apply(ctx, config, deps = {}) {
     else slots.release(next.id);
     // The requester learns of it next time it works; it need not wake for it.
     if (by === 'user' && next.requester?.kind === 'session') {
-      void notifyRequester(next, `[${outcome === 'done' ? 'Closed' : 'Stopped'}] The user ${outcome === 'done' ? 'closed' : 'stopped'} task ${next.id} (${handleOf(next.botId)}: ${next.title}).`, { mode: 'inject', key: `ended:${next.id}:${next.ended.at}` });
+      const verb = outcome === 'done' ? 'Closed' : outcome === 'canceled' ? 'Canceled' : 'Stopped';
+      void notifyRequester(next, `[${verb}] The user ${verb.toLowerCase()} task ${next.id} (${handleOf(next.botId)}: ${next.title}).`, { mode: 'inject', key: `ended:${next.id}:${next.ended.at}` });
+    }
+    return next;
+  }
+
+  /**
+   * Cancel a task on purpose (the user, or the requester): stop it and every open sub-task it opened,
+   * record who canceled it (the newest end wins), release their worker slots via {@link endTicket}, and
+   * let the requester know. `canceled` stays distinct from `stopped`/`stalled`, is settled for the
+   * watchdog, and is never auto-retried.
+   * @returns {object} the canceled ticket (its subtree canceled too)
+   */
+  function cancelTicket(t, { by = 'user' } = {}) {
+    const next = endTicket(t, { by, outcome: 'canceled' });
+    for (const child of tickets.children(t.id)) {
+      if (!child.ended) cancelTicket(child, { by });
     }
     return next;
   }
@@ -3501,7 +3521,10 @@ export function apply(ctx, config, deps = {}) {
    */
   async function retryTicket(t, { sender = null, senderSessionId = '' } = {}) {
     const back = tickets.resume(t.id, { force: !sender });
-    if (back === null && sender && !t.archivedAt) throw new Error(`task ${t.id} was stopped by the user; it stays stopped (open a new task if the work is still wanted)`);
+    if (back === null && sender && !t.archivedAt) {
+      const how = t.ended?.outcome === 'canceled' ? 'canceled' : 'stopped';
+      throw new Error(`task ${t.id} was ${how} by the user; it stays ${how} (open a new task if the work is still wanted)`);
+    }
     if (!back) throw new Error(`task ${t.id} is archived; open a new task instead`);
     tickets.touch(back.id, sender ? { requester: true } : { human: true });
     if (!back.startedAt) {
@@ -5771,10 +5794,10 @@ export function apply(ctx, config, deps = {}) {
     defineTool({
       name: 'bot_ticket',
       description:
-        'Act on a task (ticket) you asked for: `stop` it (its work is cancelled), `close` it as done, `retry` it (its bot takes it up again from the assignment), or `status` (asks its bot for a report when it is idle; the report arrives here by itself, never wait for it). From a task conversation you can act only on the sub-tasks it opened.',
+        'Act on a task (ticket) you asked for: `cancel` it (the work is given up on purpose: it stops, shows "canceled", and is not retried), `stop` it (its work is stopped and shows "stopped"), `close` it as done, `retry` it (its bot takes it up again from the assignment), or `status` (asks its bot for a report when it is idle; the report arrives here by itself, never wait for it). From a task conversation you can act only on the sub-tasks it opened.',
       parameters: {
         id: { type: 'string', required: true, description: 'The task id (t…), as on its card.' },
-        action: { type: 'string', required: true, enum: ['stop', 'close', 'retry', 'status'] },
+        action: { type: 'string', required: true, enum: ['cancel', 'stop', 'close', 'retry', 'status'] },
       },
       output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ ticket: v.ticket }) },
       execute: async (args, exec) => {
@@ -5783,7 +5806,7 @@ export function apply(ctx, config, deps = {}) {
         const sender = caller.bot ?? null;
         const id = String(args.id ?? '').trim().replace(/^(?:ticket|task)\//, '');
         const action = String(args.action ?? '').trim().toLowerCase();
-        if (!['stop', 'close', 'retry', 'status'].includes(action)) throw new Error('action is one of stop, close, retry, status');
+        if (!['cancel', 'stop', 'close', 'retry', 'status'].includes(action)) throw new Error('action is one of cancel, stop, close, retry, status');
         const t = tickets.get(id);
         if (!t) throw new Error(`no task ${id}. bot_recall {"ref":"tickets"} lists them.`);
         const mine = ticketOf(sessionId);
@@ -5797,7 +5820,11 @@ export function apply(ctx, config, deps = {}) {
         const bot = handleOf(t.botId);
         let next = t;
         let said = '';
-        if (action === 'stop' || action === 'close') {
+        if (action === 'cancel') {
+          const openChildren = tickets.children(t.id).filter((c) => !c.ended).length;
+          next = cancelTicket(t, { by });
+          said = `Canceled task ${t.id} (${bot})${openChildren ? ` and its ${openChildren} open sub-task${openChildren > 1 ? 's' : ''}` : ''}.`;
+        } else if (action === 'stop' || action === 'close') {
           next = endTicket(t, { by, outcome: action === 'stop' ? 'stopped' : 'done' });
           said = action === 'stop' ? `Stopped task ${t.id} (${bot}).` : `Closed task ${t.id} (${bot}) as done.`;
         } else if (action === 'retry') {
@@ -5885,7 +5912,8 @@ export function apply(ctx, config, deps = {}) {
           if (!n) throw new Error(`no need ${String(args.need ?? '').trim()}. bot_recall {"ref":"needs"} lists them.`);
           if (action === 'start') {
             const st = needStatusOf(n).status;
-            if (st !== 'todo' && st !== 'stopped') throw new Error(`this card is ${st} already: only one in To do or dropped starts; carry it on in the chat, or reply to its task`);
+            // A card in To do, one dropped, or one whose tasks all paused can start again (it is not finished).
+            if (st !== 'todo' && st !== 'stopped' && st !== 'paused') throw new Error(`this card is ${st} already: only one in To do, dropped or paused starts; carry it on in the chat, or reply to its task`);
             next = await startCard(n, args.start_with !== undefined ? args.start_with : (n.startWith ?? ''));
             said = `Started card ${cardRefOf(next) || next.id} ("${next.title}"); it is ${needStatusOf(next).status} now.`;
           } else if (action === 'rename') {
@@ -7877,7 +7905,8 @@ export function apply(ctx, config, deps = {}) {
           // Bots 0.12: hand a card in To do (or a dropped one) out, mark one done, change what it says or where it is filed.
           case 'start': {
             const st = needStatusOf(n).status;
-            if (st !== 'todo' && st !== 'stopped') throw new Error(`this card is ${st} already: only one in To do or dropped starts; carry it on in the chat, or reply to its task`);
+            // A card in To do, one dropped, or one whose tasks all paused can start again (it is not finished).
+            if (st !== 'todo' && st !== 'stopped' && st !== 'paused') throw new Error(`this card is ${st} already: only one in To do, dropped or paused starts; carry it on in the chat, or reply to its task`);
             return { ok: true, ...needView(await startCard(n, String(body.assignee ?? ''))) };
           }
           case 'done':
@@ -7905,9 +7934,9 @@ export function apply(ctx, config, deps = {}) {
             scheduleWaiting();
             return { ok: true, ...needView(needs.get(n.id)) };
           }
-          // Put a card that is done or dropped away, off the board; and back.
+          // Put a card that is done, dropped, canceled or paused away, off the board; and back.
           case 'archive':
-            if (!ARCHIVABLE.includes(needStatusOf(n).status)) throw new Error('only a card that is done or dropped can be archived: this one is not finished');
+            if (!ARCHIVABLE.includes(needStatusOf(n).status)) throw new Error('only a card that is done, dropped, canceled or paused can be archived: this one is not finished');
             return { ok: true, ...needView(needs.archive(n.id)) };
           case 'unarchive':
             return { ok: true, ...needView(needs.unarchive(n.id)) };
@@ -7935,6 +7964,8 @@ export function apply(ctx, config, deps = {}) {
         switch (action) {
           case 'stop':
             return { ok: true, ...ticketView(endTicket(t, { by: 'user', outcome: 'stopped' })) };
+          case 'cancel':
+            return { ok: true, ...ticketView(cancelTicket(t, { by: 'user' })) };
           case 'close':
             return { ok: true, ...ticketView(endTicket(t, { by: 'user', outcome: 'done' })) };
           case 'retry':
