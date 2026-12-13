@@ -741,14 +741,14 @@ test('composer attachment icons (DB-19): the image and file buttons use the harn
   assert.equal(attach.props['aria-label'], 'Attach images (or paste / drop them here)');
   assert.equal(file.props.title, 'Reference a file');
   assert.equal(file.props['aria-label'], 'Reference a file');
-  // Both icons sit on the native 16px grid with the native weight, so they match the harness set.
+  // Both icons sit on the native 16px grid at the native medium weight, so they match the harness set.
   const svgOf = (node) => findAll(node, (n) => n.type === 'svg')[0];
   const imgSvg = svgOf(attach);
   const fileSvg = svgOf(file);
   assert.equal(imgSvg.props.viewBox, '0 0 16 16');
-  assert.equal(imgSvg.props.strokeWidth, 1.5);
+  assert.equal(imgSvg.props.strokeWidth, 1.3);
   assert.equal(fileSvg.props.viewBox, '0 0 16 16');
-  assert.equal(fileSvg.props.strokeWidth, 1.5);
+  assert.equal(fileSvg.props.strokeWidth, 1.3);
   // The file button reuses the harness's own paperclip-outline path; the image button draws an image glyph.
   const filePaths = fileSvg.children.map((p) => p.props.d);
   assert.equal(filePaths.length, 1);

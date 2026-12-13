@@ -660,8 +660,8 @@ window.__ModuleLoader__.load({
       upload: (s = 14) => svg(s, ['M12 16V4', 'M7 9l5-5 5 5', 'M4 20h16']),
       // The composer's image button. The harness ships no image glyph among its native icons
       // (@deepseek-ai/dsh-client-ui-primitives has only paperclip-outline for attachments), so this
-      // one is drawn on the native 16px grid and stroke weight so it sits beside them as a matched pair.
-      image: (s = 16) => svg(s, ['M3.25 2.75h9.5a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5h-9.5a1.5 1.5 0 0 1-1.5-1.5V4.25a1.5 1.5 0 0 1 1.5-1.5z', 'M6 6.35a1.1 1.1 0 1 0 0-2.2 1.1 1.1 0 0 0 0 2.2z', 'M2.4 11.6l3.5-3.5 2.5 2.5 2.9-2.9 2.3 2.3'], { viewBox: '0 0 16 16', strokeWidth: 1.5 }),
+      // one is drawn on the native 16px grid at the native medium weight (1.3) so it sits beside them as a matched pair.
+      image: (s = 16) => svg(s, ['M3.25 2.75h9.5a1.5 1.5 0 0 1 1.5 1.5v7.5a1.5 1.5 0 0 1-1.5 1.5h-9.5a1.5 1.5 0 0 1-1.5-1.5V4.25a1.5 1.5 0 0 1 1.5-1.5z', 'M6 6.35a1.1 1.1 0 1 0 0-2.2 1.1 1.1 0 0 0 0 2.2z', 'M2.4 11.6l3.5-3.5 2.5 2.5 2.9-2.9 2.3 2.3'], { viewBox: '0 0 16 16', strokeWidth: 1.3 }),
       open: (s = 14) => svg(s, ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5']),
       star: (s = 14) => svg(s, ['M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9L12 3z']),
       puzzle: (s = 14) => svg(s, ['M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H6v-4h2a2 2 0 1 0 0-4H6V6h4V4z']),
@@ -678,8 +678,8 @@ window.__ModuleLoader__.load({
       folder: (s = 14) => svg(s, ['M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z']),
       file: (s = 14) => svg(s, ['M7 3h7l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M14 3v4h4']),
       // The composer's "reference a file" button: the harness's own attachment icon
-      // (paperclip-outline, from @deepseek-ai/dsh-client-ui-primitives), on its native 16px grid.
-      paperclip: (s = 16) => svg(s, ['M12.75 4.5V9.5C12.75 10.7598 12.2496 11.968 11.3588 12.8588C10.468 13.7496 9.25978 14.25 8 14.25C6.74022 14.25 5.53204 13.7496 4.64124 12.8588C3.75045 11.968 3.25 10.7598 3.25 9.5V5C3.25 4.13805 3.59241 3.3114 4.2019 2.7019C4.8114 2.09241 5.63805 1.75 6.5 1.75C7.36195 1.75 8.1886 2.09241 8.7981 2.7019C9.40759 3.3114 9.75 4.13805 9.75 5V9.5C9.75 9.96413 9.56563 10.4092 9.23744 10.7374C8.90925 11.0656 8.46413 11.25 8 11.25C7.53587 11.25 7.09075 11.0656 6.76256 10.7374C6.43437 10.4092 6.25 9.96413 6.25 9.5V5.5'], { viewBox: '0 0 16 16', strokeWidth: 1.5 }),
+      // (paperclip-outline, from @deepseek-ai/dsh-client-ui-primitives), on its native 16px grid at the native medium weight.
+      paperclip: (s = 16) => svg(s, ['M12.75 4.5V9.5C12.75 10.7598 12.2496 11.968 11.3588 12.8588C10.468 13.7496 9.25978 14.25 8 14.25C6.74022 14.25 5.53204 13.7496 4.64124 12.8588C3.75045 11.968 3.25 10.7598 3.25 9.5V5C3.25 4.13805 3.59241 3.3114 4.2019 2.7019C4.8114 2.09241 5.63805 1.75 6.5 1.75C7.36195 1.75 8.1886 2.09241 8.7981 2.7019C9.40759 3.3114 9.75 4.13805 9.75 5V9.5C9.75 9.96413 9.56563 10.4092 9.23744 10.7374C8.90925 11.0656 8.46413 11.25 8 11.25C7.53587 11.25 7.09075 11.0656 6.76256 10.7374C6.43437 10.4092 6.25 9.96413 6.25 9.5V5.5'], { viewBox: '0 0 16 16', strokeWidth: 1.3 }),
       github: (s = 14) => svg(s, ['M9 19c-4 1.5-4-2-6-2.5', 'M15 21v-3.5a3 3 0 0 0-.8-2.3c2.8-.3 5.8-1.4 5.8-6.2a4.8 4.8 0 0 0-1.3-3.3 4.5 4.5 0 0 0-.1-3.3s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6 0C6.8 2.1 5.8 2.4 5.8 2.4a4.5 4.5 0 0 0-.1 3.3A4.8 4.8 0 0 0 4.4 9c0 4.8 3 5.9 5.8 6.2a3 3 0 0 0-.8 2.3V21']),
       wand: (s = 14) => svg(s, ['M4 20l11-11', 'M13 7l4 4', 'M18 3v4', 'M16 5h4', 'M8 3v2', 'M7 4h2']),
       shot: (s = 16) => svg(s, ['M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M20 4L8.12 15.88', 'M14.47 14.48L20 20', 'M8.12 8.12L12 12']),
