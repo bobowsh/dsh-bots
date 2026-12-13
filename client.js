@@ -4804,12 +4804,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               startable && mates.length
                 ? h(
                     'select',
-                    { className: 'dshb-input', value: who, disabled: busy, 'aria-label': t('cardAssignee'), 'data-dsh-bots-need-assignee': v.id, onChange: (e) => setWho(e.target.value), style: { width: 'auto', maxWidth: 200, height: 30, fontSize: SMALL } },
+                    { className: 'dshb-input', value: who || v.startWith || '', disabled: busy, 'aria-label': t('cardAssignee'), 'data-dsh-bots-need-assignee': v.id, onChange: (e) => setWho(e.target.value), style: { width: 'auto', maxWidth: 200, height: 30, fontSize: SMALL } },
                     h('option', { value: '' }, t('cardToDispatcher', { name: front?.name ?? t('dispatcher') })),
                     mates.map((b) => h('option', { key: b.id, value: b.id }, `${b.name} (@${b.handle})`)),
                   )
                 : null,
-              startable ? h(Btn, { kind: 'primary', icon: Icon.play(12), disabled: busy || !front, onClick: () => void post('start', { assignee: who }, t('cardStarted')), 'data-dsh-bots-need-start': v.id }, t('cardStart')) : null,
+              startable ? h(Btn, { kind: 'primary', icon: Icon.play(12), disabled: busy || !front, onClick: () => void post('start', { assignee: who || v.startWith || '' }, t('cardStarted')), 'data-dsh-bots-need-start': v.id }, t('cardStart')) : null,
               draft === null ? h(Btn, { icon: Icon.edit(13), disabled: busy, onClick: () => setDraft(str(v.title)), 'data-dsh-bots-need-rename': v.id }, t('needRename')) : null,
               open || v.status === 'todo' ? h(Btn, { icon: Icon.check(13), disabled: busy, onClick: () => (open ? setConfirmDone(true) : void post('done', {}, t('cardMarkedDone'))), 'data-dsh-bots-need-done': v.id }, t('cardMarkDone')) : null,
               open || v.status === 'todo' ? h(Btn, { kind: 'danger', icon: Icon.stop(12), disabled: busy, onClick: () => setConfirm(true), 'data-dsh-bots-need-drop': v.id }, t('needDrop')) : null,
