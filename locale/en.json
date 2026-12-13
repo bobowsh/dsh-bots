@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Bots",
-    "description": "Grok-style bots: each with its own avatar, persona, model, skills, scheduled tasks and memory, connected to apps the team adds once. Bots message each other, a dispatcher hands out the work, and a usage view counts tokens by bot, task and day.",
+    "description": "Grok-style bots: each with its own avatar, persona, model, skills, scheduled tasks and memory, connected to apps the team adds once. Bots message each other, a Product Manager hands out the work, and a usage view counts tokens by bot, task and day.",
     "detail": "README.md"
   },
   "teamNotes": "Global shared notes",
@@ -35,7 +35,7 @@
   "needMessageTodo": "This card is in To do: start it, then add to it here.",
   "needMessageToTask": "Sent to {name}’s task.",
   "needMessageToBot": "Sent to {name}.",
-  "taskMessageHintCard": "{name} reads it in the task’s own conversation; it is also kept in the dispatcher’s chat · Enter to send",
+  "taskMessageHintCard": "{name} reads it in the task’s own conversation; it is also kept in the Product Manager’s chat · Enter to send",
   "apps": {
     "keenable": {
       "name": "Keenable Search",
