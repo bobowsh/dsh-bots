@@ -1410,20 +1410,59 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }
     }
     /**
-     * One of the rail's views (requests, tasks, activity, …) as a one-line tile: its name, and on the
-     * right what needs you (red) or what is under way (a plain count). The longer words are its tooltip.
+     * One of the rail's views (requests, tasks, activity, …) as a one-line tile: its name, right beside it
+     * the counts it carries (`extra`), then on the right what needs you (red) or what is under way (a plain
+     * count). The longer words are its tooltip. It never wraps: a narrow tile gives the name the ellipsis.
      */
-    const NavTile = ({ icon, label, hint, active, attr, onClick, badge = 0, badgeLabel, badgeAttr, count = 0 }) =>
-      h(
+    /**
+     * A count on the rail's requests tile: a small emoji (hourglass for To do, running figure for under way)
+     * and the number, right after the tile's name. Nothing at 0. Its tooltip is Chinese only, as the person
+     * asked ("3 个待办", "2 个正在开发"); the tile's own tooltip keeps the panel's two languages.
+     */
+    const NEED_CHIP_ICON = { todo: '⏳', working: '🏃' };
+    const needChipTitle = (kind, n) => `${n > 99 ? '99+' : n} 个${kind === 'working' ? '正在开发' : '待办'}`;
+    const NeedCountChip = ({ kind, n, label, attr }) => {
+      if (!(n > 0)) return null;
+      const title = label ?? needChipTitle(kind, n);
+      return h(
+        'span',
+        { [attr]: n, title, 'aria-label': title, style: { display: 'inline-flex', alignItems: 'center', flex: 'none', color: kind === 'working' ? C.label : C.muted, fontSize: '11px', lineHeight: '16px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' } },
+        // Under 1em and right against the number (no gap of its own): the emoji sits inside the row the tile already
+        // had, so the tile keeps its size, its spacing and its one line, and the digits never move.
+        h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '0.75em', height: '0.75em', fontSize: '0.75em', lineHeight: 1, flex: 'none' } }, NEED_CHIP_ICON[kind] ?? NEED_CHIP_ICON.todo),
+        h('span', { style: { flex: 'none' } }, n > 99 ? '99+' : String(n)),
+      );
+    };
+    const NavTile = ({ icon, label, hint, active, attr, onClick, badge = 0, badgeLabel, badgeAttr, count = 0, countLabel, extra = null }) => {
+      const extraNodes = (Array.isArray(extra) ? extra : extra ? [extra] : []).filter(Boolean);
+      return h(
         'button',
         { type: 'button', className: 'dshb-row dshb-navtile', 'data-active': active, [attr]: true, title: hint ? `${label} · ${hint}` : label, 'aria-label': hint ? `${label} · ${hint}` : label, onClick },
         h('span', { style: { color: C.label, display: 'inline-flex', flex: 'none' } }, icon),
-        h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
-        badge > 0 ? h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr }) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, style: { flex: 'none', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
+        // The counts keep their whole number (never cut to a sliver); a name too long for the room left shortens
+        // instead — an ellipsis on one line, never a wrap — with its full words in the tile's tooltip. 「需求」 always
+        // fits beside them, so the Chinese panel never sees an ellipsis.
+        h('span', { style: { flex: extraNodes.length ? '0 1 auto' : 1, minWidth: 0, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, label),
+        // The counts hug the name, taking back most of the tile's own gap so the icons sit right beside the word.
+        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 0, flex: 'none', marginLeft: -8 } }, ...extraNodes) : null,
+        // The right-hand number (or the red badge) keeps to the tile's right edge without a spacer of its own: one
+        // element fewer in the row leaves the name more room, and nothing about the tile's size or padding changes.
+        badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
+    };
     function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, attention = 0, openTasks = 0, onNeeds, needCounts = {} }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
+      // The two the person asked to see apart: To do cards (no task yet) and cards under way.
+      const needsTodo = Number(needCounts?.todo) || 0;
       const needsWorking = Number(needCounts?.working) || 0;
+      // Every card on the board (To do, under way, waiting, done, dropped), not just those under way.
+      const needsTotal = Number(needCounts?.total) || 0;
+      // The tile's words: what needs them first, else how the board splits, else the plain total.
+      const needsHintText = needsWaiting > 0
+        ? t('needsWaitingHint', { n: needsWaiting })
+        : needsTodo > 0 || needsWorking > 0
+          ? [needsTodo > 0 ? t('needsTodoHint', { n: needsTodo }) : '', needsWorking > 0 ? t('needsWorkingChipHint', { n: needsWorking }) : '', needsTotal > 0 ? t('needsTotalHint', { n: needsTotal }) : ''].filter(Boolean).join(' · ')
+          : needsTotal > 0 ? t('needsTotalHint', { n: needsTotal }) : t('needsHint');
       const lang = langOf(t);
       const [q, setQ] = useState('');
       const [menu, setMenu] = useState(false);
@@ -1573,14 +1612,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             ? h(NavTile, {
                 icon: Icon.target(15),
                 label: t('needs'),
-                hint: needsWaiting > 0 ? t('needsWaitingHint', { n: needsWaiting }) : needsWorking > 0 ? t('needsWorkingHint', { n: needsWorking }) : t('needsHint'),
+                hint: needsHintText,
                 active: view === 'needs',
                 attr: 'data-dsh-bots-needs-entry',
                 onClick: onNeeds,
                 badge: needsWaiting,
                 badgeLabel: t('needsWaitingHint', { n: needsWaiting }),
                 badgeAttr: 'data-dsh-bots-needs-badge',
-                count: needsWorking,
+                // No third number on the tile: the board's total stays in the tooltip (the two counts are what the
+                // person reads here), and the red badge takes the right edge when something waits for them.
+                extra: [
+                  // Their own tooltips are Chinese only (the person's call); the tile's keeps the panel's two languages.
+                  h(NeedCountChip, { kind: 'todo', n: needsTodo, attr: 'data-dsh-bots-need-todo-count' }),
+                  h(NeedCountChip, { kind: 'working', n: needsWorking, attr: 'data-dsh-bots-need-working-count' }),
+                ],
               })
             : null,
           onTasks
@@ -12330,7 +12375,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needs: 'Requests',
         needsHint: 'What you asked for',
         needsWaitingHint: '{n} waiting for you',
-        needsWorkingHint: '{n} in progress',
+        needsTodoHint: '{n} to do',
+        needsWorkingChipHint: '{n} in progress',
+        needsTotalHint: '{n} cards',
         needsSub: 'Everything you asked the team for, as cards on a board, and how far each got. File one with New card, or ask the Product Manager in the chat.',
         needsYou: 'Waiting for you',
         needsYouEmpty: 'Nothing waits for you.',
@@ -13644,7 +13691,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needs: '需求',
         needsHint: '你提的每件事',
         needsWaitingHint: '{n} 个等你处理',
-        needsWorkingHint: '{n} 个进行中',
+        needsTodoHint: '{n} 个待办',
+        needsWorkingChipHint: '{n} 个正在开发',
+        needsTotalHint: '{n} 张卡',
         needsSub: '你交给团队的每件事都是看板上的一张卡，写清要什么、做到哪一步了。点「新建卡片」，或在聊天里交给产品经理。',
         needsYou: '等你处理',
         needsYouEmpty: '没有要你处理的事。',

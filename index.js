@@ -6737,7 +6737,7 @@ export function apply(ctx, config, deps = {}) {
       dispatcher: s.dispatcher,
       // The dispatcher has a teammate to hand work to: it routes now.
       routerActive: routerActive(),
-      // The person's requests (Bots 0.11): how many wait for them, and how many are being worked on.
+      // The person's requests (Bots 0.11): how many are in To do, under way or waiting for them, and how many cards the board holds.
       needs: needCounts(),
       routerNoticePending: s.routerNotice === 'pending',
       // Leads of teams hired before 0.11.1 that only pass messages on now: offered once for removal.
@@ -7817,14 +7817,22 @@ export function apply(ctx, config, deps = {}) {
       .sort((a, b) => b.updatedAt - a.updatedAt);
     return { items: rows.slice(offset, offset + limit), next_offset: offset + limit < rows.length ? offset + limit : null };
   }
-  /** How many of the person's requests wait for them (a question, or not done: the board's first group), and how many are being worked on. */
+  /**
+   * The rail's numbers for the person's requests: how many are in To do (filed, no task yet), how
+   * many are being worked on, how many wait for them (a question, or not done: the board's first
+   * group), and — whatever their column — how many cards are on the board at all (`total`, every
+   * need not archived, To do cards included).
+   */
   function needCounts() {
-    const out = { waiting: 0, working: 0 };
+    const out = { waiting: 0, working: 0, todo: 0, total: 0 };
     try {
       for (const n of needs.list()) {
+        if (n.archivedAt) continue; // An archived card is off the board, so it leaves the count.
+        out.total += 1;
         const st = needStatusOf(n).status;
         if (st === 'waiting' || st === 'failed') out.waiting += 1;
         else if (st === 'working') out.working += 1;
+        else if (st === 'todo') out.todo += 1;
       }
     } catch {
       // The rail does without.

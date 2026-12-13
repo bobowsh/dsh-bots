@@ -1189,8 +1189,11 @@ test('the client derives initials exactly like the Host, including pinyin', asyn
   assert.equal(clientInitials('Atlas 调度员'), 'AD');
 });
 
-test('no emoji in the client source', () => {
-  const hits = [...source.matchAll(/\p{Extended_Pictographic}/gu)].map((m) => m[0]).filter((c) => c !== '↗'); // the text arrow on external links
+test('no emoji in the client source, but the requests tile\'s two counts (the person\'s call: an hourglass and a running figure)', () => {
+  // The panel is drawn with the window's own icons; the only emoji are the two the person chose for the
+  // requests tile (issue #38: ⏳ To do, 🏃 under way), and the text arrow on external links.
+  const allowed = new Set(['↗', '⏳', '🏃']);
+  const hits = [...source.matchAll(/\p{Extended_Pictographic}/gu)].map((m) => m[0]).filter((c) => !allowed.has(c));
   assert.deepEqual(hits, []);
   assert.doesNotMatch(source, /EMOJIS|TEMPLATE_ICONS|kind: 'emoji'/);
 });
@@ -1759,18 +1762,72 @@ test('a new team that takes bots from other teams says which and from where firs
 });
 
 test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their words as tooltips', async () => {
-  await withTaskState({ state: { attention: ATTENTION, needs: { waiting: 0, working: 2 } }, ...TASK_COUNTS }, async () => {
+  await withTaskState({ state: { attention: ATTENTION, needs: { waiting: 0, working: 2, total: 2 } }, ...TASK_COUNTS }, async () => {
     const v = await mountPanel();
     const nav = findAll(v.tree, (n) => n.props['data-dsh-bots-nav'])[0];
     assert.equal(nav.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
     const tiles = findAll(nav, (n) => n.type === 'button');
     assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Requests', 'Tasks', 'Activity', 'Usage', 'Memory', 'Apps', 'Hire']);
-    // Under way, not waiting for you: a plain count, no red badge.
+    // Under way, not waiting for you: the 🏃 count, no red badge, nothing in To do.
     const requests = tiles[0];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0);
-    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-nav-count'])[0].props['data-dsh-bots-nav-count'], 2);
-    assert.equal(requests.props.title, 'Requests · 2 in progress');
+    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-working-count'])[0].props['data-dsh-bots-need-working-count'], 2);
+    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-todo-count']).length, 0, 'nothing in To do');
+    // No third number on the tile any more: the board's total is told in the tooltip only (issue #38).
+    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-nav-count']).length, 0);
+    assert.equal(requests.props.title, 'Requests · 2 in progress · 2 cards');
     v.hooks.runCleanups();
+  });
+});
+
+test('0.16.1: the Requests tile counts the board, To do cards included, and splits To do from under way (issue #38)', async () => {
+  await withTaskState({ state: { needs: { waiting: 0, todo: 5, working: 0, total: 5 } }, ...TASK_COUNTS }, async () => {
+    const v = await mountPanel();
+    const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
+    // Five To do cards, nothing under way or waiting: the To do chip shows five.
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0, 'nothing waits for you');
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-todo-count'])[0].props['data-dsh-bots-need-todo-count'], 5);
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-working-count']).length, 0, 'nothing under way');
+    assert.equal(entry.props.title, 'Requests · 5 to do · 5 cards');
+    v.hooks.runCleanups();
+  });
+});
+
+test('0.16.1: the Requests tile shows To do and under way side by side with their own counts (issue #38)', async () => {
+  await withTaskState({ state: { needs: { waiting: 0, todo: 3, working: 2, total: 6 } }, ...TASK_COUNTS }, async () => {
+    const v = await mountPanel();
+    const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
+    const todoChip = findAll(entry, (n) => n.props['data-dsh-bots-need-todo-count'])[0];
+    const workingChip = findAll(entry, (n) => n.props['data-dsh-bots-need-working-count'])[0];
+    assert.equal(todoChip.props['data-dsh-bots-need-todo-count'], 3);
+    assert.equal(workingChip.props['data-dsh-bots-need-working-count'], 2);
+    // Each says what it counts in Chinese, with the icon the person chose (hourglass / running figure).
+    assert.deepEqual([todoChip.props.title, workingChip.props.title], ['3 个待办', '2 个正在开发']);
+    assert.match(collect(todoChip).join(''), /^⏳3$/);
+    assert.match(collect(workingChip).join(''), /^🏃2$/);
+    assert.equal(entry.props.title, 'Requests · 3 to do · 2 in progress · 6 cards');
+    v.hooks.runCleanups();
+  });
+});
+
+test('0.16.1: the Requests tile shows only the two counts; the board\'s total stays in its tooltip (issue #38)', async () => {
+  await withTaskState({ state: { needs: { waiting: 0, todo: 3, working: 2, total: 6 } }, ...TASK_COUNTS }, async () => {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext({});
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    // The host's own t: the Chinese dictionary, as the person's panel runs it.
+    const zh = (key, vars) => (seen.locale?.dict?.zh ?? {})[key]?.replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k] ?? `{${k}}`)) ?? key;
+    const tree = await renderSettled(panel, { t: zh }, hooks);
+    const entry = findAll(tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
+    // 「需求」 keeps its whole word beside the two counts, and no third number is drawn on the tile.
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-todo-count'])[0].props['data-dsh-bots-need-todo-count'], 3);
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-working-count'])[0].props['data-dsh-bots-need-working-count'], 2);
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-nav-count']).length, 0, 'no total number on the tile');
+    // The total is still told, in the tooltip.
+    assert.equal(entry.props.title, '需求 · 3 个待办 · 2 个正在开发 · 6 张卡');
+    hooks.runCleanups();
   });
 });
 
@@ -3199,7 +3256,7 @@ test('tasks: a bot page lists its open tasks and links to all of them', async ()
 });
 
 test('requests: the rail counts what waits for you; the board groups the person\'s requests and keeps dropped ones folded', async () => {
-  await withTaskState({ state: { needs: { waiting: 1, working: 1 } } }, async () => {
+  await withTaskState({ state: { needs: { waiting: 1, todo: 1, working: 1, total: 4 } } }, async () => {
     const v = await openView('data-dsh-bots-needs-entry');
     const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
     // A one-line tile: its name and the red count; the words are its tooltip (0.16.1).
