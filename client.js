@@ -5289,7 +5289,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     const wt = v.project.worktree && typeof v.project.worktree === 'object' ? v.project.worktree : null;
                     const notIsolated = wt && wt.isolated === false;
                     const showGit = wt && wt.isolated !== false;
-                    const workdir = (wt && str(wt.path)) || str(v.project.dir);
+                    // 工作目录是项目登记的目录；任务在 git 工作树里开发时，工作树目录另起一小行跟在后面。
+                    const workdir = str(v.project.dir) || (wt && str(wt.path)) || '';
+                    const wtPath = showGit && wt ? str(wt.path) : '';
                     const branch = (wt && str(wt.branch)) || str(v.project.branch);
                     const base = wt && wt.base && (wt.base.ref || wt.base.sha) ? [str(wt.base.ref), str(wt.base.sha)].filter(Boolean).join(' @ ') : '';
                     const ahead = showGit && !wt.missing && !wt.removed && Number.isFinite(wt.ahead) ? String(wt.ahead) : '';
@@ -5300,7 +5302,26 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                       fact(t('taskProjectName'), h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, str(v.project.name)), v.project.key ? h('span', { style: { fontSize: TINY, color: C.faint } }, v.project.key) : null), 'project-name'),
                       notIsolated ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'not-isolated', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeNotIsolated')) : null,
                       wt && wt.removed ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'removed', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeRemoved')) : null,
-                      fact(t('taskWorkdir'), workdir ? h('span', { className: 'dshb-mono', style: { wordBreak: 'break-all' } }, workdir) : h('span', { style: { color: C.faint } }, t('taskWorkdirUnknown')), 'project-dir'),
+                      fact(
+                        t('taskWorkdir'),
+                        h(
+                          'span',
+                          { style: { display: 'inline-flex', flexWrap: 'wrap', alignItems: 'baseline', columnGap: 16, rowGap: 4, minWidth: 0 } },
+                          workdir
+                            ? h('span', { className: 'dshb-mono', title: workdir, style: { wordBreak: 'break-all' } }, workdir)
+                            : h('span', { style: { color: C.faint } }, t('taskWorkdirUnknown')),
+                          wtPath
+                            ? h(
+                                'span',
+                                { 'data-dsh-bots-ticket-worktree-line': 'yes', style: { display: 'inline-flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 4, rowGap: 2, minWidth: 0 } },
+                                h('span', { style: { fontSize: TINY, color: C.muted, flex: 'none' } }, t('taskWorktreePath')),
+                                h('span', { className: 'dshb-mono', title: wtPath, style: { fontSize: TINY, color: C.muted, wordBreak: 'break-all' } }, wtPath),
+                                branch ? h('span', { style: { fontSize: TINY, color: C.faint, flex: 'none' } }, t('taskWorktreeBranchNote', { branch })) : null,
+                              )
+                            : null,
+                        ),
+                        'project-dir',
+                      ),
                       fact(t('taskBranch'), branch ? h('span', { className: 'dshb-mono' }, branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
                       showGit && !wt.removed ? fact(t('taskWorktreeBase'), base ? h('span', { className: 'dshb-mono' }, base) : h('span', { style: { color: C.faint } }, t('taskWorktreeBaseUnknown')), 'worktree-base') : null,
                       showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeDirty'), wt.dirty ? h('span', { style: { color: C.primary } }, t('taskWorktreeDirtyYes')) : h('span', { style: { color: C.faint } }, t('taskWorktreeDirtyNo')), 'worktree-dirty') : null,
@@ -12541,6 +12562,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskProjectName: 'Project',
         taskWorkdir: 'Folder',
         taskWorkdirUnknown: '(not set)',
+        taskWorktreePath: 'Working tree:',
+        taskWorktreeBranchNote: '(branch {branch})',
         taskBranch: 'Branch',
         taskBranchUnknown: '(not a git repo)',
         taskNoProject: 'No project',
@@ -13853,6 +13876,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskProjectName: '项目名称',
         taskWorkdir: '工作目录',
         taskWorkdirUnknown: '（未设置）',
+        taskWorktreePath: '工作树：',
+        taskWorktreeBranchNote: '（分支 {branch}）',
         taskBranch: '当前分支',
         taskBranchUnknown: '（不是 git 仓库）',
         taskNoProject: '无项目',
@@ -13864,7 +13889,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskWorktreeAhead: '相对基线的提交数',
         taskWorktreeAheadUnknown: '—',
         taskWorktreeNotIsolated: '未隔离：该项目目录不是 git 仓库，因此任务共用同一目录。',
-        taskWorktreeRemoved: '工作区已清理（已合并）。',
+        taskWorktreeRemoved: '工作树已清理（已合并）。',
         taskProcessShow: '展开过程',
         taskProcessHide: '收起过程',
         taskProcessEmpty: '还没有可显示的过程。',
