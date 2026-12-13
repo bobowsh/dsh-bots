@@ -1189,11 +1189,10 @@ test('the client derives initials exactly like the Host, including pinyin', asyn
   assert.equal(clientInitials('Atlas 调度员'), 'AD');
 });
 
-test('no emoji in the client source, but the requests tile\'s two counts (the person\'s call: an hourglass and a running figure)', () => {
-  // The panel is drawn with the window's own icons; the only emoji are the two the person chose for the
-  // requests tile (issue #38: ⏳ To do, 🏃 under way), and the text arrow on external links.
-  const allowed = new Set(['↗', '⏳', '🏃']);
-  const hits = [...source.matchAll(/\p{Extended_Pictographic}/gu)].map((m) => m[0]).filter((c) => !allowed.has(c));
+test('no emoji in the client source', () => {
+  // The panel is drawn with the window's own icons; the only exception is the text arrow on external
+  // links. The rail's count badges are coloured circles, not glyphs (DB-38, DB-42).
+  const hits = [...source.matchAll(/\p{Extended_Pictographic}/gu)].map((m) => m[0]).filter((c) => c !== '↗');
   assert.deepEqual(hits, []);
   assert.doesNotMatch(source, /EMOJIS|TEMPLATE_ICONS|kind: 'emoji'/);
 });
@@ -1768,7 +1767,7 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
     assert.equal(nav.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
     const tiles = findAll(nav, (n) => n.type === 'button');
     assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Requests', 'Tasks', 'Activity', 'Usage', 'Memory', 'Apps', 'Hire']);
-    // Under way, not waiting for you: the 🏃 count, no red badge, nothing in To do.
+    // Under way, not waiting for you: the green count badge, no red badge, nothing in To do.
     const requests = tiles[0];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0);
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-working-count'])[0].props['data-dsh-bots-need-working-count'], 2);
@@ -1801,11 +1800,63 @@ test('0.16.1: the Requests tile shows To do and under way side by side with thei
     const workingChip = findAll(entry, (n) => n.props['data-dsh-bots-need-working-count'])[0];
     assert.equal(todoChip.props['data-dsh-bots-need-todo-count'], 3);
     assert.equal(workingChip.props['data-dsh-bots-need-working-count'], 2);
-    // Each says what it counts in Chinese, with the icon the person chose (hourglass / running figure).
+    // Each says what it counts in Chinese, as a colour-coded badge: amber waits, green runs.
     assert.deepEqual([todoChip.props.title, workingChip.props.title], ['3 个待办', '2 个正在开发']);
-    assert.match(collect(todoChip).join(''), /^⏳3$/);
-    assert.match(collect(workingChip).join(''), /^🏃2$/);
+    assert.equal(collect(todoChip).join(''), '3');
+    assert.equal(collect(workingChip).join(''), '2');
+    assert.match(todoChip.props.style.background, /state-warn-primary/);
+    assert.match(workingChip.props.style.background, /state-success-primary/);
+    assert.notEqual(todoChip.props.style.background, workingChip.props.style.background);
     assert.equal(entry.props.title, 'Requests · 3 to do · 2 in progress · 6 cards');
+    v.hooks.runCleanups();
+  });
+});
+
+test('0.16.1: the Tasks tile splits in-flight work into running and queued, each a colour-coded badge (issue #42)', async () => {
+  // bot-b: working 1 + question 1 = 2 running; bot-c: stalled 1 running + queued 1 → running=3, queued=1.
+  await withTaskState({ state: { attention: [], needs: { waiting: 0, todo: 3, working: 2, total: 6 } }, ...TASK_COUNTS }, async () => {
+    const v = await mountPanel();
+    const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-entry'])[0];
+    // Nothing needs you here: no red badge, just the two in-flight count badges.
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-tasks-badge'] !== undefined).length, 0);
+    const running = findAll(entry, (n) => n.props['data-dsh-bots-task-running-count'])[0];
+    const queued = findAll(entry, (n) => n.props['data-dsh-bots-task-queued-count'])[0];
+    assert.equal(running.props['data-dsh-bots-task-running-count'], 3);
+    assert.equal(queued.props['data-dsh-bots-task-queued-count'], 1);
+    assert.equal(collect(running).join(''), '3');
+    assert.equal(collect(queued).join(''), '1');
+    // Tooltips are Chinese only (the person's correction), on the task tile and the requests tile alike.
+    assert.equal(running.props.title, '3 个运行中');
+    assert.equal(queued.props.title, '1 个排队');
+    const requests = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
+    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-todo-count'])[0].props.title, '3 个待办');
+    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-working-count'])[0].props.title, '2 个正在开发');
+    // Both tiles use the same colour-coded badges, and the tile keeps its half-row place (no `span`).
+    assert.match(running.props.style.background, /state-success-primary/);
+    assert.match(queued.props.style.background, /state-warn-primary/);
+    const requestsRunning = findAll(requests, (n) => n.props['data-dsh-bots-need-working-count'])[0];
+    assert.equal(running.props.style.background, requestsRunning.props.style.background, 'the running badge is the same colour on both tiles');
+    assert.equal(entry.props.style, undefined, 'the task tile stays half-row');
+    v.hooks.runCleanups();
+  });
+});
+
+test('0.16.1: the Tasks tile shows 0 rather than hiding a bucket, so it never jumps (issue #42)', async () => {
+  const zero = { tickets: { working: 0, question: 0, stalled: 0, queued: 0 } };
+  await withTaskState({ state: { attention: [] }, bots: [null, zero, zero] }, async () => {
+    const v = await mountPanel();
+    const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-entry'])[0];
+    const running = findAll(entry, (n) => n.props['data-dsh-bots-task-running-count'] !== undefined)[0];
+    const queued = findAll(entry, (n) => n.props['data-dsh-bots-task-queued-count'] !== undefined)[0];
+    // Both badges stay, reading 0 — unlike the requests tile, which hides an empty bucket.
+    assert.equal(running.props['data-dsh-bots-task-running-count'], 0);
+    assert.equal(queued.props['data-dsh-bots-task-queued-count'], 0);
+    assert.equal(collect(running).join(''), '0');
+    assert.equal(collect(queued).join(''), '0');
+    assert.equal(running.props.title, '0 个运行中');
+    assert.equal(queued.props.title, '0 个排队');
+    const requests = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
+    assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-todo-count']).length, 0, 'a request bucket at 0 stays hidden');
     v.hooks.runCleanups();
   });
 });

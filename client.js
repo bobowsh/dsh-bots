@@ -1417,26 +1417,30 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * count). The longer words are its tooltip. It never wraps: a narrow tile gives the name the ellipsis.
      */
     /**
-     * A count on the rail's requests tile: a small emoji (hourglass for To do, running figure for under way)
-     * and the number, right after the tile's name. Nothing at 0. Its tooltip is Chinese only, as the person
-     * asked ("3 个待办", "2 个正在开发"); the tile's own tooltip keeps the panel's two languages.
+     * A count on the rail's tiles, in the same badge shape as the red "needs you" one but in its own
+     * colour: green for what is running, amber for what waits its turn. The person asked for colour to
+     * tell the two apart ("都改成等你处理红色徽章这种样式，用不同颜色代表待办、运行中"), so no glyph
+     * is drawn. Its tooltip is Chinese only; the tile's own tooltip keeps the panel's two languages.
      */
-    const NEED_CHIP_ICON = { todo: '⏳', working: '🏃' };
-    const needChipTitle = (kind, n) => `${n > 99 ? '99+' : n} 个${kind === 'working' ? '正在开发' : '待办'}`;
-    const NeedCountChip = ({ kind, n, label, attr }) => {
-      if (!(n > 0)) return null;
-      const title = label ?? needChipTitle(kind, n);
-      return h(
-        'span',
-        { [attr]: n, title, 'aria-label': title, style: { display: 'inline-flex', alignItems: 'center', flex: 'none', color: kind === 'working' ? C.label : C.muted, fontSize: '11px', lineHeight: '16px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' } },
-        // Under 1em and right against the number (no gap of its own): the emoji sits inside the row the tile already
-        // had, so the tile keeps its size, its spacing and its one line, and the digits never move.
-        h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '0.75em', height: '0.75em', fontSize: '0.75em', lineHeight: 1, flex: 'none' } }, NEED_CHIP_ICON[kind] ?? NEED_CHIP_ICON.todo),
-        h('span', { style: { flex: 'none' } }, n > 99 ? '99+' : String(n)),
-      );
+    const CHIP_COLOR = { todo: C.warn, working: C.ok };
+    const countBadgeStyle = (background) => ({ minWidth: 14, height: 15, padding: '0 3px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background, color: '#fff', fontSize: '9px', lineHeight: 1, fontWeight: 700, fontVariantNumeric: 'tabular-nums', flex: 'none' });
+    const chipTitle = (kind, n, word) => `${n > 99 ? '99+' : n} 个${word ?? (kind === 'working' ? '正在开发' : '待办')}`;
+    /**
+     * `showZero`: draw the chip at 0 too (the tasks tile, so its width and content do not jump as tasks move
+     * between running and queued, or all finish); otherwise nothing is drawn at 0 (the requests tile).
+     */
+    const NeedCountChip = ({ kind, n, label, attr, showZero = false }) => {
+      if (!(n > 0) && !showZero) return null;
+      const title = label ?? chipTitle(kind, n);
+      return h('span', { [attr]: n, title, 'aria-label': title, style: countBadgeStyle(CHIP_COLOR[kind] ?? CHIP_COLOR.todo) }, n > 99 ? '99+' : String(n));
     };
     const NavTile = ({ icon, label, hint, active, attr, onClick, badge = 0, badgeLabel, badgeAttr, count = 0, countLabel, extra = null }) => {
       const extraNodes = (Array.isArray(extra) ? extra : extra ? [extra] : []).filter(Boolean);
+      // With counts beside the name, what needs you joins them as one more badge of the same size: a
+      // fixed 20px bubble would not fit beside them in a half-width tile.
+      const inlineBadge = extraNodes.length && badge > 0
+        ? h('span', { [badgeAttr]: badge, 'aria-label': badgeLabel, title: badgeLabel, style: countBadgeStyle(C.error) }, badge > 99 ? '99+' : String(badge))
+        : null;
       return h(
         'button',
         { type: 'button', className: 'dshb-row dshb-navtile', 'data-active': active, [attr]: true, title: hint ? `${label} · ${hint}` : label, 'aria-label': hint ? `${label} · ${hint}` : label, onClick },
@@ -1445,14 +1449,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // instead — an ellipsis on one line, never a wrap — with its full words in the tile's tooltip. 「需求」 always
         // fits beside them, so the Chinese panel never sees an ellipsis.
         h('span', { style: { flex: extraNodes.length ? '0 1 auto' : 1, minWidth: 0, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, label),
-        // The counts hug the name, taking back most of the tile's own gap so the icons sit right beside the word.
-        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 0, flex: 'none', marginLeft: -8 } }, ...extraNodes) : null,
-        // The right-hand number (or the red badge) keeps to the tile's right edge without a spacer of its own: one
-        // element fewer in the row leaves the name more room, and nothing about the tile's size or padding changes.
-        badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
+        // The counts hug the name, taking back most of the tile's own gap so the badges sit right beside the word.
+        // A 1px gap keeps three badges inside a half-width tile without cutting any of them.
+        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 1, flex: 'none', marginLeft: -8 } }, ...extraNodes, inlineBadge) : null,
+        // Without counts, a half-width tile fits one right-hand number: what waits for you wins, else the total.
+        inlineBadge ? null : badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
     };
-    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, attention = 0, openTasks = 0, onNeeds, needCounts = {} }) {
+    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {} }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
       // The two the person asked to see apart: To do cards (no task yet) and cards under way.
       const needsTodo = Number(needCounts?.todo) || 0;
@@ -1641,7 +1645,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 badge: attention,
                 badgeLabel: t('tasksNeedYou', { n: attention }),
                 badgeAttr: 'data-dsh-bots-tasks-badge',
-                count: openTasks,
+                // The green badge for running (working / question / stalled) and the amber one for
+                // queued, in the same colour-coded badges as the requests tile. 0 is drawn here (unlike
+                // the requests tile): the two buckets swap as tasks move, a hidden 0 would make them jump.
+                extra: [
+                  h(NeedCountChip, { kind: 'working', n: taskRunning, label: chipTitle('working', taskRunning, '运行中'), attr: 'data-dsh-bots-task-running-count', showZero: true }),
+                  h(NeedCountChip, { kind: 'todo', n: taskQueued, label: chipTitle('todo', taskQueued, '排队'), attr: 'data-dsh-bots-task-queued-count', showZero: true }),
+                ],
               })
             : null,
           h(NavTile, { icon: Icon.activity(15), label: t('activity'), hint: t('activityHint', { n: messageCount ?? 0 }), active: view === 'activity', attr: 'data-dsh-bots-activity', onClick: onActivity }),
@@ -3525,6 +3535,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const REPORT_COLOR = { progress: C.muted, done: C.ok, blocked: C.error, question: C.warn, note: C.label };
     /** Open tasks of a bot, from the polled counts. */
     const openTaskCount = (bot) => ['working', 'question', 'stalled', 'queued'].reduce((n, k) => n + (Number(bot?.tickets?.[k]) || 0), 0);
+    /**
+     * The task tile's two badges, from the same per-stage counts the task list filters on: running =
+     * working / question / stalled; queued = queued. They add up to `openTaskCount`; done/stopped/failed
+     * are settled and in neither.
+     */
+    const runningTaskCount = (bot) => ['working', 'question', 'stalled'].reduce((n, k) => n + (Number(bot?.tickets?.[k]) || 0), 0);
+    const queuedTaskCount = (bot) => Number(bot?.tickets?.queued) || 0;
     const DONE_PAGE = 20;
     // A task whose conversation waits for your answer to its question (`asking`) needs you too.
     const groupOf = (row) => (row?.asking || NEEDS_YOU.includes(row?.stage) ? 'needs' : FINISHED.includes(row?.stage) ? 'done' : 'progress');
@@ -11314,6 +11331,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           },
           attention: Array.isArray(s.state?.attention) ? s.state.attention.length : 0,
           openTasks: bots.reduce((n, b) => n + openTaskCount(b), 0),
+          // The tasks tile's two badges: running (working/question/stalled) and queued.
+          taskRunning: bots.reduce((n, b) => n + runningTaskCount(b), 0),
+          taskQueued: bots.reduce((n, b) => n + queuedTaskCount(b), 0),
           onNeeds: () => {
             setView('needs');
             setNeedId(null);
