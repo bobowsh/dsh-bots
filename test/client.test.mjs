@@ -1189,8 +1189,11 @@ test('the client derives initials exactly like the Host, including pinyin', asyn
   assert.equal(clientInitials('Atlas 调度员'), 'AD');
 });
 
-test('no emoji in the client source', () => {
-  const hits = [...source.matchAll(/\p{Extended_Pictographic}/gu)].map((m) => m[0]).filter((c) => c !== '↗'); // the text arrow on external links
+test('no emoji in the client source, but the requests tile\'s two counts (the person\'s call: an hourglass and a running figure)', () => {
+  // The panel is drawn with the window's own icons; the only emoji are the two the person chose for the
+  // requests tile (issue #38: ⏳ To do, 🏃 under way), and the text arrow on external links.
+  const allowed = new Set(['↗', '⏳', '🏃']);
+  const hits = [...source.matchAll(/\p{Extended_Pictographic}/gu)].map((m) => m[0]).filter((c) => !allowed.has(c));
   assert.deepEqual(hits, []);
   assert.doesNotMatch(source, /EMOJIS|TEMPLATE_ICONS|kind: 'emoji'/);
 });
@@ -1794,8 +1797,14 @@ test('0.16.1: the Requests tile shows To do and under way side by side with thei
   await withTaskState({ state: { needs: { waiting: 0, todo: 3, working: 2, total: 6 } }, ...TASK_COUNTS }, async () => {
     const v = await mountPanel();
     const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
-    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-todo-count'])[0].props['data-dsh-bots-need-todo-count'], 3);
-    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-need-working-count'])[0].props['data-dsh-bots-need-working-count'], 2);
+    const todoChip = findAll(entry, (n) => n.props['data-dsh-bots-need-todo-count'])[0];
+    const workingChip = findAll(entry, (n) => n.props['data-dsh-bots-need-working-count'])[0];
+    assert.equal(todoChip.props['data-dsh-bots-need-todo-count'], 3);
+    assert.equal(workingChip.props['data-dsh-bots-need-working-count'], 2);
+    // Each says what it counts in Chinese, with the icon the person chose (hourglass / running figure).
+    assert.deepEqual([todoChip.props.title, workingChip.props.title], ['3 个待办', '2 个正在开发']);
+    assert.match(collect(todoChip).join(''), /^⏳3$/);
+    assert.match(collect(workingChip).join(''), /^🏃2$/);
     assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-nav-count'])[0].props['data-dsh-bots-nav-count'], 6);
     assert.equal(entry.props.title, 'Requests · 3 to do · 2 in progress · 6 cards');
     v.hooks.runCleanups();

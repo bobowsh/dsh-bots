@@ -1410,28 +1410,42 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }
     }
     /**
-     * One of the rail's views (requests, tasks, activity, …) as a one-line tile: its name, and on the
-     * right what needs you (red), the counts it carries (`extra`), or what is under way (a plain count).
-     * The longer words are its tooltip. `span`: the tile takes the whole row (the requests tile, whose
-     * To do and under-way counts need the room).
+     * One of the rail's views (requests, tasks, activity, …) as a one-line tile: its name, right beside it
+     * the counts it carries (`extra`), then on the right what needs you (red) or what is under way (a plain
+     * count). The longer words are its tooltip. It never wraps: a narrow tile gives the name the ellipsis.
      */
-    /** A count on the rail's requests tile: a small icon (hollow circle for To do, filled for under way) and the number; nothing at 0. */
+    /**
+     * A count on the rail's requests tile: a small emoji (hourglass for To do, running figure for under way)
+     * and the number, right after the tile's name. Nothing at 0. Its tooltip is Chinese only, as the person
+     * asked ("3 个待办", "2 个正在开发"); the tile's own tooltip keeps the panel's two languages.
+     */
+    const NEED_CHIP_ICON = { todo: '⏳', working: '🏃' };
+    const needChipTitle = (kind, n) => `${n > 99 ? '99+' : n} 个${kind === 'working' ? '正在开发' : '待办'}`;
     const NeedCountChip = ({ kind, n, label, attr }) => {
       if (!(n > 0)) return null;
-      const icon = kind === 'working'
-        ? h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', 'aria-hidden': 'true', style: { flex: 'none' } }, h('circle', { cx: 12, cy: 12, r: 6, fill: 'currentColor' }))
-        : h('svg', { width: 10, height: 10, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, 'aria-hidden': 'true', style: { flex: 'none' } }, h('circle', { cx: 12, cy: 12, r: 8.5 }));
-      return h('span', { [attr]: n, title: label, 'aria-label': label, style: { display: 'inline-flex', alignItems: 'center', gap: 3, flex: 'none', color: kind === 'working' ? C.label : C.muted, fontSize: TINY, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, icon, h('span', null, n > 99 ? '99+' : String(n)));
+      const title = label ?? needChipTitle(kind, n);
+      return h(
+        'span',
+        { [attr]: n, title, 'aria-label': title, style: { display: 'inline-flex', alignItems: 'center', flex: 'none', color: kind === 'working' ? C.label : C.muted, fontSize: '11px', lineHeight: '16px', fontWeight: 600, fontVariantNumeric: 'tabular-nums' } },
+        // Under 1em, on the number's line: the emoji sits inside the row it already had, so the tile keeps its
+        // size and its one line (the digits keep theirs whatever the platform's emoji font does).
+        h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '0.9em', height: '0.9em', fontSize: '0.9em', lineHeight: 1, flex: 'none' } }, NEED_CHIP_ICON[kind] ?? NEED_CHIP_ICON.todo),
+        h('span', { style: { flex: 'none' } }, n > 99 ? '99+' : String(n)),
+      );
     };
-    const NavTile = ({ icon, label, hint, active, attr, onClick, badge = 0, badgeLabel, badgeAttr, count = 0, extra = null, span = false }) => {
+    const NavTile = ({ icon, label, hint, active, attr, onClick, badge = 0, badgeLabel, badgeAttr, count = 0, countLabel, extra = null }) => {
       const extraNodes = (Array.isArray(extra) ? extra : extra ? [extra] : []).filter(Boolean);
       return h(
         'button',
-        { type: 'button', className: 'dshb-row dshb-navtile', 'data-active': active, [attr]: true, title: hint ? `${label} · ${hint}` : label, 'aria-label': hint ? `${label} · ${hint}` : label, onClick, style: span ? { gridColumn: '1 / -1' } : undefined },
+        { type: 'button', className: 'dshb-row dshb-navtile', 'data-active': active, [attr]: true, title: hint ? `${label} · ${hint}` : label, 'aria-label': hint ? `${label} · ${hint}` : label, onClick },
         h('span', { style: { color: C.label, display: 'inline-flex', flex: 'none' } }, icon),
-        h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
-        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 8, flex: 'none' } }, ...extraNodes) : null,
-        badge > 0 ? h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr }) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, style: { flex: 'none', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
+        // The tile's own size and spacing stay as they were: the name keeps its place, the counts come right after
+        // it, and the room that is left (the name used to fill it) keeps the right-hand number where it was.
+        h('span', { style: { flex: extraNodes.length ? 'none' : 1, minWidth: 0, fontWeight: 600, whiteSpace: 'nowrap' } }, label),
+        extraNodes.length ? h('span', { className: 'dshb-navcounts', style: { display: 'inline-flex', alignItems: 'center', gap: 2, flex: 'none' } }, ...extraNodes) : null,
+        extraNodes.length ? h('span', { style: { flex: 1, minWidth: 0 } }) : null,
+        // A half-width tile fits one right-hand number: what waits for you wins, else the board's total.
+        badge > 0 ? h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr }) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
     };
     function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, attention = 0, openTasks = 0, onNeeds, needCounts = {} }) {
@@ -1603,11 +1617,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 badge: needsWaiting,
                 badgeLabel: t('needsWaitingHint', { n: needsWaiting }),
                 badgeAttr: 'data-dsh-bots-needs-badge',
-                span: true,
+                // The right slot holds one number on a half-width tile: what waits for you wins, else the board's total.
+                count: needsTotal,
+                countLabel: t('needsTotalHint', { n: needsTotal }),
                 extra: [
-                  h(NeedCountChip, { kind: 'todo', n: needsTodo, label: t('needsTodoHint', { n: needsTodo }), attr: 'data-dsh-bots-need-todo-count' }),
-                  h(NeedCountChip, { kind: 'working', n: needsWorking, label: t('needsWorkingChipHint', { n: needsWorking }), attr: 'data-dsh-bots-need-working-count' }),
-                  needsTotal > 0 ? h('span', { 'data-dsh-bots-nav-count': needsTotal, title: t('needsTotalHint', { n: needsTotal }), style: { flex: 'none', fontSize: TINY, color: C.faint, fontVariantNumeric: 'tabular-nums', borderLeft: `1px solid ${C.border1}`, paddingLeft: 8 } }, needsTotal > 99 ? '99+' : String(needsTotal)) : null,
+                  // Their own tooltips are Chinese only (the person's call); the tile's keeps the panel's two languages.
+                  h(NeedCountChip, { kind: 'todo', n: needsTodo, attr: 'data-dsh-bots-need-todo-count' }),
+                  h(NeedCountChip, { kind: 'working', n: needsWorking, attr: 'data-dsh-bots-need-working-count' }),
                 ],
               })
             : null,
