@@ -858,6 +858,19 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
   assert.equal(view.project.worktree.path, path);
   assert.equal(view.project.worktree.removed, undefined);
   assert.equal(view.project.worktree.missing, undefined);
+
+  // The same with the Session still alive (no restart): its cwd is the cleaned folder, so the folder has
+  // to be made again for the Session that works in it — a follow-up in the panel does exactly this.
+  await call('bot_send_message', { status: 'done', text: 'Shipped again.' }, back.sessionId);
+  const doneAgain = api.tickets.get(t.id);
+  assert.ok(doneAgain.worktree.removedAt, 'cleaned once more');
+  assert.equal(existsSync(path), false);
+  await call('bot_send_message', { ticket: t.id, text: 'And another.' }, atlasSid);
+  const live = api.tickets.get(t.id);
+  assert.equal(live.ended, undefined);
+  assert.equal(live.worktree.isolated, true);
+  assert.equal(live.worktree.removedAt, undefined, 'no stale removal mark on the live path either');
+  assert.equal(isWorktree(path), true, 'the live Session gets its folder back');
   rmSync(repo, { recursive: true, force: true });
 });
 

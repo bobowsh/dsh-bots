@@ -803,6 +803,22 @@ export function apply(ctx, config, deps = {}) {
     return p.dir;
   }
 
+  /**
+   * A task whose Session is reused after its worktree was cleaned (a follow-up to a done task, or a
+   * folder removed by hand) gets that folder back (#51). The path is the task's own and the folder is
+   * what its Session already works in, so making it again restores the cwd it was created with; its
+   * branch survived the cleanup, so whatever it held comes back with it.
+   */
+  function restoreTicketWorktree(t) {
+    const cur = tickets.get(t.id) ?? t;
+    const wt = cur.worktree;
+    if (!cur.projectId || !wt || wt.isolated === false || !wt.path) return;
+    if (!wt.removedAt && isDirectory(wt.path)) return;
+    const p = projects.get(cur.projectId);
+    if (!p?.dir || !isDirectory(p.dir)) return;
+    ticketWorktreeDir(cur, p);
+  }
+
   /** The bot's home session, created on first need. Returns the session id. */
   async function ensureSession(bot) {
     const controller = service(ctx, 'sessionController');
@@ -2988,6 +3004,9 @@ export function apply(ctx, config, deps = {}) {
       const found = await controller.resolveAgent(wanted).catch((error) => ({ error }));
       if (found && !('error' in found) && found.agent) {
         reconcile(found.agent);
+        // Its Session is still alive, so its folder is reused as it is: make sure that folder still exists
+        // (a follow-up after the task's worktree was cleaned, or one removed by hand) — #51.
+        restoreTicketWorktree(t);
         return found.agent;
       }
     }
