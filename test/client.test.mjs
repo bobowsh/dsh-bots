@@ -529,9 +529,21 @@ test('the client registers its tool views, the panel, the badges and /bots', asy
     ['tool.call.toolview', 'bot_schedule'],
     ['sidebar.panellist', 'bots'],
     ['main', 'bots'],
+    // The task page's embedded Conversation (#41): the panel declares a session-scope child slot,
+    // that slot's body renders the host's conversation.content, and the composer chain shields it.
+    ['bots.ticket.embed', undefined],
+    ['conversation.composer', undefined],
     ['conversation.session.header.utilities', 'bots'],
     ['sidebar.session.row.leading', 'bots'],
   ]);
+  const panelEntry = seen.slots.find((s) => s.options.name === 'main');
+  assert.deepEqual(panelEntry.options.children, { 'bots.ticket.embed': { kind: 'single', scope: 'session' } }, 'the panel asks for the session seat');
+  const shield = seen.slots.find((s) => s.options.name === 'conversation.composer');
+  assert.equal(shield.options.priority, -20);
+  assert.equal(typeof shield.options.select, 'function');
+  assert.equal(shield.options.select({ sessionId: 'not-embedded' }), null);
+  const embedBody = seen.slots.find((s) => s.options.name === 'bots.ticket.embed');
+  assert.equal(typeof embedBody.component, 'function');
   const icon = seen.slots.find((s) => s.options.name === 'sidebar.panellist');
   assert.equal(icon.options.label(), 'Bots');
   assert.equal(icon.options.order, 31);
@@ -3454,6 +3466,269 @@ test('tasks: the detail shows the project, the person\'s additions in the timeli
   await rerender();
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0, 'folded again');
   hooks.runCleanups();
+});
+
+/** A Session Controller stand-in for the task page's embed: records the hold, and can refuse one. */
+function fakeSessionController({ retainThrows = null } = {}) {
+  const calls = [];
+  const counts = new Map();
+  return {
+    calls,
+    retain(sessionId, options) {
+      calls.push({ kind: 'retain', sessionId, source: options?.source });
+      if (retainThrows) throw retainThrows;
+      const by = counts.get(sessionId) ?? {};
+      by[options.source] = (by[options.source] ?? 0) + 1;
+      counts.set(sessionId, by);
+      return {
+        sessionId,
+        release() {
+          calls.push({ kind: 'release', sessionId });
+          const own = counts.get(sessionId) ?? {};
+          own[options.source] = Math.max(0, (own[options.source] ?? 0) - 1);
+          if (own[options.source] === 0) delete own[options.source];
+          counts.set(sessionId, own);
+        },
+      };
+    },
+    retainInfo(sessionId) {
+      return {
+        getSnapshot() {
+          const by = { ...(counts.get(sessionId) ?? {}) };
+          return { referenceCount: Object.values(by).reduce((n, x) => n + x, 0), retainedBy: by };
+        },
+      };
+    },
+  };
+}
+
+/**
+ * The seats a host hands the panel when it declares a session-scope child slot: SessionProvider,
+ * a renderSlot for it, and the embed body the outlet renders. Records what each one was given.
+ */
+function embedSeats(seen, { session = { blank: false, running: true } } = {}) {
+  const calls = { slots: [], factory: [], providers: [] };
+  const body = seen.slots.find((s) => s.options.name === 'bots.ticket.embed').component;
+  const props = {
+    SessionProvider: (p) => {
+      calls.providers.push(p.session);
+      return { type: 'fake-session-provider', props: { 'data-fake-provider': p.session?.sessionId }, children: [p.children].flat().filter(Boolean) };
+    },
+    renderSlot: (key) => {
+      calls.slots.push(key);
+      return {
+        type: 'fake-slot',
+        props: { 'data-fake-slot': key },
+        children: [
+          body({
+            t: (k) => k,
+            useSession: (sel) => sel(session),
+            renderFactorySlot: (name, input, options) => {
+              calls.factory.push({ name, input, options });
+              return { type: 'fake-factory', props: { 'data-fake-factory': name }, children: [] };
+            },
+          }),
+        ],
+      };
+    },
+  };
+  return { props, calls };
+}
+
+test('tasks: 展开过程 embeds the task\'s own conversation read-only when the host hands the panel its seats', async () => {
+  const sessions = fakeSessionController();
+  // The panel is the panel on screen (that is when an embedded view can exist at all).
+  let shownPanelId = 'bots';
+  const layout = { selectPanel: () => {}, panelInfo: { getSnapshot: () => ({ activePanelId: shownPanelId }) } };
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext({ services: { sessions, layout } });
+  exports.apply(ctx);
+  mockFetch();
+  const shield = seen.slots.find((s) => s.options.name === 'conversation.composer');
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const { props: seats, calls } = embedSeats(seen);
+  let tree = await renderSettled(panel, seats, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel(seats);
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel(seats);
+    return tree;
+  };
+  // Nothing is retained before the view is opened.
+  assert.deepEqual(sessions.calls, []);
+  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null, 'no shield while nothing is embedded');
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tworking1');
+  await rerender();
+  // Folded at first: no embed, no step timeline either.
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-embed']).length, 0);
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  const [embed] = findAll(tree, (n) => n.props['data-dsh-bots-embed'] === 'ticket-tworking1');
+  assert.ok(embed, 'the conversation is embedded');
+  // The hold is its own reference source, beside the views that already hold the Session.
+  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView' }]);
+  // The host seat was used: the provider got the retained reference, and the slot it renders is ours.
+  assert.equal(calls.providers.at(-1).sessionId, 'ticket-tworking1');
+  assert.deepEqual([...new Set(calls.slots)], ['bots.ticket.embed']);
+  // The body renders the host's Factory with exactly the input shape we rely on, and a fixed Chat view.
+  const built = calls.factory.at(-1);
+  assert.equal(built.name, 'conversation.content');
+  assert.deepEqual(built.input, { variant: 'embedded', phase: 'active', hero: false });
+  assert.equal(typeof built.options.slots.views, 'function');
+  // The step timeline gave way to the live view (not shown beside it).
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0);
+  // The read-only shield elects a stand-in for this Session's composer while the view holds it.
+  assert.deepEqual(shield.options.select({ sessionId: 'ticket-tworking1' }), { reason: 'embedded' });
+  assert.equal(shield.options.select({ sessionId: 'another-session' }), null);
+  // It is scoped to the panel being on screen: with a conversation in the main window instead, the
+  // main window's composer is left alone.
+  shownPanelId = null;
+  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null);
+  shownPanelId = 'bots';
+  // Closing the view releases the hold and drops the shield.
+  hooks.runCleanups();
+  assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
+  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null);
+});
+
+test('tasks: 展开过程 falls back to the step timeline when the host cannot retain the Session', async () => {
+  const sessions = fakeSessionController({ retainThrows: new Error('Session Controller is disposed') });
+  const { exports, hooks } = await loadClient({ primitives: nativePrimitives() });
+  const { ctx, seen } = fakeContext({ services: { sessions } });
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const { props: seats } = embedSeats(seen);
+  let tree = await renderSettled(panel, seats, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel(seats);
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel(seats);
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tworking1');
+  await rerender();
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  // No embed container this time; the timeline is back, says why, and carries the real steps.
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-embed']).length, 0);
+  const [note] = findAll(tree, (n) => n.props['data-dsh-bots-embed-fallback']);
+  assert.equal(note.props['data-dsh-bots-embed-fallback'], 'retain-failed');
+  const [box] = findAll(tree, (n) => n.props['data-dsh-bots-process'] === 'tworking1');
+  assert.ok(box, 'the step timeline is shown');
+  assert.deepEqual(findAll(box, (n) => n.props['data-dsh-bots-process-step']).map((n) => n.props['data-dsh-bots-process-step']), ['tool', 'result', 'assistant']);
+  assert.match(collect(note).join(' '), /cannot embed the conversation/);
+});
+
+test('tasks: a host without the session seats keeps the step timeline (no embed, no retain)', async () => {
+  const sessions = fakeSessionController();
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext({ services: { sessions } });
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tworking1');
+  await rerender();
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-embed']).length, 0);
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-embed-fallback']).length, 0, 'no fallback note when the host simply has no seats');
+  assert.ok(findAll(tree, (n) => n.props['data-dsh-bots-process'] === 'tworking1').length === 1);
+  assert.deepEqual(sessions.calls, [], 'nothing is retained on such a host');
+});
+
+test('the embedded conversation shim: a blank Session reads as hero, an opening one as settling', async () => {
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const body = seen.slots.find((s) => s.options.name === 'bots.ticket.embed').component;
+  const run = (session) => {
+    let input = null;
+    body({
+      t: (k) => k,
+      useSession: (sel) => sel(session),
+      renderFactorySlot: (name, args) => {
+        input = args;
+        return null;
+      },
+    });
+    return input;
+  };
+  assert.deepEqual(run({ blank: false, running: true }), { variant: 'embedded', phase: 'active', hero: false });
+  assert.deepEqual(run({ blank: true, openState: 'open' }), { variant: 'embedded', phase: 'hero', hero: true });
+  assert.deepEqual(run({ blank: true, openState: 'loading' }), { variant: 'embedded', phase: 'settling', hero: false });
+  // A host without the Factory renderer says so instead of rendering nothing.
+  const missing = body({ t: (k) => k, useSession: (sel) => sel({ blank: false }) });
+  assert.equal(missing.props['data-dsh-bots-embed-unavailable'], true);
+});
+
+test('the CSS composer shield only ever applies inside the embedded view', () => {
+  const start = source.indexOf('const CSS = `');
+  const css = source.slice(start, source.indexOf('\n`,', start));
+  assert.match(css, /\[data-dsh-bots-embed\] \[data-chain-overlay-fallback="conversation\.composer"\]\{display:none!important\}/);
+  // Nothing hides a composer outside an embedded view.
+  const hiding = css.split('\n').filter((line) => /conversation\.composer/.test(line) && /display\s*:\s*none/.test(line));
+  assert.equal(hiding.length, 1);
+  assert.ok(hiding[0].startsWith('[data-dsh-bots-embed]'), hiding[0]);
+});
+
+test('tasks: a task without a Session offers no process entry (there is nothing to unfold)', async () => {
+  const sessions = fakeSessionController();
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext({ services: { sessions, layout: { selectPanel: () => {}, panelInfo: { getSnapshot: () => ({ activePanelId: 'bots' }) } } } });
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const { props: seats } = embedSeats(seen);
+  const original = TICKET_DETAIL.tworking1;
+  TICKET_DETAIL.tworking1 = { ...original, sessionId: '' };
+  try {
+    let tree = await renderSettled(panel, seats, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel(seats);
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel(seats);
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tworking1');
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-live'] === 'tworking1').length, 1, 'the live block is still there');
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process-toggle']).length, 0, 'no toggle without a Session');
+    assert.deepEqual(sessions.calls, []);
+  } finally {
+    TICKET_DETAIL.tworking1 = original;
+  }
 });
 
 test('tasks: the project block shows the isolated worktree (path, branch, base, dirty, commits ahead)', async () => {
