@@ -3086,6 +3086,76 @@ test('tasks: the detail shows the project, the person\'s additions in the timeli
   hooks.runCleanups();
 });
 
+test('tasks: the project block shows the isolated worktree (path, branch, base, dirty, commits ahead)', async () => {
+  const original = TICKET_DETAIL.tquestion.project;
+  TICKET_DETAIL.tquestion.project = { ...original, worktree: { isolated: true, path: '/Users/me/opc/.worktrees/tquestion', branch: 'task/tquestion', base: { ref: 'main', sha: 'abc1234' }, dirty: true, ahead: 2 } };
+  try {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext();
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    const projectFact = (name) => collect(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === name)[0]).join(' ').trim();
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tquestion');
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree'] === 'yes').length, 1, 'worktree block');
+    assert.match(projectFact('project-dir'), /\.worktrees[\\/]tquestion/);
+    assert.match(projectFact('project-branch'), /task\/tquestion/);
+    assert.match(projectFact('worktree-base'), /main @ abc1234/);
+    assert.match(projectFact('worktree-dirty'), /Yes/);
+    assert.match(projectFact('worktree-ahead'), /2/);
+    hooks.runCleanups();
+  } finally {
+    TICKET_DETAIL.tquestion.project = original;
+  }
+});
+
+test('tasks: a project folder that is no git repository shows as not isolated, without worktree facts', async () => {
+  const original = TICKET_DETAIL.tquestion.project;
+  TICKET_DETAIL.tquestion.project = { ...original, worktree: { isolated: false, path: '/Users/me/opc', reason: 'not-a-git-repo' } };
+  try {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext();
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tquestion');
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree'] === 'none').length, 1, 'not isolated');
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree-note'] === 'not-isolated').length, 1);
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'worktree-base').length, 0, 'no base row');
+    hooks.runCleanups();
+  } finally {
+    TICKET_DETAIL.tquestion.project = original;
+  }
+});
+
 test('tasks: a bot page lists its open tasks and links to all of them', async () => {
   await withTaskState(TASK_COUNTS, async () => {
     const v = await openTab('tasks', 'bot-b');

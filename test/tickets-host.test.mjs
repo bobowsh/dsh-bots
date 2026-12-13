@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -768,4 +769,115 @@ test('a task page hides a chat channel token in its process steps (the same secr
   assert.ok(!all.includes(TOKEN), 'the token is not shown on the task page');
   assert.match(all, /<token>/);
   if (saved?.app?.id) api.routes['apps/delete'].post({ id: saved.app.id });
+});
+
+test('a project task runs isolated in a git worktree; its page shows path, branch, base, dirty and commits ahead', async () => {
+  // A real throwaway git repository as the project's folder.
+  const repo = mkdtempSync(join(tmpdir(), 'bots-iso-'));
+  const git = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  git(['init', '-q']);
+  git(['config', 'user.email', 'test@example.com']);
+  git(['config', 'user.name', 'Test']);
+  git(['checkout', '-q', '-b', 'main']);
+  writeFileSync(join(repo, 'README.md'), '# hi\n');
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'init']);
+  const baseSha = git(['rev-parse', '--short=12', 'HEAD']).trim();
+  const project = api.routes['projects/save'].post({ project: { name: 'Isolated', key: 'ISO', dir: repo } }).project;
+
+  // Clear what still waits so this task holds a slot at once, in a worktree of its own.
+  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
+  const made = api.tickets.create({ title: 'Isolated task', text: 'Ship it.', botId: forge().id, projectId: project.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id } });
+  await api.pump();
+  const t = api.tickets.get(made.id);
+  assert.ok(t.startedAt, 'the task started');
+  assert.ok(t.worktree && t.worktree.isolated === true, 'a worktree is recorded on the ticket');
+  assert.equal(t.worktree.branch, `task/${t.id}`);
+  assert.ok(existsSync(t.worktree.path), 'the worktree folder exists on disk');
+
+  const view = await api.request('GET', `/__dsh_bots/tickets/${t.id}`);
+  assert.equal(view.project.key, 'ISO');
+  assert.ok(view.project.worktree && view.project.worktree.isolated !== false);
+  assert.equal(view.project.worktree.path, t.worktree.path);
+  assert.equal(view.project.worktree.branch, t.worktree.branch);
+  assert.equal(view.project.worktree.dirty, false);
+  assert.equal(view.project.worktree.ahead, 0);
+  assert.ok(view.project.worktree.base && view.project.worktree.base.sha === baseSha);
+
+  // A clean task that is done has its worktree cleaned up (nothing unique is lost).
+  await call('bot_send_message', { status: 'done', text: 'Shipped.' }, t.sessionId);
+  const after = api.tickets.get(t.id);
+  assert.ok(after.worktree.removedAt, 'the worktree is marked cleaned');
+  assert.equal(existsSync(t.worktree.path), false, 'the worktree folder is gone');
+  rmSync(repo, { recursive: true, force: true });
+});
+
+test('a project whose folder is not a git repository is not isolated; its page says so', async () => {
+  const plain = mkdtempSync(join(tmpdir(), 'bots-plain-'));
+  const project = api.routes['projects/save'].post({ project: { name: 'Plain', key: 'PLN', dir: plain } }).project;
+  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
+  const made = api.tickets.create({ title: 'Unisolated task', text: 'Do it.', botId: forge().id, projectId: project.id, requester: { kind: 'user' } });
+  await api.pump();
+  const t = api.tickets.get(made.id);
+  assert.ok(t.worktree, 'the ticket records why it is not isolated');
+  assert.equal(t.worktree.isolated, false);
+  assert.equal(t.worktree.reason, 'not-a-git-repo');
+  const view = await api.request('GET', `/__dsh_bots/tickets/${t.id}`);
+  assert.equal(view.project.key, 'PLN');
+  assert.equal(view.project.worktree.isolated, false);
+  assert.equal(view.project.worktree.reason, 'not-a-git-repo');
+  rmSync(plain, { recursive: true, force: true });
+});
+
+test('the watchdog does not switch the project folder under a task that runs in it (degraded, non-isolated)', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'bots-busy-'));
+  const run = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  run(['init', '-q']);
+  run(['config', 'user.email', 'test@example.com']);
+  run(['config', 'user.name', 'Test']);
+  run(['checkout', '-q', '-b', 'main']);
+  writeFileSync(join(repo, 'README.md'), '# hi\n');
+  run(['add', '.']);
+  run(['commit', '-q', '-m', 'init']);
+  // A clean feature branch is checked out, so returning to main would otherwise happen.
+  run(['checkout', '-q', '-b', 'parked']);
+  const project = api.routes['projects/save'].post({ project: { name: 'Busy', key: 'BSY', dir: repo } }).project;
+
+  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
+  const made = api.tickets.create({ title: 'In folder', text: 'Go.', botId: forge().id, projectId: project.id });
+  await api.pump();
+  const t = api.tickets.get(made.id);
+  // Make it a degraded task that works directly in the project folder, still working.
+  api.tickets.patch(t.id, { startedAt: t.startedAt ?? 1, worktree: { isolated: false, path: repo, reason: 'create-failed' } });
+
+  await api.watch();
+  assert.equal(run(['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'parked', 'the folder is not moved under a running task');
+
+  // Once that task is over, the idle folder returns to main.
+  api.tickets.end(t.id, { by: 'system', outcome: 'done' });
+  await api.watch();
+  assert.equal(run(['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'main', 'the idle folder returns to main');
+  rmSync(repo, { recursive: true, force: true });
+});
+
+test('the project folder can be returned to main from the panel (route)', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'bots-route-'));
+  const run = (args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  run(['init', '-q']);
+  run(['config', 'user.email', 'test@example.com']);
+  run(['config', 'user.name', 'Test']);
+  run(['checkout', '-q', '-b', 'main']);
+  writeFileSync(join(repo, 'README.md'), '# hi\n');
+  run(['add', '.']);
+  run(['commit', '-q', '-m', 'init']);
+  run(['checkout', '-q', '-b', 'parked']);
+  const project = api.routes['projects/save'].post({ project: { name: 'Route', key: 'RTN', dir: repo } }).project;
+  const r = api.routes['projects/return-to-main'].post({ id: project.id });
+  assert.equal(r.ok, true);
+  assert.equal(r.result.switched, true);
+  assert.equal(run(['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'main');
+  rmSync(repo, { recursive: true, force: true });
 });

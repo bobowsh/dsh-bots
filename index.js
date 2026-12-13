@@ -71,6 +71,7 @@ import { chatMessageRef, createDiscussions, forkPoint, messageRef, seqByTime } f
 import { CLI_AGENTS, cliAgent, createCliAdapter, createCliSessions } from './lib/cli-agents.mjs';
 import { createToolBridge } from './lib/cli-bridge.mjs';
 import { API_KINDS, CODEX_ROUTE, PI_SCOPE, ROUTE_PREFIX, codexAuthFile, createCodexSync, detectLogins, discoverModels, endpointView, keyRefFor, profileFor, readCodexAuth, codexCredential } from './lib/models.mjs';
+import { cleanupTaskWorktree, ensureProjectOnMain, ensureTaskWorktree, worktreeViewOf } from './lib/worktree.mjs';
 
 /**
  * Import one Harness package: by bare name when this directory resolves it,
@@ -733,8 +734,12 @@ export function apply(ctx, config, deps = {}) {
     const folder = typeof configured === 'string' ? configured.trim() : '';
     return folder && isDirectory(folder) ? folder : workdir;
   }
-  /** The folder a task works in (as `ticketPlace` puts it): its project's, else its bot's. */
+  /**
+   * The folder a task works in (as `ticketPlace` puts it): its isolated worktree when it has one, else
+   * its project's folder, else its bot's. All of the task's reads, writes and tests scope to this.
+   */
   function ticketFolder(t) {
+    if (t.worktree && t.worktree.isolated !== false && t.worktree.path && isDirectory(t.worktree.path)) return t.worktree.path;
     const p = t.projectId ? projects.get(t.projectId) : undefined;
     return p?.dir ? p.dir : botFolder(t.projectId ? undefined : store.get(t.botId));
   }
@@ -765,11 +770,35 @@ export function apply(ctx, config, deps = {}) {
     const p = t.projectId ? projects.get(t.projectId) : undefined;
     if (p?.dir) {
       if (!isDirectory(p.dir)) throw new Error(`the folder of project ${p.key}, ${p.dir}, is gone; set another one on the board`);
+      const dir = ticketWorktreeDir(t, p);
       const reg = service(ctx, 'workspaceRegistry');
-      const ws = reg?.create ? await reg.create(p.dir, p.name).catch(() => undefined) : undefined;
-      return ws?.id ? { workspaceId: ws.id } : { cwd: p.dir };
+      const ws = reg?.create ? await reg.create(dir, p.name).catch(() => undefined) : undefined;
+      return ws?.id ? { workspaceId: ws.id } : { cwd: dir };
     }
     return botPlace(t.projectId ? undefined : bot);
+  }
+
+  /**
+   * The folder a project task runs in, isolated in a git worktree (Bots 0.27): one task, one worktree,
+   * one branch, so parallel tasks in the same project stop tripping over one another. Records the
+   * worktree (or why it could not isolate) on the ticket for its page. A project folder that is no git
+   * repository is not isolated — the task runs in the folder itself, and the page says so.
+   */
+  function ticketWorktreeDir(t, p) {
+    const wt = ensureTaskWorktree({ projectDir: p.dir, ticketId: t.id, existing: t.worktree });
+    const prev = t.worktree ?? {};
+    if (wt.isolated) {
+      if (prev.path !== wt.path || prev.branch !== wt.branch || prev.isolated === false) {
+        tickets.patch(t.id, { worktree: { isolated: true, path: wt.path, branch: wt.branch, repoRoot: wt.repoRoot, base: wt.base ?? null, createdAt: prev.createdAt ?? nowMs() } });
+      }
+      return wt.path;
+    }
+    if (prev.isolated !== false) {
+      // Keep a previous worktree's path/branch/base rather than dropping an orphan: the page still points at it.
+      const keep = prev.isolated ? { path: prev.path, branch: prev.branch, repoRoot: prev.repoRoot, base: prev.base ?? null } : {};
+      tickets.patch(t.id, { worktree: { ...keep, isolated: false, path: keep.path ?? p.dir ?? '', reason: wt.reason ?? '' } });
+    }
+    return p.dir;
   }
 
   /** The bot's home session, created on first need. Returns the session id. */
@@ -2404,7 +2433,10 @@ export function apply(ctx, config, deps = {}) {
   function ticketProjectOf(t) {
     const p = t.projectId ? projects.get(t.projectId) : undefined;
     if (!p) return null;
-    return { id: p.id, key: p.key, name: p.name, dir: p.dir || '', branch: p.dir ? gitBranchOf(p.dir) : '' };
+    // Its isolated worktree, from real git (Bots 0.27): path, branch, base, dirty, commits ahead.
+    const worktree = worktreeViewOf(t.worktree ?? null);
+    const branch = worktree && worktree.isolated !== false && worktree.branch ? worktree.branch : p.dir ? gitBranchOf(p.dir) : '';
+    return { id: p.id, key: p.key, name: p.name, dir: p.dir || '', branch, worktree };
   }
   /**
    * "What was asked", kept current (Bots 0.27): the task's own text followed by the person's later
@@ -3162,7 +3194,48 @@ export function apply(ctx, config, deps = {}) {
     // Messages still waiting for a slot were for work that is over now.
     if (parkedOf(t).length) tickets.patch(t.id, { parked: undefined });
     void pump();
+    // Its isolated worktree goes back once nothing in it is unique (Bots 0.27); unique work keeps it.
+    cleanupWorktreeOf(t);
+    // Its project's own folder may return to main now that the task is over (Bots 0.28): ff-only, guarded.
+    if (t.projectId) returnProjectToMainIfSafe(projects.get(t.projectId));
     if (!(t.sessionId && openTasks.has(t.sessionId))) reflectTicket(t);
+  }
+
+  /** Drop a task's worktree when it holds nothing unique (clean, merged); keep it when it does. */
+  function cleanupWorktreeOf(t) {
+    const wt = t.worktree;
+    if (!wt || wt.isolated === false || wt.removedAt || !wt.path) return;
+    try {
+      const res = cleanupTaskWorktree({ repoRoot: wt.repoRoot, path: wt.path, base: wt.base ?? null });
+      if (res.removed) tickets.patch(t.id, { worktree: { ...wt, removedAt: nowMs() } });
+    } catch (error) {
+      ctx.logger?.warn?.(`bots: the worktree of task ${t.id} was not cleaned: ${error?.message ?? error}`);
+    }
+  }
+
+  /**
+   * Return one project's main checkout to `main` when it is safe (Bots 0.28): the worktree isolation
+   * branches tasks from `origin/main`, but people still read the project folder itself, so it should sit
+   * on the trunk and be fast-forwarded to it. Guarded in `ensureProjectOnMain`: a dirty folder, one
+   * with a merge/rebase under way, one whose `main` is checked out elsewhere, or one that is itself a
+   * task worktree, is left alone and only warned about — never forced, never reset.
+   */
+  function returnProjectToMainIfSafe(p, { fetch = true } = {}) {
+    if (!p || !p.dir || !isDirectory(p.dir)) return;
+    // A task that is working directly in this folder (isolated worktrees are elsewhere; an older task
+    // with no worktree record works here too) would have its branch moved under it: leave the folder be.
+    if (tickets.open().some((t) => t.projectId === p.id && stageOf(t) === 'working' && ticketFolder(t) === p.dir)) return;
+    try {
+      const res = ensureProjectOnMain({ repoRoot: p.dir, fetch });
+      if (res.switched || res.advanced) ctx.logger?.info?.(`bots: project ${p.key} folder on main${res.advanced ? ' (fast-forwarded)' : ''}${res.switched && res.from ? ` (was ${res.from})` : ''}`);
+      else if (['dirty', 'operation-in-progress', 'main-in-use', 'not-fast-forward', 'worktree-list-failed'].includes(res.reason)) ctx.logger?.warn?.(`bots: project ${p.key} folder not returned to main: ${res.reason}${res.from ? ` (on ${res.from})` : ''}`);
+    } catch (error) {
+      ctx.logger?.warn?.(`bots: returning project ${p.key} folder to main: ${error?.message ?? error}`);
+    }
+  }
+  /** Every project's folder may return to main (startup pass and the 5-minute watchdog, when idle-ish). */
+  function ensureProjectsOnMain({ fetch = true } = {}) {
+    for (const p of projects.list()) returnProjectToMainIfSafe(p, { fetch });
   }
 
   /**
@@ -3545,6 +3618,9 @@ export function apply(ctx, config, deps = {}) {
 
   /** One watchdog pass (the 5-minute sweep): status checks, stalls, and reminders for requesters with nothing left to wait for. */
   async function watch(now = nowMs()) {
+    // Keep each project's own folder on main while the board is idle-ish (Bots 0.28); guarded, never
+    // forced, and no network: the watchdog does not fetch (that stays to the explicit action and startup).
+    ensureProjectsOnMain({ fetch: false });
     const stallMinutes = settings.get().tickets.stallMinutes;
     const open = tickets.open();
     const items = [];
@@ -3781,6 +3857,7 @@ export function apply(ctx, config, deps = {}) {
     // Whatever recovery could not revive has no Session left: mark it stalled now instead of leaving it "running".
     .then(() => reconcileOrphans())
     .catch((error) => ctx.logger?.warn?.(`bots: orphan tasks at startup: ${error?.message ?? error}`))
+    .then(() => ensureProjectsOnMain())
     .then(() => pump())
     .catch(() => {}));
   ctx.effect(() => {
@@ -7160,6 +7237,17 @@ export function apply(ctx, config, deps = {}) {
         memory.dropProject(p.id);
         staleMemory();
         return { ok: true, cards };
+      },
+    },
+    // Return a project's folder to main on demand (Bots 0.28): a fast-forward only, refused when unsafe.
+    'projects/return-to-main': {
+      post: (body) => {
+        const p = projects.get(String(body?.id ?? ''));
+        if (!p) throw new Error('no such project');
+        if (!p.dir) return { ok: false, reason: 'no-folder', project: projectView(p) };
+        const res = ensureProjectOnMain({ repoRoot: p.dir });
+        if (res.switched || res.advanced) ctx.logger?.info?.(`bots: project ${p.key} folder returned to main by hand`);
+        return { ok: res.ok === true, result: res, project: projectView(p) };
       },
     },
     'teams/hire': {
