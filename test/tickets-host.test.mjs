@@ -709,3 +709,48 @@ test('after a restart: working tickets keep their slots, queued ones start, a pe
   assert.deepEqual(await rapi.request('POST', '/__dsh_bots/router-notice/dismiss', {}), { ok: true, routerNoticePending: false });
   assert.equal(rapi.state().routerNoticePending, false);
 });
+
+test('a task page carries its project (name, real folder, git branch), the person\'s own message, and its process', async () => {
+  // A project whose folder is a real git checkout on a known branch.
+  const dir = mkdtempSync(join(tmpdir(), 'bots-proj-'));
+  mkdirSync(join(dir, '.git'));
+  writeFileSync(join(dir, '.git', 'HEAD'), 'ref: refs/heads/feature/page-info\n');
+  const project = api.routes['projects/save'].post({ project: { name: 'Task page', key: 'TPG', dir } }).project;
+
+  const made = api.tickets.create({ title: 'Add page info', text: 'Do it.', botId: forge().id, projectId: project.id, origin: { said: '原始消息：给任务页加信息' } });
+  let view = await api.request('GET', `/__dsh_bots/tickets/${made.id}`);
+  assert.equal(view.project.key, 'TPG');
+  assert.equal(view.project.name, 'Task page');
+  assert.equal(view.project.dir, dir);
+  assert.equal(view.project.branch, 'feature/page-info');
+  assert.deepEqual(view.userMessages, [{ at: made.createdAt, text: '原始消息：给任务页加信息' }]);
+
+  // A task of no project: the page says so, it does not guess.
+  const plain = api.tickets.create({ title: 'No project', text: 'Just work.', botId: forge().id });
+  view = await api.request('GET', `/__dsh_bots/tickets/${plain.id}`);
+  assert.equal(view.project, null);
+  assert.deepEqual(view.userMessages, []);
+
+  // Its process, while Harness keeps no log this process may read: the run lines the Host recorded.
+  api.openTasks.set('ticket-proc', { log: ['[tool] bash npm test', '[result] 12 passing'] });
+  api.tickets.patch(made.id, { sessionId: 'ticket-proc' });
+  const proc = await api.request('GET', `/__dsh_bots/tickets/${made.id}/process`);
+  assert.deepEqual(proc.items.map((i) => i.kind), ['line', 'line']);
+  assert.match(proc.items[0].text, /bash npm test/);
+  assert.equal(proc.ok, true);
+});
+
+test('a task page hides a chat channel token in its process steps (the same secrets the live status keeps out)', async () => {
+  const TOKEN = 'db4customchannelsecretXYZ';
+  // A configured chat app whose token is a bare custom secret (no known token shape), so only the secrets list catches it.
+  // Saved switched off, so no channel connection is started (the token is in the app store all the same).
+  const saved = api.routes['apps/save'].post({ app: { template: 'telegram', name: 'Telegram', serverName: 'telegram', enabled: false, values: { token: TOKEN } }, bots: [forge().id] });
+  const made = api.tickets.create({ title: 'Secret in output', text: 'Keep it quiet.', botId: forge().id });
+  api.openTasks.set('ticket-secret', { log: [`[tool] bash echo ${TOKEN}`, `[result] echoed ${TOKEN} done`] });
+  api.tickets.patch(made.id, { sessionId: 'ticket-secret' });
+  const proc = await api.request('GET', `/__dsh_bots/tickets/${made.id}/process`);
+  const all = proc.items.map((i) => i.text ?? '').join('\n');
+  assert.ok(!all.includes(TOKEN), 'the token is not shown on the task page');
+  assert.match(all, /<token>/);
+  if (saved?.app?.id) api.routes['apps/delete'].post({ id: saved.app.id });
+});

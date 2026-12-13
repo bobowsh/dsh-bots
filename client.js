@@ -3633,6 +3633,108 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /** The dsh tool icon that matches a tool call, exactly as the native tool card picks by kind. */
+    function processToolIcon(name) {
+      const P = primitives || {};
+      const icon = (...names) => {
+        for (const n of names) if (typeof P[n] === 'function') return h(P[n], { size: 14 });
+        return null;
+      };
+      const n = str(name).toLowerCase();
+      if (/bash|pwsh|shell|exec|terminal|run/.test(n)) return icon('IconApiOutlineRegular');
+      if (/read|view|cat|open/.test(n)) return icon('IconBrowseOutlineRegular');
+      if (/edit|write|patch|str_replace/.test(n)) return icon('IconEditOutlineRegular');
+      if (/grep|glob|search|find|ls/.test(n)) return icon('IconSearchOutlineRegular');
+      return icon('IconCodeOutlineRegular', 'IconSparkleRegular');
+    }
+    /**
+     * One step of a task's conversation on its page, rendered with dsh's own components (Bots 0.26):
+     * a native `DisclosureRow` per tool call (icon, title, summary; unfold to its arguments) and output,
+     * with `CodeBlock` for the body — the same atoms the native tool cards compose. An assistant note
+     * uses the native Markdown renderer. No custom card styling.
+     */
+    function ProcessItem({ t, item }) {
+      const [open, setOpen] = useState(false);
+      const P = primitives || {};
+      const Disclosure = P.DisclosureRow;
+      const CodeBlock = P.CodeBlock;
+      if (!Disclosure || !CodeBlock) return h('div', { 'data-dsh-bots-process-step': 'unavailable', style: { fontSize: SMALL, color: C.faint } }, t('taskProcessUnavailable'));
+      if (item && item.kind === 'assistant') return h('div', { 'data-dsh-bots-process-step': 'assistant', style: { padding: '2px 0', minWidth: 0 } }, h(RichText, { t, text: item.text, variant: 'compact' }));
+      const isTool = item && item.kind === 'tool';
+      const title = isTool ? str(item.name) || t('taskProcessTool') : item && item.kind === 'result' ? t('taskProcessResult') : t('taskProcessLog');
+      const summary = isTool ? str(item.detail) : '';
+      const body = isTool ? str(item.args) : str(item && item.text);
+      const hasBody = body.trim() !== '';
+      const icon = isTool ? processToolIcon(item.name) : typeof P.IconCheckOutlineRegular === 'function' ? h(P.IconCheckOutlineRegular, { size: 14 }) : null;
+      return h(Disclosure, {
+        'data-dsh-bots-process-step': item && item.kind,
+        icon,
+        title,
+        open: open && hasBody,
+        expandable: hasBody,
+        expandOnRowClick: true,
+        keepContentWhenOpen: true,
+        onToggle: () => setOpen((v) => !v),
+        collapsedContent: summary ? h('span', { style: { color: C.muted, marginLeft: 8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, summary) : null,
+        children: open && hasBody ? h(CodeBlock, { code: body, lang: isTool ? 'json' : 'text', showHeader: false, copyLabel: t('md_copy'), copiedLabel: t('md_copied') }) : null,
+      });
+    }
+    /**
+     * The live block on a task's page (Bots 0.26): what it does right now, and — unfolded — the steps
+     * its own conversation has taken so far, read from the same stored Session events the main chat's
+     * process view uses. A link at the foot opens the whole conversation natively.
+     */
+    function LiveActivity({ t, v, id, live, env, toast }) {
+      const [open, setOpen] = useState(false);
+      const [proc, setProc] = useState(null);
+      const [failed, setFailed] = useState(false);
+      const [loading, setLoading] = useState(false);
+      const bot = botById(v.botId);
+      const load = () => {
+        if (proc || loading) return;
+        setLoading(true);
+        getJson(`tickets/${encodeURIComponent(id)}/process`)
+          .then((r) => {
+            if (r && r.ok !== false) setProc(r);
+            else setFailed(true);
+          })
+          .catch(() => setFailed(true))
+          .finally(() => setLoading(false));
+      };
+      const toggle = () => {
+        const next = !open;
+        setOpen(next);
+        if (next) load();
+      };
+      const items = Array.isArray(proc?.items) ? proc.items : [];
+      return h(
+        'div',
+        { className: 'dshb-card', 'data-dsh-bots-ticket-live': id, style: { padding: '4px 12px 8px', borderColor: tint(C.ok, 35) } },
+        h(
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
+          h('div', { style: { flex: 1, minWidth: 0 } }, h(WorkingRow, { t, bot, a: live, attr: id })),
+          h(
+            Btn,
+            { size: 'sm', kind: 'ghost', icon: h('span', { style: { display: 'inline-flex', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)), onClick: toggle, 'data-dsh-bots-process-toggle': id, 'aria-expanded': open },
+            open ? t('taskProcessHide') : t('taskProcessShow'),
+          ),
+        ),
+        open
+          ? h(
+              'div',
+              { 'data-dsh-bots-process': id, style: { marginTop: 8, paddingTop: 10, borderTop: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 8 } },
+              loading && !items.length ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('loading')) : null,
+              failed && !items.length ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskProcessFailed')) : null,
+              !loading && !failed && items.length === 0 ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskProcessEmpty')) : null,
+              items.map((item, i) => h(ProcessItem, { key: i, t, item })),
+              proc && proc.truncated ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('taskProcessMore', { n: Math.max(0, Number(proc.count) - items.length) })) : null,
+              env?.canOpen?.() && v.sessionId ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-process-open': id, onClick: () => { if (env.openSession?.(v.sessionId) !== true) toast?.(t('openFailed'), 'error'); }, style: { fontSize: TINY, alignSelf: 'flex-start' } }, t('openConversation')) : null,
+            )
+          : null,
+      );
+    }
+
     /** Whether a task's own conversation opens from here: it has one, and Harness can open conversations. */
     const opensTask = (env, sessionId) => typeof sessionId === 'string' && sessionId !== '' && Boolean(env?.canOpen?.());
     /** A task's row or card, with a button beside it that opens the task's own conversation when it can. */
@@ -5070,7 +5172,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h(
             'div',
             { style: { maxWidth: 820, display: 'flex', flexDirection: 'column', gap: 22 } },
-            live ? h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-live': id, style: { padding: '4px 12px 8px', borderColor: tint(C.ok, 35) } }, h(WorkingRow, { t, bot: botById(v.botId), a: live, attr: id })) : null,
+            live ? h(LiveActivity, { t, v, id, live, env, toast }) : null,
             stage === 'failed' && v.error ? h('div', { 'data-dsh-bots-ticket-error': true, style: { display: 'flex', gap: 8, padding: '10px 12px', borderRadius: 10, border: `1px solid ${tint(C.error, 40)}`, background: tint(C.error, 8), fontSize: SMALL, color: C.primary } }, h('span', { style: { color: C.error, display: 'inline-flex', paddingTop: 2 } }, Icon.alert(14)), h('span', { style: { minWidth: 0, wordBreak: 'break-word' } }, str(v.error))) : null,
             h(
               'div',
@@ -5080,6 +5182,30 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               fact(t('taskFactFrom'), fromValue, 'from'),
               fact(t('taskFactUpdated'), h('span', { title: fmtDate(toMs(v.updatedAt)) }, fmtAgo(t, v.updatedAt)), 'updated'),
             ),
+            h(
+              Section,
+              { title: t('taskProject') },
+              v.project && typeof v.project === 'object'
+                ? h(
+                    'div',
+                    { className: 'dshb-card', 'data-dsh-bots-ticket-project': v.project.key || 'project', style: { display: 'flex', flexDirection: 'column', gap: 7 } },
+                    fact(t('taskProjectName'), h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, str(v.project.name)), v.project.key ? h('span', { style: { fontSize: TINY, color: C.faint } }, v.project.key) : null), 'project-name'),
+                    fact(t('taskWorkdir'), str(v.project.dir) ? h('span', { className: 'dshb-mono', style: { wordBreak: 'break-all' } }, v.project.dir) : h('span', { style: { color: C.faint } }, t('taskWorkdirUnknown')), 'project-dir'),
+                    fact(t('taskBranch'), str(v.project.branch) ? h('span', { className: 'dshb-mono' }, v.project.branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
+                  )
+                : h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-project': 'none', style: { fontSize: SMALL, color: C.faint } }, t('taskNoProject')),
+            ),
+            Array.isArray(v.userMessages) && v.userMessages.length
+              ? h(
+                  Section,
+                  { title: t('taskUserInput'), hint: t('taskUserInputHint') },
+                  h(
+                    'div',
+                    { 'data-dsh-bots-user-messages': v.userMessages.length, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                    v.userMessages.map((m, i) => h('div', { key: i, 'data-dsh-bots-user-message': true, className: 'dshb-card', style: { fontSize: FONT, lineHeight: 1.55, background: tint(C.label, 7), borderColor: tint(C.label, 20) } }, h(RichText, { t, text: str(m.text), variant: 'body' }))),
+                  ),
+                )
+              : null,
             str(v.text).trim() ? h(Section, { title: t('taskAsked') }, h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-text': true, style: { display: 'flex', flexDirection: 'column', gap: 8 } }, h(Clamp, { t, text: v.text, lines: 8, style: { fontSize: SMALL } }), h(MessageImages, { t, images: imagesOf(v), max: 120 }), h(MessageFiles, { files: filesOf(v) }))) : null,
             h(
               Section,
@@ -12298,6 +12424,24 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskFactFrom: 'From',
         fromPanel: 'The Bots panel',
         taskFactUpdated: 'Last update',
+        taskProject: 'Project',
+        taskProjectName: 'Project',
+        taskWorkdir: 'Folder',
+        taskWorkdirUnknown: '(not set)',
+        taskBranch: 'Branch',
+        taskBranchUnknown: '(not a git repo)',
+        taskNoProject: 'No project',
+        taskUserInput: 'Your message',
+        taskUserInputHint: 'What you wrote in the chat this task came from.',
+        taskProcessShow: 'Show process',
+        taskProcessHide: 'Hide process',
+        taskProcessEmpty: 'Nothing to show yet.',
+        taskProcessFailed: 'Could not read the process.',
+        taskProcessMore: 'Earlier {n} steps are not shown.',
+        taskProcessTool: 'Tool call',
+        taskProcessResult: 'Output',
+        taskProcessLog: 'Log',
+        taskProcessUnavailable: 'This host does not provide the native dsh process components.',
         taskAsked: 'What was asked',
         taskReports: 'Reports',
         taskNoReports: 'No report yet. {name} reports when it is done, stuck, or has a question.',
@@ -13574,6 +13718,24 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskFactFrom: '来源',
         fromPanel: 'Bots 面板',
         taskFactUpdated: '最近更新',
+        taskProject: '项目信息',
+        taskProjectName: '项目名称',
+        taskWorkdir: '工作目录',
+        taskWorkdirUnknown: '（未设置）',
+        taskBranch: '当前分支',
+        taskBranchUnknown: '（不是 git 仓库）',
+        taskNoProject: '无项目',
+        taskUserInput: '你的消息',
+        taskUserInputHint: '你在这条任务对应的聊天里发的原话。',
+        taskProcessShow: '展开过程',
+        taskProcessHide: '收起过程',
+        taskProcessEmpty: '还没有可显示的过程。',
+        taskProcessFailed: '暂时无法读取过程。',
+        taskProcessMore: '较早的 {n} 步没有显示。',
+        taskProcessTool: '工具调用',
+        taskProcessResult: '输出',
+        taskProcessLog: '运行记录',
+        taskProcessUnavailable: '当前主机没有提供 dsh 的原生过程组件。',
         taskAsked: '交代的内容',
         taskReports: '汇报',
         taskNoReports: '还没有汇报。{name} 完成、卡住或有问题时会汇报。',
