@@ -2196,6 +2196,24 @@ test('the user bubble links its URLs and a pasted link previews above the compos
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-composer-preview']).length, 1);
 });
 
+test('the user bubble is filled with the window\'s own chat bubble colour, not a brand fill', async () => {
+  const v = await openTab('chat', 'bot-a');
+  const mine = findAll(v.tree, (n) => n.props['data-dsh-bots-msg'] === 'user')[0];
+  assert.ok(mine, 'the chat shows the person\'s own message');
+  const bubble = findAll(
+    mine,
+    (n) => n.props.style && typeof n.props.style.background === 'string' && n.props.style.background.includes('--dsw-specific-bubble'),
+  )[0];
+  assert.ok(bubble, 'the message is a bubble filled with --dsw-specific-bubble');
+  assert.equal(bubble.props.style.background, 'var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2))');
+  assert.equal(bubble.props.style.color, 'var(--dsw-alias-label-primary)');
+  // Not the near-black brand fill (`--dsw-alias-brand-primary`, #0f1115 in the light theme) that used to
+  // paint every message as a dark block and flatten the hierarchy.
+  assert.doesNotMatch(bubble.props.style.background, /brand-primary/);
+  assert.doesNotMatch(String(bubble.props.style.color), /^#fff/);
+  v.hooks.runCleanups();
+});
+
 // --- chat channels ---------------------------------------------------------------------------
 
 const TG_ENTRY = {
