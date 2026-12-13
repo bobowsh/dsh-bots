@@ -7242,7 +7242,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             ),
             h(
               Section,
-              { title: t('persona'), hint: t('personaHint') },
+              {
+                title: t('persona'),
+                hint: t('personaHint'),
+                right: h(PersonaOptimize, { t, value: draft.persona, name: draft.name || bot.name, bio: draft.bio, role: bot.role, model: draft.model, onApply: (text) => set({ persona: text }), toast }),
+              },
               h(PersonaChips, { t, onPick: (id) => set({ persona: t(`personaText_${id}`, { name: draft.name || bot.name }) }) }),
               h(TextArea, { value: draft.persona, rows: 10, placeholder: t('personaPlaceholder'), onChange: (e) => set({ persona: e.target.value }), 'data-dsh-bots-field': 'persona', style: { minHeight: 180 } }),
             ),
@@ -7401,6 +7405,79 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
         PERSONAS.map((p) => h('button', { key: p.id, type: 'button', className: 'dshb-chip', 'data-active': active === p.id, onClick: () => onPick(p.id, p), 'data-dsh-bots-persona': p.id }, h('span', { style: { width: 8, height: 8, borderRadius: '50%', background: p.color, flex: 'none' } }), t(`persona_${p.id}`))),
       );
+    }
+
+    /**
+     * The "Optimize" button beside a persona field, and its preview (Bots #12). The rewrite is only
+     * written into the field when the person presses Apply — Cancel and a failed call leave their text
+     * untouched. `onApply(text)` is the only path back to the caller's draft; `toast` shows errors.
+     */
+    function PersonaOptimize({ t, value, name, bio, role, model, onApply, toast, compact }) {
+      const [preview, setPreview] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const empty = !String(value ?? '').trim();
+      const run = () => {
+        if (empty || busy) return;
+        setBusy(true);
+        postJson('persona/optimize', {
+          persona: String(value),
+          name: String(name ?? ''),
+          bio: String(bio ?? ''),
+          role: String(role ?? ''),
+          lang: langOf(t),
+          ...(model ? { model } : {}),
+        })
+          .then((r) => {
+            if (r?.ok && String(r.persona ?? '').trim()) setPreview(String(r.persona));
+            else {
+              const reason = String(r?.reason ?? '');
+              const msg = reason === 'no-model' ? t('personaOptimizeNoModel')
+                : reason === 'empty' ? t('personaOptimizeEmpty')
+                : reason === 'empty-result' ? t('personaOptimizeEmptyResult')
+                : reason ? t('personaOptimizeFailed', { reason }) : t('personaOptimizeFailed', { reason: '' });
+              toast(msg, 'error');
+            }
+          })
+          .catch((e) => toast(t('personaOptimizeFailed', { reason: e?.message ?? '' }), 'error'))
+          .finally(() => setBusy(false));
+      };
+      const apply = () => {
+        if (preview === null) return;
+        onApply(preview);
+        setPreview(null);
+      };
+      const button = h(
+        Btn,
+        {
+          size: 'sm',
+          kind: 'ghost',
+          icon: Icon.sparkle(12),
+          onClick: run,
+          disabled: empty || busy,
+          title: empty ? t('personaOptimizeEmpty') : t('personaOptimize'),
+          'data-dsh-bots-persona-optimize': true,
+          style: compact ? undefined : { flex: 'none' },
+        },
+        busy ? t('personaOptimizing') : t('personaOptimize'),
+      );
+      const modal = preview === null ? null : h(
+        Modal,
+        {
+          title: t('personaOptimizePreviewTitle'),
+          closeLabel: t('close'),
+          onClose: () => setPreview(null),
+          width: 620,
+          footer: [
+            h(Btn, { key: 'c', onClick: () => setPreview(null), 'data-dsh-bots-persona-opt-cancel': true }, t('cancel')),
+            h(Btn, { key: 'r', kind: 'ghost', icon: Icon.sparkle(12), disabled: busy, onClick: run, 'data-dsh-bots-persona-opt-regen': true }, t('personaOptimizeRegenerate')),
+            h(Btn, { key: 'a', kind: 'primary', onClick: apply, 'data-dsh-bots-persona-opt-apply': true }, t('personaOptimizeApply')),
+          ],
+        },
+        h('div', { style: { fontSize: TINY, color: C.muted, lineHeight: 1.5 } }, t('personaOptimizePreviewHint')),
+        h('div', { 'data-dsh-bots-persona-opt-preview': true }, h(TextArea, { value: preview, rows: 12, readOnly: true, style: { minHeight: 220, resize: 'vertical' } })),
+      );
+      // A contents-only wrapper keeps the button and its portal'd modal as one child of the caller.
+      return h('span', { style: { display: 'contents' } }, button, modal);
     }
 
     // --- skills tab ------------------------------------------------------------------
@@ -10929,7 +11006,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         teamChoices.length ? h(Field, { label: t('teamField'), hint: t('teamFieldHint') }, h(TeamSelect, { t, value: team, teams: teamChoices, onChange: setTeam, attr: 'data-dsh-bots-new-team' })) : null,
         h(
           Field,
-          { label: t('persona'), hint: t('personaHint') },
+          {
+            label: t('persona'),
+            hint: t('personaHint'),
+            right: h(PersonaOptimize, {
+              t,
+              value: personaText,
+              name: name.trim(),
+              bio: bio.trim(),
+              role: persona,
+              model: null,
+              toast,
+              compact: true,
+              onApply: (text) => { setText(text); setTouched((x) => ({ ...x, text: true })); },
+            }),
+          },
           h(TextArea, {
             rows: 6,
             value: personaText,
@@ -12311,6 +12402,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         persona: 'Persona',
         personaHint: 'Who the bot is and how it works — its system prompt. Start from a template or write your own.',
         personaPlaceholder: 'You are …',
+        personaOptimize: 'Optimize',
+        personaOptimizing: 'Optimizing…',
+        personaOptimizeEmpty: 'Write a little persona first, then optimize it.',
+        personaOptimizeNoModel: 'No model is configured for rewriting. Pick a model here or in Settings → Memory.',
+        personaOptimizeEmptyResult: 'The model returned an empty rewrite. Please try again.',
+        personaOptimizeFailed: 'Optimization failed: {reason}',
+        personaOptimizePreviewTitle: 'Optimized persona — preview',
+        personaOptimizePreviewHint: 'Preview only: your input is not changed until you press Apply. You can still edit it in the field afterwards.',
+        personaOptimizeRegenerate: 'Regenerate',
+        personaOptimizeApply: 'Apply',
         model: 'Model',
         modelHint: 'The model this bot’s conversation uses.',
         modelDefault: 'Default (DSH setting)',
@@ -13693,6 +13794,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         persona: '人设',
         personaHint: '这个 Bot 是谁、怎么工作——也就是它的系统提示词。可以从模板开始，也可以自己写。',
         personaPlaceholder: '你是……',
+        personaOptimize: '优化',
+        personaOptimizing: '优化中…',
+        personaOptimizeEmpty: '先写一点人设内容，再点优化。',
+        personaOptimizeNoModel: '没有配置可用于改写的模型，请在这里或「设置 → 记忆」里选一个模型。',
+        personaOptimizeEmptyResult: '模型返回了空内容，请重试。',
+        personaOptimizeFailed: '优化失败：{reason}',
+        personaOptimizePreviewTitle: '优化后的人设 · 预览',
+        personaOptimizePreviewHint: '仅预览：点「应用」前你的输入不会被改动。应用后仍可在输入框里继续修改。',
+        personaOptimizeRegenerate: '重新生成',
+        personaOptimizeApply: '应用',
         model: '模型',
         modelHint: '这个 Bot 的会话使用的模型。',
         modelDefault: '默认（DSH 设置）',
