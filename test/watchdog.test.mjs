@@ -198,9 +198,9 @@ const asked = (id, stage, over = {}) => ({
 
 test('a requester whose tickets have all settled is reminded once', () => {
   const idle = { 'home-atlas': { status: 'idle' } };
-  const items = [asked('t1', 'done'), asked('t2', 'failed', { ended: { at: ago(12), outcome: 'failed' } }), asked('t3', 'stalled', { stalledAt: ago(15) }), asked('t4', 'stopped')];
-  assert.deepEqual(SETTLED_STAGES, ['done', 'failed', 'stopped', 'stalled']);
-  assert.deepEqual(requesterReminders(items, idle, NOW), [{ sessionId: 'home-atlas', botId: 'b-atlas', ticketIds: ['t1', 't2', 't3', 't4'] }]);
+  const items = [asked('t1', 'done'), asked('t2', 'failed', { ended: { at: ago(12), outcome: 'failed' } }), asked('t3', 'stalled', { stalledAt: ago(15) }), asked('t4', 'stopped'), asked('t5', 'canceled', { ended: { at: ago(8), by: 'user', outcome: 'canceled' } })];
+  assert.deepEqual(SETTLED_STAGES, ['done', 'failed', 'stopped', 'stalled', 'canceled']);
+  assert.deepEqual(requesterReminders(items, idle, NOW), [{ sessionId: 'home-atlas', botId: 'b-atlas', ticketIds: ['t1', 't2', 't3', 't4', 't5'] }]);
   // A Map or a function works as well.
   assert.equal(requesterReminders(items, new Map(Object.entries(idle)), NOW).length, 1);
   assert.equal(requesterReminders(items, (id) => idle[id], NOW).length, 1);

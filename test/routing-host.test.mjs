@@ -1176,7 +1176,7 @@ test('personas: a worker home in router mode expects reports; hands-on text is u
   assert.deepEqual(Object.keys(env.h.tools.get('bot_reply').parameters).sort(), ['files', 'text', 'thread', 'ticket']);
   assert.deepEqual(Object.keys(env.h.tools.get('bot_recall').parameters).sort(), ['offset', 'ref']);
   assert.deepEqual(Object.keys(env.h.tools.get('bot_ticket').parameters).sort(), ['action', 'id']);
-  assert.deepEqual(env.h.tools.get('bot_ticket').parameters.action.enum, ['stop', 'close', 'retry', 'status']);
+  assert.deepEqual(env.h.tools.get('bot_ticket').parameters.action.enum, ['cancel', 'stop', 'close', 'retry', 'status']);
   const router = personaText(atlas, roster, { dispatcher: 'router' });
   for (const name of [...router.matchAll(/`(bot_[a-z_]+)`/g)].map((m) => m[1])) assert.ok(env.h.tools.has(name), name);
   env.dispose();
@@ -1262,6 +1262,11 @@ test('bot_ticket: the requester or Router acts on a task; a task conversation on
   const retried = await call('bot_ticket', { id: c.id, action: 'retry' }, p.sessionId);
   assert.equal(retried.ticket.stage, 'working');
   assert.match(textOfMsg(sub.deliveries.at(-1).message), /^\[Retry\] @forge asked you to take task/);
+  // Cancel (not stop): the same sub-task turns canceled, and a requester's cancel is recorded as such.
+  const canceled = await call('bot_ticket', { id: c.id, action: 'cancel' }, p.sessionId);
+  assert.equal(canceled.ticket.stage, 'canceled');
+  assert.equal(api.tickets.get(c.id).ended.outcome, 'canceled');
+  assert.equal(api.tickets.get(c.id).ended.by, 'requester');
   const closed = await call('bot_ticket', { id: s.id, action: 'close' }, sid);
   assert.equal(closed.ticket.stage, 'done');
   // A task the user stopped stays stopped for a bot's retry.
@@ -1328,6 +1333,46 @@ test('a queued task stopped while the queue starts others never starts, and keep
   assert.deepEqual([api.slots.count(), api.slots.holds(t1)], [1, true]);
   // The Session made for t2 is recorded, so upkeep archives it with the task.
   assert.equal(api.tickets.get(t2).sessionId, `ticket-${t2}`);
+  env.dispose();
+});
+
+test('cancel: the task and its open sub-tasks turn canceled (not stopped), free their slots, and the watchdog never stalls or retries it', async () => {
+  const clock = { t: Date.now() };
+  const env = boot({ now: () => clock.t });
+  const { h, api, call } = env;
+  api.store.save({ name: 'Forge' });
+  api.store.save({ name: 'Scout' });
+  const sid = await api.userSend(api.store.find('atlas'), 'Ship the feature');
+  await h.step(sid);
+  // The parent opens a sub-task, which is the work cancel has to take down too.
+  const parent = (await call('bot_send_message', { to: '@forge', text: 'Ship it.' }, sid)).ticket.id;
+  await h.step(api.tickets.get(parent).sessionId, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Research the API.' } }] });
+  await api.pump();
+  const child = api.tickets.list().find((t) => t.parentId === parent);
+  assert.ok(child && api.tickets.get(child.id).sessionId, 'the sub-task started in its own Session');
+  assert.equal(api.slots.holds(child.id), true, 'the sub-task holds a worker slot before it is canceled');
+  // The person cancels the parent from the panel.
+  const res = await api.request('POST', `/__dsh_bots/tickets/${parent}/cancel`, {});
+  assert.equal(res.stage, 'canceled');
+  for (const id of [parent, child.id]) {
+    const t = api.tickets.get(id);
+    assert.equal(t.ended.outcome, 'canceled', `${id} is canceled, not stopped`);
+    assert.equal(t.ended.by, 'user', `${id} records who canceled it`);
+    assert.equal((await api.request('GET', `/__dsh_bots/tickets/${id}`)).stage, 'canceled');
+    assert.equal(api.slots.holds(id), false, `${id} gave its worker slot back`);
+  }
+  assert.ok(h.agentsById.get(`ticket-${parent}`)?.cancels.length >= 1, 'its running turn is cancelled');
+  // The status filter files them under canceled, and nothing is left in stopped.
+  const cancelledList = await api.request('GET', `/__dsh_bots/tickets?stage=canceled`);
+  assert.deepEqual(cancelledList.items.map((x) => x.id).sort(), [parent, child.id].sort());
+  assert.equal((await api.request('GET', `/__dsh_bots/tickets?stage=stopped`)).items.length, 0, 'nothing is stopped');
+  // Long after, the watchdog neither stalls it nor starts a retry: a cancel is settled.
+  clock.t += 60 * 60_000;
+  await api.ticketUpkeep(clock.t);
+  const again = api.tickets.get(parent);
+  assert.equal(again.stalledAt, undefined, 'a canceled task is never marked stalled');
+  assert.equal(again.ended.outcome, 'canceled', 'and never reopened by a retry');
+  assert.equal(api.slots.holds(parent), false);
   env.dispose();
 });
 

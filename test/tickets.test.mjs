@@ -92,6 +92,20 @@ test('queued, working, done and stopped', () => {
   assert.equal(stageOf(undefined), 'queued');
 });
 
+test('canceled: a task the person (or requester) gave up on, distinct from stopped', () => {
+  assert.equal(stageOf({ ...base, startedAt: 2, ended: { at: 3, by: 'user', outcome: 'canceled' } }), 'canceled');
+  assert.equal(stageOf({ ...base, ended: { at: 3, by: 'user', outcome: 'canceled' } }), 'canceled', 'canceled before it started');
+  assert.equal(stageOf({ ...base, startedAt: 2, reports: [rep('question', 5)], ended: { at: 9, by: 'user', outcome: 'canceled' } }), 'canceled', 'an ended cancel beats an open question');
+  assert.notEqual(stageOf({ ...base, startedAt: 2, ended: { at: 3, by: 'user', outcome: 'canceled' } }), 'stopped', 'canceled is not stopped');
+});
+
+test('isLive: a canceled ticket is final like a person-stop (it does not take new thread messages)', () => {
+  assert.equal(isLive({ id: 't', threads: [], ended: { at: 1, by: 'user', outcome: 'canceled' } }), false);
+  assert.equal(isLive({ id: 't', threads: [], ended: { at: 1, by: 'user', outcome: 'stopped' } }), false);
+  assert.equal(isLive({ id: 't', threads: [], ended: { at: 1, by: 'requester', outcome: 'canceled' } }), true, 'a requester cancel is not the person giving up');
+  assert.equal(isLive({ id: 't', threads: [] }), true);
+});
+
 // --- the store -----------------------------------------------------------------------------------
 
 test('create: an id, no Session yet, a title from the text, and its origin Thread subscribed', () => {
@@ -252,6 +266,13 @@ test('resume: a done or requester-stopped ticket opens again; a person’s stop 
   assert.equal(stageOf(byUser), 'stopped');
   assert.equal(tickets.resume(byUser.id, { force: true }), byUser, 'the person asked for it again');
   assert.equal(stageOf(byUser), 'working');
+
+  const canceledByUser = tickets.create({ text: 'Redo the logo', botId: 'bot-b' });
+  tickets.start(canceledByUser.id);
+  tickets.end(canceledByUser.id, { by: 'user', outcome: 'canceled' });
+  assert.equal(tickets.resume(canceledByUser.id), null, 'a person’s cancel is final for a requester');
+  assert.equal(stageOf(canceledByUser), 'canceled');
+  assert.equal(tickets.resume(canceledByUser.id, { force: true }), canceledByUser, 'the person can take it up again');
 
   const closedByUser = tickets.create({ text: 'Rename the repo', botId: 'bot-b' });
   tickets.end(closedByUser.id, { by: 'user', outcome: 'done' });
