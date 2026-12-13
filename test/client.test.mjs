@@ -2947,8 +2947,9 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   const fact = (name) => collect(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === name)[0]).join(' ');
   assert.match(fact('bot'), /Bob/);
   assert.match(fact('requester'), /Ada/);
-  assert.match(fact('from'), /Telegram · Kada/);
-  assert.doesNotMatch(fact('from'), /Kada .*Kada/, 'who is not repeated when the label has it');
+  // The source row is gone (the person asked for it twice): the chat a task came in from is not shown here.
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'from').length, 0, 'no source row');
+  assert.doesNotMatch(collect(tree).join(' '), /Telegram · Kada/, 'nor its words');
   assert.match(text, /Draw two logo options/);
   // One time-ordered timeline: the person's additions ("note") sit between the reports.
   assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-bots-report-item']).map((n) => n.props['data-dsh-bots-report-item']), ['progress', 'note', 'note', 'question']);
@@ -3130,8 +3131,9 @@ test('tasks: the project block shows the isolated worktree (path, branch, base, 
     const wtLine = findAll(tree, (n) => n.props['data-dsh-bots-ticket-worktree-line'] === 'yes');
     assert.equal(wtLine.length, 1, 'worktree line under the folder row');
     assert.match(collect(wtLine[0]).join(' '), /\.worktrees[\\/]tquestion/);
-    assert.match(collect(wtLine[0]).join(' '), /branch task\/tquestion/);
-    assert.match(projectFact('project-branch'), /task\/tquestion/);
+    // The branch is its own row right under the folder now, and it names the branch, not a commit id.
+    assert.match(projectFact('project-branch'), /^Branch\s+task\/tquestion$/);
+    assert.doesNotMatch(projectFact('project-branch'), /[0-9a-f]{7,40}/, 'no commit id in the branch row');
     assert.match(projectFact('worktree-base'), /main @ abc1234/);
     assert.match(projectFact('worktree-dirty'), /Yes/);
     assert.match(projectFact('worktree-ahead'), /2/);
@@ -4491,7 +4493,6 @@ test('task words: every stage, report status and action has English and Chinese'
     'kind_report',
     ...['notSent', 'notSentChats', 'threadPart', 'threadTopic', 'followUpTask', 'followUpHint'],
     'taskWorktreePath',
-    'taskWorktreeBranchNote',
   ];
   for (const k of keys) {
     assert.ok(en[k], `en ${k}`);

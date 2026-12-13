@@ -5191,13 +5191,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         const ok = Boolean(v.sessionId) && env?.openSession?.(v.sessionId) === true;
         if (!ok) toast(t('openFailed'), 'error');
       };
-      const origin = v.origin && typeof v.origin === 'object' ? v.origin : {};
-      const threads = Array.isArray(v.threads) ? v.threads : [];
-      const originThread = threads.find((x) => (x?.key ?? x) === origin.threadKey) ?? threads[0];
-      const originKind = str(originThread?.kind) || str(origin.threadKey).split(':')[0];
-      const fromPanelThread = originKind === 'panel';
-      const where = fromPanelThread ? '' : str(origin.label) || str(originThread?.label);
-      const via = v.via ?? origin.via ?? (fromPanelThread ? '' : originThread?.kind);
       const parentId = typeof v.parentId === 'string' ? v.parentId : typeof v.parent === 'string' ? v.parent : v.parent?.id;
       const children = (Array.isArray(v.children) ? v.children : []).map((c) => (typeof c === 'string' ? c : c?.id)).filter((c) => typeof c === 'string');
       // One timeline: the worker's reports and the person's own additions on this page, oldest first,
@@ -5226,15 +5219,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // A labelled field of the task's one information card. `wide`: it takes the whole row in the card's
       // two columns (a long folder path, a requirement's title), so nothing is squeezed into half a row.
       const fact = (label, value, attr, wide) => (value ? h('div', { key: label, 'data-dsh-bots-ticket-fact': attr, ...(wide ? { 'data-wide': 'true' } : {}), style: { display: 'flex', gap: 12, alignItems: 'baseline', minWidth: 0 } }, h('span', { style: { width: 96, flex: 'none', fontSize: TINY, color: C.muted } }, label), h('span', { style: { flex: 1, minWidth: 0, fontSize: SMALL } }, value)) : null);
-      // The Host writes "the user" for you; the page says it in your language or not at all.
-      const who = /^the user$/i.test(str(origin.who).trim()) ? '' : str(origin.who).trim();
-      const fromValue = where
-        ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } }, h('span', null, where), who && !where.includes(who) ? dotSep() : null, who && !where.includes(who) ? h('span', { style: { color: C.muted } }, who) : null)
-        : via && via !== 'panel'
-          ? viaBadge(t, via, via === 'schedule' ? '' : who)
-          : v.board
-            ? viaBadge(t, 'board', '')
-            : t('fromPanel');
       // The card (requirement) this task serves, as a tracking row in the project card. The number and the
       // title are one plain link — the text itself, underlined, nothing else (no button, icon or hint) — to
       // the card's page. The server resolves the need id to number/title (needs.json), so the page never
@@ -5310,22 +5294,22 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     // 工作目录是项目登记的目录；任务在 git 工作树里开发时，工作树目录另起一小行跟在后面。
                     const workdir = str(v.project.dir) || (wt && str(wt.path)) || '';
                     const wtPath = showGit && wt ? str(wt.path) : '';
-                    const branch = (wt && str(wt.branch)) || str(v.project.branch);
+                    const branchRaw = (wt && str(wt.branch)) || str(v.project.branch);
+                    // This row names the branch, never a commit id: a detached HEAD (git reports a short SHA)
+                    // shows as detached, and the id belongs in the base row.
+                    const detached = branchRaw !== '' && /^[0-9a-f]{7,40}(\s*\(detached\))?$/i.test(branchRaw.trim());
+                    const branch = detached ? '' : branchRaw;
                     const base = wt && wt.base && (wt.base.ref || wt.base.sha) ? [str(wt.base.ref), str(wt.base.sha)].filter(Boolean).join(' @ ') : '';
                     const ahead = showGit && !wt.missing && !wt.removed && Number.isFinite(wt.ahead) ? String(wt.ahead) : '';
                     const wtMark = !wt ? 'none' : notIsolated ? 'none' : wt.removed ? 'removed' : wt.missing ? 'missing' : 'yes';
                     return h(
                       'div',
                       { className: 'dshb-card dshb-facts', 'data-dsh-bots-ticket-project': v.project.key || 'project', 'data-dsh-bots-ticket-worktree': wtMark, 'data-dsh-bots-ticket-facts': '2' },
-                      // The project group first: what it is, the branch it works on, and the card it serves.
                       fact(t('taskProjectName'), h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, str(v.project.name)), v.project.key ? h('span', { style: { fontSize: TINY, color: C.faint } }, v.project.key) : null), 'project-name'),
-                      fact(t('taskBranch'), branch ? h('span', { className: 'dshb-mono' }, branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
                       // A requirement's title is long, so this row takes the whole card width.
                       needFact,
                       fact(t('taskFactBot'), h('button', { type: 'button', className: 'dshb-link', onClick: () => navigate(v.botId), style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: v.botId, size: 16 }), name), 'bot'),
                       fact(t('taskFactAsked'), requesterBot(v) ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: requesterBot(v), size: 16 }), requesterName(t, v)) : requesterName(t, v), 'requester'),
-                      fromPanelThread ? null : fact(t('taskFactFrom'), fromValue, 'from'),
-                      fact(t('taskFactUpdated'), h('span', { title: fmtDate(toMs(v.updatedAt)) }, fmtAgo(t, v.updatedAt)), 'updated'),
                       // A folder path is long too: the whole row, wrapping instead of being cut at half of it.
                       fact(
                         t('taskWorkdir'),
@@ -5341,18 +5325,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                                 { 'data-dsh-bots-ticket-worktree-line': 'yes', style: { display: 'inline-flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: 4, rowGap: 2, minWidth: 0 } },
                                 h('span', { style: { fontSize: TINY, color: C.muted, flex: 'none' } }, t('taskWorktreePath')),
                                 h('span', { className: 'dshb-mono', title: wtPath, style: { fontSize: TINY, color: C.muted, wordBreak: 'break-all' } }, wtPath),
-                                branch ? h('span', { style: { fontSize: TINY, color: C.faint, flex: 'none' } }, t('taskWorktreeBranchNote', { branch })) : null,
                               )
                             : null,
                         ),
                         'project-dir',
                         true,
                       ),
+                      // The branch the work happens on, right under the folder it is checked out in.
+                      fact(t('taskBranch'), branch ? h('span', { className: 'dshb-mono' }, branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
                       showGit && !wt.removed ? fact(t('taskWorktreeBase'), base ? h('span', { className: 'dshb-mono' }, base) : h('span', { style: { color: C.faint } }, t('taskWorktreeBaseUnknown')), 'worktree-base') : null,
                       showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeDirty'), wt.dirty ? h('span', { style: { color: C.primary } }, t('taskWorktreeDirtyYes')) : h('span', { style: { color: C.faint } }, t('taskWorktreeDirtyNo')), 'worktree-dirty') : null,
                       showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeAhead'), ahead !== '' ? h('span', { className: 'dshb-mono' }, ahead) : h('span', { style: { color: C.faint } }, t('taskWorktreeAheadUnknown')), 'worktree-ahead') : null,
                       notIsolated ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'not-isolated', 'data-wide': 'true', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeNotIsolated')) : null,
                       wt && wt.removed ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'removed', 'data-wide': 'true', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeRemoved')) : null,
+                      // The last field of the card: when it last moved.
+                      fact(t('taskFactUpdated'), h('span', { title: fmtDate(toMs(v.updatedAt)) }, fmtAgo(t, v.updatedAt)), 'updated'),
                     );
                   })()
                 : h(
@@ -5362,7 +5349,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     needFact,
                     fact(t('taskFactBot'), h('button', { type: 'button', className: 'dshb-link', onClick: () => navigate(v.botId), style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: v.botId, size: 16 }), name), 'bot'),
                     fact(t('taskFactAsked'), requesterBot(v) ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: requesterBot(v), size: 16 }), requesterName(t, v)) : requesterName(t, v), 'requester'),
-                    fromPanelThread ? null : fact(t('taskFactFrom'), fromValue, 'from'),
                     fact(t('taskFactUpdated'), h('span', { title: fmtDate(toMs(v.updatedAt)) }, fmtAgo(t, v.updatedAt)), 'updated'),
                   ),
             ),
@@ -12591,8 +12577,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskCloseBody: '{name} stops working on it, and the task counts as done.',
         taskFactBot: 'Bot',
         taskFactAsked: 'Asked by',
-        taskFactFrom: 'From',
-        fromPanel: 'The Bots panel',
         taskFactUpdated: 'Last update',
         taskProject: 'Project',
         taskProjectName: 'Project',
@@ -12601,7 +12585,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskWorkdir: 'Folder',
         taskWorkdirUnknown: '(not set)',
         taskWorktreePath: 'Working tree:',
-        taskWorktreeBranchNote: '(branch {branch})',
         taskBranch: 'Branch',
         taskBranchUnknown: '(not a git repo)',
         taskNoProject: 'No project',
@@ -13907,8 +13890,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskCloseBody: '{name} 会停下这件事，任务算作完成。',
         taskFactBot: '执行的 Bot',
         taskFactAsked: '发起方',
-        taskFactFrom: '来源',
-        fromPanel: 'Bots 面板',
         taskFactUpdated: '最近更新',
         taskProject: '项目信息',
         taskProjectName: '项目名称',
@@ -13917,7 +13898,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskWorkdir: '工作目录',
         taskWorkdirUnknown: '（未设置）',
         taskWorktreePath: '工作树：',
-        taskWorktreeBranchNote: '（分支 {branch}）',
         taskBranch: '当前分支',
         taskBranchUnknown: '（不是 git 仓库）',
         taskNoProject: '无项目',

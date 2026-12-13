@@ -192,6 +192,22 @@ test('the page view comes from the recorded worktree and live git, or says it is
   }
 });
 
+test('a worktree left on a detached HEAD reports the branch it was made for, not the commit id', () => {
+  clearWorktreeStatusCache();
+  const repo = makeRepo();
+  try {
+    const wt = ensureTaskWorktree({ projectDir: repo, ticketId: 'tCCCCCCCC' });
+    // The person checked out a commit in the task's worktree: git now reports a short SHA for HEAD.
+    git(wt.path, ['checkout', '-q', '--detach']);
+    clearWorktreeStatusCache();
+    const view = worktreeViewOf({ isolated: true, path: wt.path, branch: wt.branch, repoRoot: wt.repoRoot, base: wt.base }, 0);
+    assert.equal(view.branch, wt.branch, 'the branch the task works on, not the detached commit');
+    assert.match(view.branch, /^task\//);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test('a worktree that cannot be created degrades instead of throwing (never blocks the task)', () => {
   clearWorktreeStatusCache();
   const repo = makeRepo();
