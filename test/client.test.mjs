@@ -3178,6 +3178,62 @@ test('tasks: a project folder that is no git repository shows as not isolated, w
   }
 });
 
+test('tasks: one information card holds who runs the task, the project and the requirement, in two columns', async () => {
+  const original = TICKET_DETAIL.tquestion.need;
+  TICKET_DETAIL.tquestion.need = { id: 'nworking1', title: 'Q3 competitor pricing table', ref: 'OPC-1' };
+  try {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext();
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tquestion');
+    await rerender();
+    // One card only: the rows that used to stand on their own above it are inside it now.
+    const cards = findAll(tree, (n) => n.props.className === 'dshb-card dshb-facts');
+    assert.equal(cards.length, 1, 'one information card');
+    const [card] = cards;
+    const factsIn = findAll(card, (n) => n.props['data-dsh-bots-ticket-fact']).map((n) => n.props['data-dsh-bots-ticket-fact']);
+    for (const name of ['bot', 'requester', 'updated', 'project-name', 'project-branch', 'project-dir', 'need']) {
+      assert.ok(factsIn.includes(name), `${name} inside the card`);
+    }
+    // No task field is left outside it.
+    const outside = findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact']).filter((n) => !findAll(card, (x) => x === n).length);
+    assert.equal(outside.length, 0, 'nothing left outside the information card');
+    // Two columns, the long values taking a whole row.
+    assert.equal(card.props['data-dsh-bots-ticket-facts'], '2');
+    const wide = findAll(card, (n) => n.props['data-wide'] === 'true').map((n) => n.props['data-dsh-bots-ticket-fact']).filter(Boolean);
+    assert.deepEqual(wide.sort(), ['need', 'project-dir'], 'the folder and the requirement span the row');
+    // The grid, and how it drops to one column when the panel is dragged narrow.
+    assert.match(source, /\.dshb-facts\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(300px,1fr\)\)/);
+    assert.match(source, /\.dshb-facts > \[data-wide=true\]\{grid-column:1\/-1\}/);
+    // The requirement is still a link inside the card, and the folder keeps its tooltip for the whole path.
+    const link = findAll(card, (n) => n.props['data-dsh-bots-ticket-need'] === 'nworking1')[0];
+    assert.equal(collect(link).join(' ').trim(), 'OPC-1 Q3 competitor pricing table');
+    const dirFact = findAll(card, (n) => n.props['data-dsh-bots-ticket-fact'] === 'project-dir')[0];
+    const dirPath = findAll(dirFact, (n) => n.props.title === '/Users/me/opc')[0];
+    assert.ok(dirPath, 'the whole folder path is the tooltip');
+    assert.match(dirPath.props.className, /dshb-mono/);
+    hooks.runCleanups();
+  } finally {
+    if (original === undefined) delete TICKET_DETAIL.tquestion.need;
+    else TICKET_DETAIL.tquestion.need = original;
+  }
+});
+
 test('tasks: the project card shows the linked requirement (number + title) as a clickable row', async () => {
   const original = TICKET_DETAIL.tquestion.need;
   TICKET_DETAIL.tquestion.need = { id: 'nworking1', title: 'Q3 competitor pricing table', ref: 'OPC-1' };

@@ -760,6 +760,11 @@ select.dshb-input{padding-right:6px}
 .dshb-tab[data-active=true]{color:${C.primary}}
 .dshb-tab[data-active=true]::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:2px;border-radius:2px;background:${C.label}}
 .dshb-card{border:1px solid ${C.border1};border-radius:12px;background:${C.layer1};padding:12px 14px}
+/* The task's information card: labelled fields in two columns, one column once the panel is dragged narrow
+   (the card no longer fits two 300px fields side by side). A long value (a folder path, a requirement) spans
+   the whole row, so it wraps instead of being cut off at half a row. */
+.dshb-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:7px 22px;align-items:baseline}
+.dshb-facts > [data-wide=true]{grid-column:1/-1}
 .dshb-board-card{background:${C.base};transition:border-color .12s,box-shadow .12s}
 .dshb-board-card:hover{border-color:${tint(C.label, 45)}}
 .dshb-board-card:focus-visible{outline:2px solid ${C.label};outline-offset:1px}
@@ -5218,7 +5223,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const cost = {};
       if (total) Object.assign(cost, total.cost ?? {});
       else for (const r of runs) for (const [c, x] of Object.entries(r.cost ?? {})) cost[c] = (cost[c] ?? 0) + (Number(x) || 0);
-      const fact = (label, value, attr) => (value ? h('div', { key: label, 'data-dsh-bots-ticket-fact': attr, style: { display: 'flex', gap: 12, alignItems: 'baseline', minWidth: 0 } }, h('span', { style: { width: 96, flex: 'none', fontSize: TINY, color: C.muted } }, label), h('span', { style: { flex: 1, minWidth: 0, fontSize: SMALL } }, value)) : null);
+      // A labelled field of the task's one information card. `wide`: it takes the whole row in the card's
+      // two columns (a long folder path, a requirement's title), so nothing is squeezed into half a row.
+      const fact = (label, value, attr, wide) => (value ? h('div', { key: label, 'data-dsh-bots-ticket-fact': attr, ...(wide ? { 'data-wide': 'true' } : {}), style: { display: 'flex', gap: 12, alignItems: 'baseline', minWidth: 0 } }, h('span', { style: { width: 96, flex: 'none', fontSize: TINY, color: C.muted } }, label), h('span', { style: { flex: 1, minWidth: 0, fontSize: SMALL } }, value)) : null);
       // The Host writes "the user" for you; the page says it in your language or not at all.
       const who = /^the user$/i.test(str(origin.who).trim()) ? '' : str(origin.who).trim();
       const fromValue = where
@@ -5240,6 +5247,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               [need.ref ? str(need.ref) : '', str(need.title)].filter(Boolean).join(' '))
           : h('span', { 'data-dsh-bots-ticket-need-none': true, style: { color: C.faint } }, t('taskNeedNone')),
         'need',
+        true,
       );
       return h(
         'div',
@@ -5289,14 +5297,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             { style: { maxWidth: 820, display: 'flex', flexDirection: 'column', gap: 22 } },
             live ? h(LiveActivity, { t, v, id, live, env, toast }) : null,
             stage === 'failed' && v.error ? h('div', { 'data-dsh-bots-ticket-error': true, style: { display: 'flex', gap: 8, padding: '10px 12px', borderRadius: 10, border: `1px solid ${tint(C.error, 40)}`, background: tint(C.error, 8), fontSize: SMALL, color: C.primary } }, h('span', { style: { color: C.error, display: 'inline-flex', paddingTop: 2 } }, Icon.alert(14)), h('span', { style: { minWidth: 0, wordBreak: 'break-word' } }, str(v.error))) : null,
-            h(
-              'div',
-              { className: 'dshb-card', style: { display: 'flex', flexDirection: 'column', gap: 7 } },
-              fact(t('taskFactBot'), h('button', { type: 'button', className: 'dshb-link', onClick: () => navigate(v.botId), style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: v.botId, size: 16 }), name), 'bot'),
-              fact(t('taskFactAsked'), requesterBot(v) ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: requesterBot(v), size: 16 }), requesterName(t, v)) : requesterName(t, v), 'requester'),
-              fromPanelThread ? null : fact(t('taskFactFrom'), fromValue, 'from'),
-              fact(t('taskFactUpdated'), h('span', { title: fmtDate(toMs(v.updatedAt)) }, fmtAgo(t, v.updatedAt)), 'updated'),
-            ),
+            // One information card: who runs the task, who asked, when it last moved, the project it works
+            // in and the card it serves — two columns of labelled fields, one column when the panel is narrow.
             h(
               Section,
               { title: t('taskProject') },
@@ -5314,11 +5316,17 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     const wtMark = !wt ? 'none' : notIsolated ? 'none' : wt.removed ? 'removed' : wt.missing ? 'missing' : 'yes';
                     return h(
                       'div',
-                      { className: 'dshb-card', 'data-dsh-bots-ticket-project': v.project.key || 'project', 'data-dsh-bots-ticket-worktree': wtMark, style: { display: 'flex', flexDirection: 'column', gap: 7 } },
+                      { className: 'dshb-card dshb-facts', 'data-dsh-bots-ticket-project': v.project.key || 'project', 'data-dsh-bots-ticket-worktree': wtMark, 'data-dsh-bots-ticket-facts': '2' },
+                      // The project group first: what it is, the branch it works on, and the card it serves.
                       fact(t('taskProjectName'), h('span', { style: { display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } }, h('span', { style: { fontWeight: 600 } }, str(v.project.name)), v.project.key ? h('span', { style: { fontSize: TINY, color: C.faint } }, v.project.key) : null), 'project-name'),
+                      fact(t('taskBranch'), branch ? h('span', { className: 'dshb-mono' }, branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
+                      // A requirement's title is long, so this row takes the whole card width.
                       needFact,
-                      notIsolated ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'not-isolated', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeNotIsolated')) : null,
-                      wt && wt.removed ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'removed', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeRemoved')) : null,
+                      fact(t('taskFactBot'), h('button', { type: 'button', className: 'dshb-link', onClick: () => navigate(v.botId), style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: v.botId, size: 16 }), name), 'bot'),
+                      fact(t('taskFactAsked'), requesterBot(v) ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: requesterBot(v), size: 16 }), requesterName(t, v)) : requesterName(t, v), 'requester'),
+                      fromPanelThread ? null : fact(t('taskFactFrom'), fromValue, 'from'),
+                      fact(t('taskFactUpdated'), h('span', { title: fmtDate(toMs(v.updatedAt)) }, fmtAgo(t, v.updatedAt)), 'updated'),
+                      // A folder path is long too: the whole row, wrapping instead of being cut at half of it.
                       fact(
                         t('taskWorkdir'),
                         h(
@@ -5338,14 +5346,25 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                             : null,
                         ),
                         'project-dir',
+                        true,
                       ),
-                      fact(t('taskBranch'), branch ? h('span', { className: 'dshb-mono' }, branch) : h('span', { style: { color: C.faint } }, t('taskBranchUnknown')), 'project-branch'),
                       showGit && !wt.removed ? fact(t('taskWorktreeBase'), base ? h('span', { className: 'dshb-mono' }, base) : h('span', { style: { color: C.faint } }, t('taskWorktreeBaseUnknown')), 'worktree-base') : null,
                       showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeDirty'), wt.dirty ? h('span', { style: { color: C.primary } }, t('taskWorktreeDirtyYes')) : h('span', { style: { color: C.faint } }, t('taskWorktreeDirtyNo')), 'worktree-dirty') : null,
                       showGit && !wt.removed && !wt.missing ? fact(t('taskWorktreeAhead'), ahead !== '' ? h('span', { className: 'dshb-mono' }, ahead) : h('span', { style: { color: C.faint } }, t('taskWorktreeAheadUnknown')), 'worktree-ahead') : null,
+                      notIsolated ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'not-isolated', 'data-wide': 'true', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeNotIsolated')) : null,
+                      wt && wt.removed ? h('div', { 'data-dsh-bots-ticket-worktree-note': 'removed', 'data-wide': 'true', style: { fontSize: TINY, color: C.faint } }, t('taskWorktreeRemoved')) : null,
                     );
                   })()
-                : h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-project': 'none', style: { display: 'flex', flexDirection: 'column', gap: 7 } }, h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskNoProject')), needFact),
+                : h(
+                    'div',
+                    { className: 'dshb-card dshb-facts', 'data-dsh-bots-ticket-project': 'none', 'data-dsh-bots-ticket-facts': '2' },
+                    h('div', { 'data-wide': 'true', style: { fontSize: SMALL, color: C.faint } }, t('taskNoProject')),
+                    needFact,
+                    fact(t('taskFactBot'), h('button', { type: 'button', className: 'dshb-link', onClick: () => navigate(v.botId), style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: v.botId, size: 16 }), name), 'bot'),
+                    fact(t('taskFactAsked'), requesterBot(v) ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: requesterBot(v), size: 16 }), requesterName(t, v)) : requesterName(t, v), 'requester'),
+                    fromPanelThread ? null : fact(t('taskFactFrom'), fromValue, 'from'),
+                    fact(t('taskFactUpdated'), h('span', { title: fmtDate(toMs(v.updatedAt)) }, fmtAgo(t, v.updatedAt)), 'updated'),
+                  ),
             ),
             str(v.text).trim() ? h(Section, { title: t('taskAsked'), titleColor: C.primary }, h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-text': true, style: { display: 'flex', flexDirection: 'column', gap: 8 } }, h(Clamp, { t, text: v.text, lines: 8, style: { fontSize: SMALL } }), h(MessageImages, { t, images: imagesOf(v), max: 120 }), h(MessageFiles, { files: filesOf(v) }))) : null,
             h(
