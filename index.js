@@ -137,6 +137,8 @@ const CHAT_FILES_DIR = 'chat-files';
 /** The largest request body a route takes; an image upload (base64, Bots 0.17) may be larger. */
 const MAX_BODY = 4 * 1024 * 1024;
 const MAX_IMAGE_UPLOAD = 40 * 1024 * 1024;
+/** A memory-heavy export can exceed the default cap; the import route takes packages up to this size. */
+const MAX_IMPORT_BODY = 40 * 1024 * 1024;
 /**
  * Relays about a ticket, by the kind in their message id (`bots:<kind>:<ticketId>:…`). These are
  * inputs of the requester's turn: the ticket's origin Thread joins it (replies to the person go there).
@@ -7334,11 +7336,13 @@ export function apply(ctx, config, deps = {}) {
       }
     }
     let journal = 0;
+    // addJournal clamps both fields (title 200, summary 400): use the same shape for the duplicate check.
+    const signature = (j) => `${String(j.title ?? '').replace(/\s+/g, ' ').trim().slice(0, 200)}\n${String(j.summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 400)}`;
     const rows = memory.journal({ bot: botId, limit: 20_000 });
     const ids = new Set(rows.map((j) => j.id));
-    const signs = new Set(rows.map((j) => `${j.title ?? ''}\n${j.summary ?? ''}`));
+    const signs = new Set(rows.map(signature));
     for (const j of pkg.journal) {
-      const sign = `${j.title ?? ''}\n${j.summary ?? ''}`;
+      const sign = signature(j);
       if (ids.has(j.id) || signs.has(sign)) continue;
       try {
         memory.addJournal({ bot: botId, title: j.title, summary: j.summary, at: j.at });
@@ -7651,6 +7655,9 @@ export function apply(ctx, config, deps = {}) {
       },
     },
     import: {
+      // A journal-heavy package can be several MB; the default 4 MB body cap would refuse a valid export.
+      limit: MAX_IMPORT_BODY,
+      label: 'the package',
       post: (body) => {
         let pkg;
         try { pkg = parseImportPackage(body?.pkg); }
@@ -7668,8 +7675,10 @@ export function apply(ctx, config, deps = {}) {
           catch (error) { return { ok: false, reason: `could not back up bots.json: ${error?.message ?? error}` }; }
         }
 
-        // An import never takes over as dispatcher: that would silently demote the one already here.
-        const fields = { ...pkg.bot, role: 'bot' };
+        // Keep an existing dispatcher as the dispatcher: store.mjs promotes bots[0] when none is left,
+        // which would silently hand the role to an unrelated bot. A fresh import or a copy is a plain bot.
+        const keepPrimary = existing?.role === 'primary' && strategy !== 'copy';
+        const fields = { ...pkg.bot, role: keepPrimary ? 'primary' : 'bot' };
         let bot;
         try {
           if (!existing || strategy === 'copy') {
@@ -7735,6 +7744,7 @@ export function apply(ctx, config, deps = {}) {
     // An image the person attached in the panel (Bots 0.17), stored before the message that carries it is sent.
     images: {
       limit: MAX_IMAGE_UPLOAD,
+      label: 'the image',
       post: async (body) => ({ ok: true, image: imageView(await admitImage(body), R) }),
     },
     avatar: {
@@ -8233,7 +8243,7 @@ export function apply(ctx, config, deps = {}) {
           handler: (req, res) => {
             const url = new URL(req.url ?? '/', 'http://localhost');
             if (req.method === 'GET' && route.get) return serveJson(res, () => route.get(url));
-            if (route.post) return postJson(req, res, route.post, route.limit);
+            if (route.post) return postJson(req, res, route.post, route.limit, route.label);
             res.statusCode = 405;
             res.end();
           },
@@ -8490,7 +8500,7 @@ function readSmall(path) {
   }
 }
 
-function postJson(req, res, produce, limit = MAX_BODY) {
+function postJson(req, res, produce, limit = MAX_BODY, label = 'request') {
   const type = String(req.headers?.['content-type'] ?? '');
   if (req.method !== 'POST' || !/^application\/json\b/i.test(type)) {
     res.statusCode = req.method === 'POST' ? 415 : 405;
@@ -8505,7 +8515,7 @@ function postJson(req, res, produce, limit = MAX_BODY) {
   });
   req.on('end', () => {
     serveJson(res, () => {
-      if (size > limit) return { ok: false, reason: limit > MAX_BODY ? 'the image is too large' : 'request too large' };
+      if (size > limit) return { ok: false, reason: limit > MAX_BODY ? `${label} is too large` : 'request too large' };
       let body;
       try {
         body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');

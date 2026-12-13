@@ -10,7 +10,8 @@ Bots 每个版本改了什么、升级后要做什么，新版本在前。有新
   `D:\LinkBot\data\cache\bots` 下手动挑 `bots.json`、`memory\notes.json` 和 `memory\journal.jsonl` 里的行。
   现在 Bots 设置里多了「导出 / 导入」：选一个 bot，点导出就下载一个带版本号的 JSON 包（bot 配置 + 它自己的笔记 +
   工作日志；任务和需求卡片可选，默认不带）；导入时按 handle 找回 bot，handle 已存在可以选合并、覆盖或新建副本。
-  包里只放白名单字段，密钥、API key、令牌和应用的 `env`/`headers` 一律不带，看起来像密钥的笔记和日志行也会跳过；
+  包里只放白名单字段，密钥、API key、令牌和应用的 `env`/`headers` 一律不带；名字、人设、技能正文和可选的
+  任务/需求里看起来像密钥的文字也会清掉；
   笔记的原文和 `until` 日期照旧保留，相同原文的笔记不会重复导入（导入后生成新 id）。坏包会直接报错、一个字节都不写，写盘前先把
   `bots.json` 备份成 `bots.json.bak-import-<时间>`。更新后重启 Harness 生效。
 

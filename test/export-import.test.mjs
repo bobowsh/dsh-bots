@@ -173,3 +173,73 @@ test('export never leaks credentials or secret-shaped fields, and skips secret-l
 
   assert.throws(() => parseImportPackage({ version: 1, kind: 'dsh-bots-bot', bot: {} }), /handle/i, 'a package without a handle is rejected');
 });
+
+test('export drops secrets embedded in bot name, bio, persona and skill text', () => {
+  const secret = 'sk-abcdefghijklmnopqrst';
+  const bot = {
+    id: 'bot-x', name: secret, handle: 'x', role: 'bot',
+    bio: `bio ${secret}`, persona: `persona ${secret}`,
+    skills: [{ id: 's1', name: 'skill-x', source: 'own', content: secret, description: secret, enabled: true }],
+  };
+  const pkg = buildExportPackage(bot, [], []);
+  const text = JSON.stringify(pkg);
+  assert.ok(!text.includes(secret), 'no secret in any bot text');
+  assert.notEqual(pkg.bot.name, secret);
+  assert.equal(pkg.bot.skills.length, 0, 'the skill carrying a secret is left out');
+});
+
+test('importing over the dispatcher keeps that bot as the dispatcher', async () => {
+  const pkg = await samplePackage();
+  const dst = boot();
+  const second = await dst.api.request('POST', '/__dsh_bots/save', { bot: { name: 'Second', handle: 'export-scout' } });
+  assert.equal(second.ok, true, second.reason);
+  assert.equal((await dst.api.request('POST', '/__dsh_bots/primary', { id: second.bot.id })).ok, true);
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'overwrite' });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(dst.api.store.list().filter((b) => b.role === 'primary').length, 1, 'exactly one dispatcher');
+  assert.equal(dst.api.store.find('export-scout').role, 'primary', 'the existing dispatcher keeps its role');
+  assert.equal(dst.api.store.find('atlas').role, 'bot', 'the first bot is not promoted');
+});
+
+test('the import route accepts a package larger than the default 4 MB body limit', () => {
+  const dst = boot();
+  assert.ok(dst.api.routes.import.limit >= 5 * 1024 * 1024, 'import has a body limit above 4 MB');
+});
+
+test('the same journal line is not imported twice even when its title is longer than 200 chars', async () => {
+  const pkg = {
+    version: 1, kind: 'dsh-bots-bot', bot: { name: 'Journal', handle: 'journal-bot' }, notes: [],
+    journal: [{ id: 'j-long', bot: 'old-bot', title: 'T'.repeat(260), summary: 'sum', at: 1 }],
+  };
+  const dst = boot();
+  assert.equal((await dst.api.request('POST', '/__dsh_bots/import', { pkg })).ok, true);
+  assert.equal((await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge' })).ok, true);
+  const bot = dst.api.store.find('journal-bot');
+  assert.equal(dst.api.memory.journal({ bot: bot.id }).length, 1, 'the long-title line is not duplicated');
+});
+
+test('strategy=copy makes a numbered twin; overwrite replaces local notes', async () => {
+  const pkg = await samplePackage();
+  const dst = boot();
+  const local = await dst.api.request('POST', '/__dsh_bots/save', { bot: { name: 'Local', handle: 'export-scout' } });
+  await dst.api.request('POST', '/__dsh_bots/memory/put', { scope: local.bot.id, note: { text: 'Local-only note.', kind: 'fact' } });
+  const copy = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'copy' });
+  assert.equal(copy.ok, true, copy.reason);
+  const twin = dst.api.store.find('export-scout-2');
+  assert.ok(twin, 'the copy has a numbered handle');
+  assert.equal(dst.api.memory.notes(twin.id).length, 1);
+  assert.equal(dst.api.memory.notes(local.bot.id).length, 1, 'the original notes are untouched');
+  const over = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'overwrite' });
+  assert.equal(over.ok, true, over.reason);
+  assert.deepEqual(dst.api.memory.notes(local.bot.id).map((n) => n.text), ['Prefers dark mode.'], 'overwrite replaces local notes');
+});
+
+test('optional tickets and cards are scrubbed of secret fields and secret text', () => {
+  const tickets = [{ id: 't1', botId: 'bot-t', title: 'ok', text: 'key sk-abcdefghijklmnopqrst', apiKey: 'x', appSecret: 'y', 'x-api-key': 'z', reports: [{ text: 'ghp_abcdefghijklmnopqrstuvwxyz' }] }];
+  const needs = [{ id: 'n1', title: 'ok', description: 'sk-abcdefghijklmnopqrst', token: 'secret' }];
+  const pkg = buildExportPackage({ name: 'T', handle: 't' }, [], [], { tickets, needs });
+  const text = JSON.stringify(pkg);
+  assert.ok(!text.includes('sk-abcdefghijklmnopqrst'));
+  assert.ok(!text.includes('ghp_abcdefghijklmnopqrstuvwxyz'));
+  for (const key of ['apiKey', 'appSecret', 'x-api-key', 'token']) assert.ok(!text.includes(key), `${key} is dropped`);
+});

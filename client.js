@@ -10532,14 +10532,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .then((raw) => JSON.parse(raw))
           .then((pkg) => postJson('import', { pkg, strategy }))
           .then((r) => {
-            if (!r?.ok) { toast(r?.reason || t('importFailed'), 'error'); return; }
+            if (!r?.ok) { toast(r?.reason || t('importBotFailed'), 'error'); return; }
             toast(t('imported', { name: r.bot?.name ?? '' }));
             setFile(null);
             if (fileRef.current) fileRef.current.value = '';
             void refreshState();
             onClose();
           })
-          .catch((e) => toast(e?.message || t('importFailed'), 'error'))
+          .catch((e) => toast(e?.message || t('importBotFailed'), 'error'))
           .finally(() => setBusy(false));
       };
       const row = (label, hint, control) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } }, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600, fontSize: SMALL } }, label), hint ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 2 } }, hint) : null), control);
@@ -13406,7 +13406,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         exported: 'Exported {name}',
         imported: 'Imported {name}',
         exportFailed: 'Export failed',
-        importFailed: 'Import failed',
+        importBotFailed: 'Import failed',
         importHint: 'A package with a handle that is already here asks which way to bring it in. bots.json is backed up before anything is written.',
         modelSources: 'Model sources',
         modelDefaultIs: 'Harness default ({model})',
@@ -14777,7 +14777,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         exported: '已导出 {name}',
         imported: '已导入 {name}',
         exportFailed: '导出失败',
-        importFailed: '导入失败',
+        importBotFailed: '导入失败',
         importHint: '包里的 handle 已存在时会先问你用哪种方式导入；写盘前会自动备份 bots.json。',
         modelSources: '模型来源',
         modelDefaultIs: 'Harness 默认（{model}）',
