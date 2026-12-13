@@ -351,6 +351,16 @@ const TICKET_DETAIL = {
     runs: [],
     ended: { at: Date.now() - 20 * MIN, by: 'system', outcome: 'failed' },
   },
+  tstopped1: {
+    // A person-paused task: it carries `ended`, so the page's `open` is false, as in the real Host.
+    text: 'Old idea.',
+    sessionId: 'ticket-tstopped1',
+    origin: { threadKey: 'panel:sess-a', who: 'the user' },
+    threads: [{ key: 'panel:sess-a', kind: 'panel', label: 'Panel' }],
+    reports: [],
+    runs: [],
+    ended: { at: Date.now() - 300 * MIN, by: 'user', outcome: 'stopped' },
+  },
   tworking1: {
     text: 'Fix it.',
     sessionId: 'ticket-tworking1',
@@ -3245,6 +3255,110 @@ test('tasks: a task row can be canceled from the list, asking first and posting 
   });
 });
 
+test('tasks: paused and failed task rows offer Cancel (but no Pause), warning it cannot come back on its own', async () => {
+  await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
+    const v = await openView('data-dsh-bots-tasks-entry');
+    // A paused row and a failed row both get a Cancel button; neither gets a Pause button.
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-cancel'] === 'tstopped1').length, 1, 'paused task has a cancel button');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-pause'] === 'tstopped1').length, 0, 'paused task is not paused again');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-cancel'] === 'tfailed01').length, 1, 'failed task has a cancel button');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-pause'] === 'tfailed01').length, 0, 'failed task is not paused');
+    // A done task still has neither (no regression).
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task-cancel'] === 'tdone0001').length, 0, 'done task has no cancel button');
+    // Cancelling a paused task: the second confirmation warns it is final, then posts to `cancel`.
+    click(v.tree, 'data-dsh-bots-task-cancel', 'tstopped1');
+    await v.rerender(1);
+    const dialog = collect(v.tree).join(' ');
+    assert.match(dialog, /Cancel “Old idea”\?/);
+    assert.match(dialog, /won.t come back on its own|only you can retry it/i, 'the body says it cannot auto-recover');
+    assert.equal(v.posts.length, 0, 'nothing posted before confirming');
+    confirmButton(v.tree).props.onClick();
+    await v.rerender();
+    assert.ok(v.posts.some((p) => p.path === '/__dsh_bots/tickets/tstopped1/cancel'), 'paused cancel posts to the cancel route');
+    v.hooks.runCleanups();
+  });
+});
+
+test('tasks: a paused task page shows Continue beside Cancel; a failed page can be canceled; both ask first', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const posts = mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  // A paused task: Continue (retry) and Cancel side by side, Cancel after Continue in the DOM.
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tstopped1');
+  await rerender();
+  const acts = findAll(tree, (n) => n.props['data-dsh-bots-ticket-retry'] === 'tstopped1' || n.props['data-dsh-bots-ticket-cancel'] === 'tstopped1');
+  assert.equal(acts.length, 2, 'paused page shows both Continue and Cancel');
+  assert.ok(acts[0].props['data-dsh-bots-ticket-retry'], 'Continue comes before Cancel');
+  assert.ok(acts[1].props['data-dsh-bots-ticket-cancel'], 'Cancel is the second action');
+  // Cancel a paused task from its page: the warning is final; it posts to `cancel`, not `stop`.
+  click(tree, 'data-dsh-bots-ticket-cancel', 'tstopped1');
+  await rerender(1);
+  assert.match(collect(tree).join(' '), /won.t come back on its own|only you can retry it/i, 'page dialog warns it is final');
+  assert.equal(posts.length, 0, 'nothing posted before confirming');
+  confirmButton(tree).props.onClick();
+  await rerender();
+  assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tstopped1/cancel'), 'paused page cancel posts to cancel route');
+  assert.ok(!posts.some((p) => p.path === '/__dsh_bots/tickets/tstopped1/stop'), 'not through the stop route');
+  // Back to a failed task: it can be canceled from its page, and Retry is still there.
+  click(tree, 'data-dsh-bots-tasks-back');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tfailed01');
+  await rerender();
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-cancel'] === 'tfailed01').length, 1, 'failed page has a cancel button');
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-retry'] === 'tfailed01').length, 1, 'failed page still has Retry');
+  click(tree, 'data-dsh-bots-ticket-cancel', 'tfailed01');
+  await rerender(1);
+  confirmButton(tree).props.onClick();
+  await rerender();
+  assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tfailed01/cancel'), 'failed page cancel posts to cancel route');
+  hooks.runCleanups();
+});
+
+test('tasks: an already-canceled task page has no Cancel button (only Retry)', async () => {
+  const saved = TICKETS.slice();
+  const savedDetail = { ...TICKET_DETAIL };
+  TICKETS.push(ticketRow('tcancel02', 'bot-b', 'canceled', 'Given up', { updatedAt: Date.now() - 15 * MIN }));
+  TICKET_DETAIL.tcancel02 = { text: 'Given up.', reports: [], runs: [], ended: { at: Date.now() - 15 * MIN, by: 'user', outcome: 'canceled' } };
+  try {
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext();
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) { hooks.rewind(); tree = panel({}); await flush(); }
+      hooks.rewind(); tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tcancel02');
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-cancel'] === 'tcancel02').length, 0, 'a canceled task has no Cancel button');
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-retry'] === 'tcancel02').length, 1, 'but Retry is still there');
+    hooks.runCleanups();
+  } finally {
+    TICKETS.splice(0, TICKETS.length, ...saved);
+    for (const k of Object.keys(TICKET_DETAIL)) if (!(k in savedDetail)) delete TICKET_DETAIL[k];
+  }
+});
+
 test('tasks: the detail shows who, where from, the reports and usage; each action posts to its route', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();
@@ -3360,7 +3474,9 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   assert.doesNotMatch(text, /the user/);
   assert.match(text, /No model calls yet\./);
   assert.match(text, /No report yet\. Bob reports when it is done, stuck, or has a question\./);
-  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-cancel']).length, 0, 'a failed task that ended cannot be canceled');
+  // A failed task that ended can still be canceled for good (DB-49), and retried explicitly.
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-cancel'] === 'tfailed01').length, 1, 'a failed task can be canceled');
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-retry'] === 'tfailed01').length, 1, 'a failed task can be retried too');
   click(tree, 'data-dsh-bots-ticket-retry', 'tfailed01');
   await rerender();
   assert.ok(posts.some((p) => p.path === '/__dsh_bots/tickets/tfailed01/retry'));
@@ -4903,6 +5019,11 @@ test('task words: every stage, report status and action has English and Chinese'
   // The screen says task, never ticket.
   for (const [k, v] of Object.entries(en)) assert.doesNotMatch(String(v), /ticket/i, k);
   for (const [k, v] of Object.entries(zh)) assert.doesNotMatch(String(v), /ticket|工单/i, k);
+  // The cancel confirmation makes the finality explicit in both languages (a paused / failed task can be canceled).
+  assert.match(en.taskCancelBody, /won.t come back on its own/i, 'English cancel body warns it cannot auto-recover');
+  assert.match(en.taskCancelBody, /only you can retry it/i, 'English cancel body says a manual retry is the only way back');
+  assert.match(zh.taskCancelBody, /不会自动恢复/, 'Chinese cancel body warns it cannot auto-recover');
+  assert.match(zh.taskCancelBody, /手动重试/, 'Chinese cancel body says a manual retry is the only way back');
 });
 
 // --- questions a bot asks (ask_user_question) -------------------------------------------------------
