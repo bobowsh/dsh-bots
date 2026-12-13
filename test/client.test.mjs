@@ -3311,6 +3311,48 @@ test('tasks: a task with no linked requirement says "No requirement" in the proj
   const none = findAll(tree, (n) => n.props['data-dsh-bots-ticket-need-none'] === true);
   assert.equal(none.length, 1, 'the empty-state row');
   assert.match(collect(none[0]).join(' '), /No requirement/);
+  // Still inside the one information card, on a whole row.
+  const card = findAll(tree, (n) => n.props.className === 'dshb-card dshb-facts')[0];
+  assert.ok(card, 'one information card');
+  assert.equal(findAll(card, (n) => n.props['data-dsh-bots-ticket-need-none'] === true).length, 1, 'the empty state is in the card');
+  assert.equal(findAll(card, (n) => n.props['data-dsh-bots-ticket-fact'] === 'need')[0].props['data-wide'], 'true', 'the row spans the card');
+  hooks.runCleanups();
+});
+
+test('tasks: a task filed under no project still gets the one two-column card, with its fields and requirement', async () => {
+  // tfailed01 is the fixture with no project: the card keeps the "no project" line and the task's own fields.
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tfailed01');
+  await rerender();
+  const card = findAll(tree, (n) => n.props['data-dsh-bots-ticket-project'] === 'none')[0];
+  assert.ok(card, 'the card says it has no project');
+  assert.equal(card.props.className, 'dshb-card dshb-facts', 'the same two-column card');
+  assert.equal(card.props['data-dsh-bots-ticket-facts'], '2');
+  const facts = findAll(card, (n) => n.props['data-dsh-bots-ticket-fact']).map((n) => n.props['data-dsh-bots-ticket-fact']);
+  for (const name of ['bot', 'requester', 'updated', 'need']) assert.ok(facts.includes(name), `${name} in the card`);
+  assert.match(collect(card).join(' '), /No project/);
+  // The fields that need a project (branch, folder, worktree) are absent rather than empty.
+  for (const name of ['project-name', 'project-branch', 'project-dir', 'worktree-base']) assert.equal(facts.includes(name), false, `no ${name}`);
+  // Nothing outside the card either.
+  const outside = findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact']).filter((n) => !findAll(card, (x) => x === n).length);
+  assert.equal(outside.length, 0, 'nothing left outside the card');
   hooks.runCleanups();
 });
 
