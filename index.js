@@ -2560,8 +2560,8 @@ export function apply(ctx, config, deps = {}) {
   const needOfTicket = (t) => (t ? needs.byTicket(rootTicketOf(t).id) : undefined);
   const needTasks = (n) => n.tickets.map((id) => tickets.get(id)).filter(Boolean);
   const needStatusOf = (n) => needStatus(n, needTasks(n), stageOf);
-  /** What a card must be for the person to archive it: done, dropped, or canceled. */
-  const ARCHIVABLE = ['done', 'stopped', 'canceled'];
+  /** What a card must be for the person to archive it: done, dropped, canceled, or paused (its tasks can go on). */
+  const ARCHIVABLE = ['done', 'stopped', 'canceled', 'paused'];
   /** Keep a need's latest status (for when its tasks are pruned). */
   const refreshNeed = (n) => {
     if (!n) return undefined;
@@ -2678,7 +2678,7 @@ export function apply(ctx, config, deps = {}) {
   const afterOf = (n) => (n?.after ?? []).map((id) => needs.get(id)).filter((x) => x && x.id !== n.id);
   /**
    * Where a card's wait stands: `ready` when every card it waits for is done, `stuck` when one of them
-   * will not get done (dropped, canceled, or ended without a result), else `waiting`; and those cards with their status.
+   * will not get done (dropped, canceled, or ended without a result), else `waiting` (a paused one may still go on); and those cards with their status.
    */
   function afterState(n) {
     const list = afterOf(n).map((x) => ({ need: x, status: needStatusOf(x).status }));
@@ -2819,9 +2819,10 @@ export function apply(ctx, config, deps = {}) {
       createdAt: n.createdAt,
       updatedAt,
       ...(s.endedAt ? { endedAt: s.endedAt } : {}),
-      // When a done, dropped or canceled card finished, for the board to order them by: a change after that (its tasks
-      // archived, a new title) does not move it. Marked done or dropped by hand, then; else when its tasks ended.
-      ...(s.status === 'done' || s.status === 'stopped' || s.status === 'canceled' ? { finishedAt: n.closed?.at || s.endedAt || updatedAt } : {}),
+      // When a done, dropped, canceled or paused card finished, for the board to order them by: a change after
+      // that (its tasks archived, a new title) does not move it. Marked done or dropped by hand, then; else when
+      // its tasks ended.
+      ...(s.status === 'done' || s.status === 'stopped' || s.status === 'canceled' || s.status === 'paused' ? { finishedAt: n.closed?.at || s.endedAt || updatedAt } : {}),
       ...(n.closed ? { closed: n.closed } : {}),
       ...(n.archivedAt ? { archivedAt: n.archivedAt } : {}),
     };
