@@ -13,7 +13,8 @@ version is out ([Updates](README.en.md#updates)).
   of its config, its notes and its journal (tasks and request cards are optional and off by default), and bring it
   back by handle — merging, overwriting or making a numbered copy when the handle is taken. Only whitelisted fields
   travel: keys, API keys, tokens and an app's `env`/`headers` are dropped, and a note or journal line that looks like
-  a secret is left out. Note text and `until` days are kept, and duplicate ids are skipped. A bad package is refused
+  a secret is left out. Note text and `until` days are kept, and identical notes are skipped (imported notes get fresh
+ids). A bad package is refused
   without writing a byte, and `bots.json` is copied to `bots.json.bak-import-<time>` before any write. Restart Harness
   after updating.
 

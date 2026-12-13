@@ -186,10 +186,13 @@ id) plus its own notes and journal. Tasks and request cards may be included with
 credential is dropped at every depth, and a note or journal line that looks like a secret is left out. When the handle
 is already here a strategy is required: `merge` takes over the fields the package carries and keeps the rest of the
 local bot and its local notes, `overwrite` replaces the fields and the notes, `copy` makes a new bot with a numbered
-handle and notes of its own. Duplicate note ids (and notes with the same text) are skipped; the text and `until` of
-imported notes are kept. An imported bot is never made the dispatcher. `bots.json` is copied to
+handle and notes of its own. Notes whose text is already present are skipped (imported notes get fresh ids); the text and
+`until` of the ones that are new are kept, and journal lines are matched by title and summary. An imported bot is
+never made the dispatcher. `bots.json` is copied to
 `bots.json.bak-import-<time>` before anything is written. Tasks and cards in a package stay in it as a reference;
-they are not restored. The panel offers all of this under Settings → **Export / import**.
+they are not restored. App connections and skills linked to local folders name things the importing machine may not
+have; they are carried but not created there, and a picture avatar becomes initials. The panel offers all of this
+under Settings → **Export / import**.
 
 ### Avatars
 
