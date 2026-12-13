@@ -5912,7 +5912,8 @@ export function apply(ctx, config, deps = {}) {
           if (!n) throw new Error(`no need ${String(args.need ?? '').trim()}. bot_recall {"ref":"needs"} lists them.`);
           if (action === 'start') {
             const st = needStatusOf(n).status;
-            if (st !== 'todo' && st !== 'stopped') throw new Error(`this card is ${st} already: only one in To do or dropped starts; carry it on in the chat, or reply to its task`);
+            // A card in To do, one dropped, or one whose tasks all paused can start again (it is not finished).
+            if (st !== 'todo' && st !== 'stopped' && st !== 'paused') throw new Error(`this card is ${st} already: only one in To do, dropped or paused starts; carry it on in the chat, or reply to its task`);
             next = await startCard(n, args.start_with !== undefined ? args.start_with : (n.startWith ?? ''));
             said = `Started card ${cardRefOf(next) || next.id} ("${next.title}"); it is ${needStatusOf(next).status} now.`;
           } else if (action === 'rename') {
@@ -7896,7 +7897,8 @@ export function apply(ctx, config, deps = {}) {
           // Bots 0.12: hand a card in To do (or a dropped one) out, mark one done, change what it says or where it is filed.
           case 'start': {
             const st = needStatusOf(n).status;
-            if (st !== 'todo' && st !== 'stopped') throw new Error(`this card is ${st} already: only one in To do or dropped starts; carry it on in the chat, or reply to its task`);
+            // A card in To do, one dropped, or one whose tasks all paused can start again (it is not finished).
+            if (st !== 'todo' && st !== 'stopped' && st !== 'paused') throw new Error(`this card is ${st} already: only one in To do, dropped or paused starts; carry it on in the chat, or reply to its task`);
             return { ok: true, ...needView(await startCard(n, String(body.assignee ?? ''))) };
           }
           case 'done':
@@ -7924,9 +7926,9 @@ export function apply(ctx, config, deps = {}) {
             scheduleWaiting();
             return { ok: true, ...needView(needs.get(n.id)) };
           }
-          // Put a card that is done, dropped or canceled away, off the board; and back.
+          // Put a card that is done, dropped, canceled or paused away, off the board; and back.
           case 'archive':
-            if (!ARCHIVABLE.includes(needStatusOf(n).status)) throw new Error('only a card that is done, dropped or canceled can be archived: this one is not finished');
+            if (!ARCHIVABLE.includes(needStatusOf(n).status)) throw new Error('only a card that is done, dropped, canceled or paused can be archived: this one is not finished');
             return { ok: true, ...needView(needs.archive(n.id)) };
           case 'unarchive':
             return { ok: true, ...needView(needs.unarchive(n.id)) };

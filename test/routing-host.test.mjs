@@ -3208,6 +3208,32 @@ test('cancel on a card\'s task: the card turns canceled with a finishedAt, and a
   env.dispose();
 });
 
+test('a card whose every task paused can start again (its start guard knows paused); one canceled cannot', async () => {
+  const env = boardBoot();
+  const { api } = env;
+  await api.request('POST', '/projects/save', { project: { name: 'One-person company', key: 'OPC' } });
+  const card = await api.request('POST', '/needs/create', { title: 'Paused work', projectId: 'OPC', assignee: '@scout' });
+  const task = api.tickets.get(card.tickets[0].id);
+  assert.ok(task && task.sessionId, 'the card has a running task');
+  // Every task paused (= the stored `stop`, shown as 已暂停): the card reads paused, not dropped.
+  await api.request('POST', `/tickets/${task.id}/stop`, {});
+  await tick();
+  await settle();
+  const paused = await api.request('GET', `/needs/${card.id}`);
+  assert.equal(paused.status, 'paused');
+  assert.ok(paused.finishedAt, 'a paused card carries a finishedAt for board ordering');
+  // The panel may start it again from the card (its guard must accept paused), and it goes back to work.
+  // It starts with the card's own `start_with`, as the panel passes it.
+  await api.request('POST', `/needs/${card.id}/start`, { assignee: '@scout' });
+  await tick();
+  await settle();
+  const again = await api.request('GET', `/needs/${card.id}`);
+  assert.notEqual(again.status, 'paused');
+  assert.ok(again.status === 'working' || again.status === 'todo', `started again: ${again.status}`);
+  assert.ok(again.tickets.length > card.tickets.length, 'starting it again hands out a new task');
+  env.dispose();
+});
+
 test('board filters: by the day a card was filed, by words in its number, title or description, with the project; a match past the first page is found', async () => {
   // Days of the local calendar, as the panel sends them.
   const day = (y, m, d, ...time) => new Date(y, m - 1, d, ...time).getTime();
@@ -3265,8 +3291,8 @@ test('board archive: a card that is done or dropped is put away and restored; Ar
   const later = await api.request('POST', '/needs/create', { title: 'Pricing page', start: false });
   const board = async (query = '') => (await api.request('GET', `/needs${query}`)).items.map((r) => r.id).sort();
   // Only what is finished: not a card under way, nor one in To do.
-  await assert.rejects(api.request('POST', `/needs/${card.id}/archive`, {}), /only a card that is done, dropped or canceled can be archived/);
-  await assert.rejects(api.request('POST', `/needs/${later.id}/archive`, {}), /only a card that is done, dropped or canceled can be archived/);
+  await assert.rejects(api.request('POST', `/needs/${card.id}/archive`, {}), /only a card that is done, dropped, canceled or paused can be archived/);
+  await assert.rejects(api.request('POST', `/needs/${later.id}/archive`, {}), /only a card that is done, dropped, canceled or paused can be archived/);
   await h.step(t.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Fixed for 16 and 17.' } }] });
   let v = await api.request('POST', `/needs/${card.id}/archive`, {});
   assert.ok(v.archivedAt > 0);

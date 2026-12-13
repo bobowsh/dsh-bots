@@ -2828,8 +2828,9 @@ test('tasks: the rail badge counts what needs you; the view groups needs you, in
     const groups = findAll(v.tree, (n) => n.props['data-dsh-bots-task-group']).map((n) => [n.props['data-dsh-bots-task-group'], findAll(n, (x) => x.props['data-dsh-bots-task']).map((x) => x.props['data-dsh-bots-task'])]);
     assert.deepEqual(groups, [
       ['needs', ['tquestion', 'tfailed01', 'tstalled1']],
-      ['progress', ['tqueued01', 'tworking1']],
-      ['done', ['tdone0001', 'tstopped1']],
+      // A paused task stays among the moving ones (it can go on), not in "recently done".
+      ['progress', ['tqueued01', 'tworking1', 'tstopped1']],
+      ['done', ['tdone0001']],
     ]);
     const row = findAll(v.tree, (n) => n.props['data-dsh-bots-task'] === 'tquestion')[0];
     const text = collect(row).join(' ');
@@ -2919,7 +2920,7 @@ test('tasks: a status filter splits every task into 运行中 / 排队 / 暂停 
       // 全部: back to everything, grouped as before.
       click(v.tree, 'data-dsh-bots-task-filter', 'all');
       await v.rerender(1);
-      assert.deepEqual(ids(v.tree), ['tquestion', 'tfailed01', 'tstalled1', 'tqueued01', 'tworking1', 'tcancel01', 'tdone0001', 'tstopped1']);
+      assert.deepEqual(ids(v.tree), ['tquestion', 'tfailed01', 'tstalled1', 'tqueued01', 'tworking1', 'tstopped1', 'tcancel01', 'tdone0001']);
       assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered']).length, 0);
       // The numbers follow a refresh: bot-c has one task in running, queued and paused.
       findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-bot'])[0].props.onChange({ target: { value: 'bot-c' } });

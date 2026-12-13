@@ -3467,7 +3467,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // --- tasks: the list, one task, a bot's open tasks, cards in the timeline ---------------
 
     const NEEDS_YOU = ['question', 'failed', 'stalled'];
-    const FINISHED = ['done', 'stopped', 'canceled'];
+    // Settled for good: done, or canceled. A paused task is resumable, so it stays among the moving ones.
+    const FINISHED = ['done', 'canceled'];
     // A task the person can pause or cancel from its row: only the plainly open stages. `failed` is left out
     // of the row's quick actions because a row cannot tell an ended failure from an open (blocked) one; the
     // task page offers both for every open task, including an open one whose last report is blocked.
@@ -4060,7 +4061,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** Their references (`OPC-11, OPC-12`); `stuck`: only those that will not get done. */
     const afterRefs = (row, stuck = false) =>
       afterList(row)
-        .filter((x) => !stuck || x.status === 'stopped' || x.status === 'failed' || x.status === 'canceled' || x.status === 'paused')
+        .filter((x) => !stuck || x.status === 'stopped' || x.status === 'failed' || x.status === 'canceled')
         .map((x) => x.ref || str(x.title))
         .join(', ');
     /** Cards another card may wait for: not itself, not dropped or canceled, not already waited for. */
@@ -12419,8 +12420,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsWorkingEmpty: 'Nothing is in progress.',
         needsDone: 'Done',
         needsDoneEmpty: 'Nothing delivered yet.',
-        needsShowStopped: 'Show dropped ({n})',
-        needsHideStopped: 'Hide dropped',
+        needsShowStopped: 'Show paused, canceled and dropped ({n})',
+        needsHideStopped: 'Hide paused, canceled and dropped',
         needsEmptyTitle: 'No requests yet',
         needsEmptyBody: 'File a card with New card, or ask your Product Manager for something in the chat. Each request shows up here as a card, with how far the team got.',
         needsUnavailable: 'Could not load your requests.',
@@ -13750,8 +13751,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsWorkingEmpty: '没有进行中的事。',
         needsDone: '已完成',
         needsDoneEmpty: '还没有交付的事。',
-        needsShowStopped: '显示已取消的（{n}）',
-        needsHideStopped: '收起已取消的',
+        needsShowStopped: '显示已暂停或已取消的（{n}）',
+        needsHideStopped: '收起已暂停或已取消的',
         needsEmptyTitle: '还没有需求',
         needsEmptyBody: '点「新建卡片」，或在聊天里交给产品经理一件事，它就会作为一张卡出现在这里，写清要什么、团队做到了哪一步。',
         needsUnavailable: '没能加载需求。',
