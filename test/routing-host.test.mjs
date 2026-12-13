@@ -2313,7 +2313,7 @@ test('bot_need create: a To do card with no task (project, issue link, start_wit
   assert.match(task.text, /Add a board quick action/);
   assert.match(task.text, /Issue: bobowsh\/dsh-bots#31/);
   // A card under way cannot be started again.
-  await assert.rejects(call('bot_need', { action: 'start', need: made.need.id }, sid), /under way already/);
+  await assert.rejects(call('bot_need', { action: 'start', need: made.need.id }, sid), /this card is working already/);
 });
 
 // --- the board: cards and projects (Bots 0.12) ------------------------------------------------------
@@ -2741,7 +2741,7 @@ test('board: To do waits for the person; start, done, save and moving between pr
   v = await api.request('POST', `/needs/${later.id}/start`, {});
   assert.equal(v.status, 'working');
   assert.match(textOfMsg(h.agentsById.get(sid).deliveries.at(-1).message), /\[Card WEB-1\]/);
-  await assert.rejects(api.request('POST', `/needs/${later.id}/start`, {}), /under way already/);
+  await assert.rejects(api.request('POST', `/needs/${later.id}/start`, {}), /this card is working already/);
   // The dispatcher restates it anyway: still that card, since it is all the person said in that turn.
   const [r] = await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Build the pricing page.', need: 'A pricing page' } }] });
   assert.equal(r.need.id, later.id);

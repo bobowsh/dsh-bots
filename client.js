@@ -4660,13 +4660,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState(false);
       // The board (Bots 0.12): who a card in To do goes to, its description being edited, marking it done.
-      const [who, setWho] = useState('');
+      const [who, setWho] = useState(null);
       const [desc, setDesc] = useState(null);
       const [confirmDone, setConfirmDone] = useState(false);
       // Its history open beside it, and a message on its way (`sent` counts those that went, for the history to load again).
       const [history, setHistory] = useState(false);
       const [sending, setSending] = useState(false);
       const [sent, setSent] = useState(0);
+      // A card's own `start_with` is who a To do card goes to unless the person picks another; a fresh card resets the pick.
+      useEffect(() => setWho(null), [id]);
       const v = data && typeof data === 'object' && typeof data.id === 'string' ? data : null;
       const back = h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-needs-back': true, onClick: onBack, style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: SMALL } }, Icon.back(12), t('allNeeds'));
       if (!v) {
@@ -4710,6 +4712,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const open = v.status === 'waiting' || v.status === 'working' || v.status === 'failed';
       const projects = projectRows(pdata);
       const startable = v.status === 'todo' || v.status === 'stopped';
+      // Who it starts with: the person's pick (`who`), else the card's own `start_with`; '' is the dispatcher.
+      const assignee = who === null ? (v.startWith || '') : who;
       const front = bots.find((b) => b.id === primaryId) ?? null;
       const mates = bots.filter((b) => b.id !== primaryId);
       const saveDesc = () => void post('save', { description: str(desc) }, t('cardSaved')).then((ok) => ok && setDesc(null));
@@ -4804,12 +4808,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               startable && mates.length
                 ? h(
                     'select',
-                    { className: 'dshb-input', value: who || v.startWith || '', disabled: busy, 'aria-label': t('cardAssignee'), 'data-dsh-bots-need-assignee': v.id, onChange: (e) => setWho(e.target.value), style: { width: 'auto', maxWidth: 200, height: 30, fontSize: SMALL } },
+                    { className: 'dshb-input', value: assignee, disabled: busy, 'aria-label': t('cardAssignee'), 'data-dsh-bots-need-assignee': v.id, onChange: (e) => setWho(e.target.value), style: { width: 'auto', maxWidth: 200, height: 30, fontSize: SMALL } },
                     h('option', { value: '' }, t('cardToDispatcher', { name: front?.name ?? t('dispatcher') })),
                     mates.map((b) => h('option', { key: b.id, value: b.id }, `${b.name} (@${b.handle})`)),
                   )
                 : null,
-              startable ? h(Btn, { kind: 'primary', icon: Icon.play(12), disabled: busy || !front, onClick: () => void post('start', { assignee: who || v.startWith || '' }, t('cardStarted')), 'data-dsh-bots-need-start': v.id }, t('cardStart')) : null,
+              startable ? h(Btn, { kind: 'primary', icon: Icon.play(12), disabled: busy || !front, onClick: () => void post('start', { assignee }, t('cardStarted')), 'data-dsh-bots-need-start': v.id }, t('cardStart')) : null,
               draft === null ? h(Btn, { icon: Icon.edit(13), disabled: busy, onClick: () => setDraft(str(v.title)), 'data-dsh-bots-need-rename': v.id }, t('needRename')) : null,
               open || v.status === 'todo' ? h(Btn, { icon: Icon.check(13), disabled: busy, onClick: () => (open ? setConfirmDone(true) : void post('done', {}, t('cardMarkedDone'))), 'data-dsh-bots-need-done': v.id }, t('cardMarkDone')) : null,
               open || v.status === 'todo' ? h(Btn, { kind: 'danger', icon: Icon.stop(12), disabled: busy, onClick: () => setConfirm(true), 'data-dsh-bots-need-drop': v.id }, t('needDrop')) : null,

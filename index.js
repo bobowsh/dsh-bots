@@ -5786,7 +5786,7 @@ export function apply(ctx, config, deps = {}) {
           if (!n) throw new Error(`no need ${String(args.need ?? '').trim()}. bot_recall {"ref":"needs"} lists them.`);
           if (action === 'start') {
             const st = needStatusOf(n).status;
-            if (st !== 'todo' && st !== 'stopped') throw new Error('this card is under way already: carry it on in the chat, or reply to its task');
+            if (st !== 'todo' && st !== 'stopped') throw new Error(`this card is ${st} already: only one in To do or dropped starts; carry it on in the chat, or reply to its task`);
             next = await startCard(n, args.start_with !== undefined ? args.start_with : (n.startWith ?? ''));
             said = `Started card ${cardRefOf(next) || next.id} ("${next.title}"); it is ${needStatusOf(next).status} now.`;
           } else if (action === 'rename') {
@@ -7759,7 +7759,7 @@ export function apply(ctx, config, deps = {}) {
           // Bots 0.12: hand a card in To do (or a dropped one) out, mark one done, change what it says or where it is filed.
           case 'start': {
             const st = needStatusOf(n).status;
-            if (st !== 'todo' && st !== 'stopped') throw new Error('this card is under way already: carry it on in the chat, or reply to its task');
+            if (st !== 'todo' && st !== 'stopped') throw new Error(`this card is ${st} already: only one in To do or dropped starts; carry it on in the chat, or reply to its task`);
             return { ok: true, ...needView(await startCard(n, String(body.assignee ?? ''))) };
           }
           case 'done':
