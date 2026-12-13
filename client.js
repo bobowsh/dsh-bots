@@ -1692,7 +1692,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return h(
         'div',
         { style: { display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 0', maxWidth: 880, margin: '0 auto' } },
-        rows.map((r) => (r && r.traffic ? h(BotTraffic, { key: r.key, t, items: r.items, level, onPreview }) : r)),
+        rows.map((r) => (r && r.traffic ? h(BotTraffic, { key: r.key, t, items: r.items, level, onPreview, botId }) : r)),
       );
     }
     /** Whether a message shows its thread's link: it is answering there, or its replies are not all right under it. */
@@ -1781,7 +1781,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return [...s].length > 160 ? `${[...s].slice(0, 159).join('').trimEnd()}…` : s;
     }
     /** Consecutive messages between bots, as one quiet group at the chosen level of detail. */
-    function BotTraffic({ t, items, level, onPreview }) {
+    function BotTraffic({ t, items, level, onPreview, botId }) {
       let lastTime = '';
       return h(
         'div',
@@ -1792,7 +1792,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           // A time shows once for a run of messages in the same minute.
           const showTime = time !== lastTime;
           lastTime = time;
-          return h(TrafficItem, { key: m.id ?? i, t, m, level, onPreview, time: showTime ? time : '' });
+          return h(TrafficItem, { key: m.id ?? i, t, m, level, onPreview, botId, time: showTime ? time : '' });
         }),
       );
     }
@@ -1803,7 +1803,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * `short`: that and two lines of the text. `full`: the whole text, and a delegation's task card.
      * A message added to a task opened earlier (`added`) shows its own words and says it was added.
      */
-    function TrafficItem({ t, m, level, time, onPreview }) {
+    function TrafficItem({ t, m, level, time, onPreview, botId }) {
       const [open, setOpen] = useState(false);
       const from = party(t, m.from);
       const to = party(t, m.to);
@@ -1835,22 +1835,40 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     : h(StageChip, { t, stage })
                 : null;
       const taskAttr = added ? 'data-dsh-bots-added-task' : 'data-dsh-bots-report-task';
-      const who = [
-        h(PartyAvatar, { key: 'fa', p: from, size: 16 }),
-        h('span', { key: 'fn', className: 'dshb-tname' }, from.name),
-        h('span', { key: 'ar', style: { color: C.faint, display: 'inline-flex', flex: 'none' } }, Icon.arrow(10)),
-        h(PartyAvatar, { key: 'ta', p: to, size: 16 }),
-        h('span', { key: 'tn', className: 'dshb-tname' }, to.name),
-      ];
+      // Which end is "me" in the chat being read: a message the current bot sent points at the other bot,
+      // one it received comes from it. Then only the other party and an arrow show (no own name).
+      const selfIsFrom = Boolean(botId) && m.kind !== 'system' && m.from === botId && m.from !== m.to;
+      const selfIsTo = Boolean(botId) && m.kind !== 'system' && m.to === botId && m.from !== m.to;
+      const other = selfIsFrom ? to : selfIsTo ? from : null;
+      const dir = selfIsFrom ? 'out' : selfIsTo ? 'in' : '';
+      const arrowStyle = { color: C.faint, display: 'inline-flex', flex: 'none' };
+      const who = other
+        ? [
+            h(PartyAvatar, { key: 'oa', p: other, size: 16 }),
+            h('span', { key: 'on', className: 'dshb-tname' }, other.name),
+            // Name first, then the arrow, pointing the way the message travels: received comes toward me (→),
+            // sent goes out to the other bot (←). The viewer's own name stays hidden.
+            h('span', { key: 'ar', style: arrowStyle, 'data-dsh-dir': dir }, selfIsFrom ? Icon.back(10) : Icon.arrow(10)),
+          ]
+        : [
+            h(PartyAvatar, { key: 'fa', p: from, size: 16 }),
+            h('span', { key: 'fn', className: 'dshb-tname' }, from.name),
+            h('span', { key: 'ar', style: arrowStyle }, Icon.arrow(10)),
+            h(PartyAvatar, { key: 'ta', p: to, size: 16 }),
+            h('span', { key: 'tn', className: 'dshb-tname' }, to.name),
+          ];
+      // Hovering still tells the whole story: both ends and the full date and time, even where the row omits "me".
+      const fullWhen = Number.isFinite(toMs(m.at)) ? fmtDate(toMs(m.at)) : '';
+      const fullInfo = `${from.name} → ${to.name}${fullWhen ? ` · ${fullWhen}` : ''}`;
       const timeEl = h('span', { className: 'dshb-ttime' }, time);
       if (full) {
         // The whole message: a header (who, its stage, a link to its task), the task card, the text.
         return h(
           'div',
-          { className: 'dshb-titem dshb-fade', 'data-dsh-bots-msg': m.kind, 'data-level': 'full' },
+          { className: 'dshb-titem dshb-fade', 'data-dsh-bots-msg': m.kind, 'data-level': 'full', 'data-dsh-bots-dir': dir || undefined },
           h(
             'div',
-            { className: 'dshb-tline', style: { cursor: 'default' } },
+            { className: 'dshb-tline', title: fullInfo, style: { cursor: 'default' } },
             who,
             h('span', { style: { flex: 1 } }),
             delegation ? (view?.asking ? h(TaskChip, { t, row: view }) : live ? h(LiveChip, { t, a: live }) : null) : chip,
@@ -1876,13 +1894,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const lineSubject = short && !ownTitle ? '' : subject;
       return h(
         'div',
-        { className: 'dshb-titem dshb-fade', 'data-dsh-bots-msg': m.kind, 'data-level': level },
+        { className: 'dshb-titem dshb-fade', 'data-dsh-bots-msg': m.kind, 'data-level': level, 'data-dsh-bots-dir': dir || undefined },
         h(
           'button',
           {
             type: 'button',
             className: 'dshb-tline',
-            title: ticketId ? `${t('openTask')}: ${subject}` : t('showMore'),
+            title: `${fullInfo} · ${ticketId ? `${t('openTask')}: ${subject}` : t('showMore')}`,
             ...(delegation ? { 'data-dsh-bots-task-card': ticketId } : ticketId ? { [taskAttr]: ticketId } : { 'data-dsh-bots-expand': m.id ?? true }),
             onClick: (e) => {
               e?.stopPropagation?.();
@@ -1961,7 +1979,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const ticketId = messageTicket(m);
       const report = messageReport(m);
       const notice = messageNotice(m);
-      if (between || m.kind === 'system') return h(BotTraffic, { t, items: [m], onPreview, level: botMessagesLevel() });
+      if (between || m.kind === 'system') return h(BotTraffic, { t, items: [m], onPreview, botId, level: botMessagesLevel() });
       if (mine) {
         const state = m.pending || m.failed ? h(SendState, { t, m, onRetry }) : null;
         // Images sent with it (Bots 0.17) go above its words, as a chat app shows them; a message may be images alone.
