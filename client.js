@@ -3864,11 +3864,54 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** What the board was last filtered by. Kept while the page is open, so coming back from a card finds the same list. */
     let boardFilters = { project: '', period: '', from: '', to: '', q: '', archived: false };
     /** One card on the board: its reference and title, how far it got, who works on it, the latest word. It can be dragged to another column. */
-    function BoardCard({ t, row, onOpen, onDrag, action = null }) {
+    function BoardCard({ t, row, onOpen, onDrag, onAction = null, action = null }) {
       const latest = row.latest && typeof row.latest === 'object' && str(row.latest.preview).trim() ? row.latest : null;
       const bots = (Array.isArray(row.bots) ? row.bots : []).filter((b) => typeof b === 'string').slice(0, 4);
       const when = row.status === 'done' && row.endedAt ? t('needDelivered', { when: fmtAgo(t, row.endedAt) }) : fmtAgo(t, row.updatedAt);
       const chip = row.status === 'waiting' || row.status === 'failed' || (row.status === 'working' && Number(row.total) > 1);
+      // The quick actions on a card's top-right corner: the same things its own page offers, only those that fit its
+      // status — start / mark done / drop while open (In progress, Waiting, To do), archive once it is finished.
+      const quick = !onAction
+        ? []
+        : row.status === 'todo'
+          ? [
+              { a: 'start', icon: Icon.play(12), title: t('cardStart') },
+              { a: 'done', icon: Icon.check(12), title: t('cardMarkDone') },
+              { a: 'drop', icon: Icon.stop(11), title: t('needDrop'), danger: true },
+            ]
+          : row.status === 'stopped'
+            ? [
+                { a: 'start', icon: Icon.play(12), title: t('cardStart') },
+                { a: 'archive', icon: Icon.layers(12), title: t('cardArchive') },
+              ]
+            : row.status === 'done'
+              ? [{ a: 'archive', icon: Icon.layers(12), title: t('cardArchive') }]
+              : [
+                  { a: 'done', icon: Icon.check(12), title: t('cardMarkDone') },
+                  { a: 'drop', icon: Icon.stop(11), title: t('needDrop'), danger: true },
+                ];
+      const quickRow = quick.length
+        ? h(
+            'span',
+            { 'data-dsh-bots-need-actions': row.id, onClick: (e) => e.stopPropagation?.(), onKeyDown: (e) => e.stopPropagation?.(), style: { display: 'inline-flex', alignItems: 'center', gap: 1, marginLeft: 'auto', flex: 'none' } },
+            quick.map((q) =>
+              h(Btn, {
+                key: q.a,
+                size: 'sm',
+                kind: 'ghost',
+                icon: q.icon,
+                title: q.title,
+                style: q.danger ? { color: C.error } : undefined,
+                'data-dsh-bots-card-act': q.a,
+                'data-dsh-bots-card-id': row.id,
+                onClick: (e) => {
+                  e?.stopPropagation?.();
+                  onAction(row, q.a);
+                },
+              }),
+            ),
+          )
+        : null;
       return h(
         'div',
         {
@@ -3897,7 +3940,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           },
           style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 12px', cursor: 'pointer', minWidth: 0 },
         },
-        row.ref || chip || issueLinks(row).length
+        row.ref || chip || issueLinks(row).length || quick.length
           ? h(
               'div',
               { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexWrap: 'wrap' } },
@@ -3905,6 +3948,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               chip ? h(NeedChip, { t, row }) : null,
               // A click on the issue opens GitHub, not the card.
               issueLinks(row).map((l) => h('span', { key: l.ref, onClick: (e) => e.stopPropagation?.(), style: { marginLeft: 'auto' } }, h(IssueLink, { link: l }))),
+              quickRow,
             )
           : null,
         h('div', { style: { fontWeight: 600, lineHeight: 1.4, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', overflowWrap: 'anywhere' } }, str(row.title).trim() || t('untitledTask')),
@@ -3941,7 +3985,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
     /** One column of the board; while a card is dragged, the columns it may go to are marked, and dropping it there acts. */
-    function BoardColumn({ t, col, rows, count, dragging, over, onOver, onDropCard, onOpen, onDrag, children }) {
+    function BoardColumn({ t, col, rows, count, dragging, over, onOver, onDropCard, onOpen, onDrag, onAction, children }) {
       const action = dropAction(dragging, col.id);
       const lit = Boolean(action) && over === col.id;
       return h(
@@ -3986,7 +4030,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h('span', { style: { fontWeight: 500, color: C.faint } }, count ?? rows.length),
           action ? h('span', { style: { marginLeft: 'auto', fontSize: TINY, fontWeight: 500, color: C.label } }, t(action === 'start' ? 'boardDropStart' : 'boardDropDone')) : null,
         ),
-        rows.length === 0 ? h('div', { style: { fontSize: TINY, color: C.faint, padding: '4px 4px 8px', lineHeight: 1.5 } }, col.empty) : rows.map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, onDrag })),
+        rows.length === 0 ? h('div', { style: { fontSize: TINY, color: C.faint, padding: '4px 4px 8px', lineHeight: 1.5 } }, col.empty) : rows.map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, onDrag, onAction })),
         children ?? null,
       );
     }
@@ -4295,15 +4339,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const act = (row, action) =>
         postJson(`needs/${encodeURIComponent(row.id)}/${action}`, {}).then((r) => {
           if (r && r.ok !== false) {
-            toast(t(action === 'start' ? 'cardStarted' : action === 'unarchive' ? 'cardRestored' : 'cardMarkedDone'));
+            toast(t(action === 'start' ? 'cardStarted' : action === 'unarchive' ? 'cardRestored' : action === 'drop' ? 'needDropped' : action === 'archive' ? 'cardArchivedToast' : 'cardMarkedDone'));
             void reload();
             void refreshState();
           } else toast(r?.reason || t('actionFailed'), 'error');
         });
-      // Done closes the tasks still under way: asked first.
-      const dropCard = (row, action) => {
+      // Marking a live card done, or dropping one, ends the tasks under it: asked first, as its own page does.
+      const runAction = (row, action) => {
         setDragging(null);
-        if (action === 'done' && (row.status === 'working' || row.status === 'waiting' || row.status === 'failed')) setConfirm(row);
+        if (action === 'drop' || (action === 'done' && (row.status === 'working' || row.status === 'waiting' || row.status === 'failed'))) setConfirm({ row, action });
         else void act(row, action);
       };
       const chip = (id, label, n) =>
@@ -4385,7 +4429,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   columns.map((g) =>
                     h(
                       BoardColumn,
-                      { key: g.id, t, col: g, rows: g.rows, count: g.id === 'done' ? doneCount : undefined, dragging, over, onOver: setOver, onDropCard: dropCard, onOpen, onDrag: setDragging },
+                      { key: g.id, t, col: g, rows: g.rows, count: g.id === 'done' ? doneCount : undefined, dragging, over, onOver: setOver, onDropCard: runAction, onOpen, onDrag: setDragging, onAction: runAction },
                       g.id === 'done' && doneCount > doneShown ? h('div', null, h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setDoneShown((n) => n + DONE_PAGE), 'data-dsh-bots-needs-more': true }, t('showMore'))) : null,
                     ),
                   ),
@@ -4395,7 +4439,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                       'div',
                       { key: 'stopped', 'data-dsh-bots-need-group': 'stopped', 'data-count': stopped.length },
                       h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setShowStopped((x) => !x), 'data-dsh-bots-needs-stopped': true }, showStopped ? t('needsHideStopped') : t('needsShowStopped', { n: stopped.length })),
-                      showStopped ? h('div', { style: { marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 8 } }, stopped.map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, onDrag: setDragging }))) : null,
+                      showStopped ? h('div', { style: { marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 8 } }, stopped.map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, onDrag: setDragging, onAction: runAction }))) : null,
                     )
                   : null,
               ],
@@ -4426,11 +4470,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         confirm
           ? h(Confirm, {
               t,
-              title: t('cardDoneTitle', { title: str(confirm.title) }),
-              body: t('cardDoneBody'),
-              confirmLabel: t('cardMarkDone'),
+              title: t(confirm.action === 'drop' ? 'needDropTitle' : 'cardDoneTitle', { title: str(confirm.row.title) }),
+              body: t(confirm.action === 'drop' ? 'needDropBody' : 'cardDoneBody'),
+              confirmLabel: t(confirm.action === 'drop' ? 'needDrop' : 'cardMarkDone'),
               onClose: () => setConfirm(null),
-              onConfirm: () => act(confirm, 'done'),
+              onConfirm: () => void act(confirm.row, confirm.action),
             })
           : null,
       );
