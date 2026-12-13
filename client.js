@@ -11342,6 +11342,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           onSelect: (id) => {
             setSelected(id);
             setView('bot');
+            // Clicking a bot means "open its conversation", not "keep whatever tab was showing".
+            setTab('chat');
           },
           onNew: () => setCreating(true),
           onNewTeam: () => setTeamEdit({}),
