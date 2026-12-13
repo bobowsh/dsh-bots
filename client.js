@@ -984,7 +984,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     const Input = (props) => h('input', { className: `dshb-input${props.mono ? ' dshb-mono' : ''}`, ...props, mono: undefined });
     const TextArea = (props) => h('textarea', { className: `dshb-input${props.mono ? ' dshb-mono' : ''}`, ...props, mono: undefined });
-    const Section = ({ title, hint, right, children }) =>
+    const Section = ({ title, hint, right, children, titleColor }) =>
       h(
         'section',
         { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -994,7 +994,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h(
             'div',
             { style: { minWidth: 0 } },
-            h('div', { style: { fontSize: SMALL, fontWeight: 700, letterSpacing: '.02em', textTransform: 'uppercase', color: C.muted } }, title),
+            h('div', { style: { fontSize: SMALL, fontWeight: 700, letterSpacing: '.02em', textTransform: 'uppercase', color: titleColor || C.muted } }, title),
             hint ? h('div', { style: { fontSize: TINY, color: C.faint, marginTop: 3, lineHeight: 1.5 } }, hint) : null,
           ),
           right ?? null,
@@ -3463,7 +3463,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const FINISHED = ['done', 'stopped'];
     const STAGE_COLOR = { question: C.warn, failed: C.error, stalled: C.warn, queued: C.muted, working: C.ok, done: C.label, stopped: C.muted };
     const REPORT_STATUSES = ['progress', 'done', 'blocked', 'question'];
-    const REPORT_COLOR = { progress: C.muted, done: C.ok, blocked: C.error, question: C.warn };
+    // `note` is the person's own addition on a task page (Bots 0.27), shown in the reports timeline.
+    const REPORT_COLOR = { progress: C.muted, done: C.ok, blocked: C.error, question: C.warn, note: C.label };
     /** Open tasks of a bot, from the polled counts. */
     const openTaskCount = (bot) => ['working', 'question', 'stalled', 'queued'].reduce((n, k) => n + (Number(bot?.tickets?.[k]) || 0), 0);
     const DONE_PAGE = 20;
@@ -5131,8 +5132,22 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const via = v.via ?? origin.via ?? (fromPanelThread ? '' : originThread?.kind);
       const parentId = typeof v.parentId === 'string' ? v.parentId : typeof v.parent === 'string' ? v.parent : v.parent?.id;
       const children = (Array.isArray(v.children) ? v.children : []).map((c) => (typeof c === 'string' ? c : c?.id)).filter((c) => typeof c === 'string');
-      // The latest report first, so a long task is read from the top.
-      const reports = (Array.isArray(v.reports) ? v.reports : []).filter((r) => r && typeof r === 'object').slice().sort((a, b) => (toMs(b.at) || 0) - (toMs(a.at) || 0));
+      // One timeline: the worker's reports and the person's own additions on this page, oldest first,
+      // so an addition reads just before the report it led to. A note wins a tie so it stays above it.
+      const reports = (Array.isArray(v.reports) ? v.reports : []).filter((r) => r && typeof r === 'object');
+      const notes = (Array.isArray(v.supplements) ? v.supplements : [])
+        .filter((s) => s && typeof s === 'object' && str(s.text).trim())
+        .map((s) => ({ at: s.at, status: 'note', text: s.text }));
+      const timeline = [...reports, ...notes]
+        .map((e, i) => ({ e, i }))
+        .sort((a, b) => {
+          const d = (toMs(a.e.at) || 0) - (toMs(b.e.at) || 0);
+          if (d !== 0) return d;
+          const na = a.e.status === 'note' ? 0 : 1;
+          const nb = b.e.status === 'note' ? 0 : 1;
+          return na - nb || a.i - b.i;
+        })
+        .map((x) => x.e);
       const runs = (Array.isArray(v.runs) ? v.runs : []).filter((r) => r && typeof r === 'object');
       // The Host's totals also count calls outside a run (the task's memory summary); else the runs' sum.
       const total = v.usage && typeof v.usage === 'object' ? v.usage : null;
@@ -5203,7 +5218,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               { className: 'dshb-card', style: { display: 'flex', flexDirection: 'column', gap: 7 } },
               fact(t('taskFactBot'), h('button', { type: 'button', className: 'dshb-link', onClick: () => navigate(v.botId), style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: v.botId, size: 16 }), name), 'bot'),
               fact(t('taskFactAsked'), requesterBot(v) ? h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6 } }, h(BotFace, { id: requesterBot(v), size: 16 }), requesterName(t, v)) : requesterName(t, v), 'requester'),
-              fact(t('taskFactFrom'), fromValue, 'from'),
+              fromPanelThread ? null : fact(t('taskFactFrom'), fromValue, 'from'),
               fact(t('taskFactUpdated'), h('span', { title: fmtDate(toMs(v.updatedAt)) }, fmtAgo(t, v.updatedAt)), 'updated'),
             ),
             h(
@@ -5219,48 +5234,36 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   )
                 : h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-project': 'none', style: { fontSize: SMALL, color: C.faint } }, t('taskNoProject')),
             ),
-            Array.isArray(v.userMessages) && v.userMessages.length
-              ? h(
-                  Section,
-                  { title: t('taskUserInput'), hint: t('taskUserInputHint') },
-                  h(
-                    'div',
-                    { 'data-dsh-bots-user-messages': v.userMessages.length, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-                    v.userMessages.map((m, i) => h('div', { key: i, 'data-dsh-bots-user-message': true, className: 'dshb-card', style: { fontSize: FONT, lineHeight: 1.55, background: tint(C.label, 7), borderColor: tint(C.label, 20) } }, h(RichText, { t, text: str(m.text), variant: 'body' }))),
-                  ),
-                )
-              : null,
-            str(v.text).trim() ? h(Section, { title: t('taskAsked') }, h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-text': true, style: { display: 'flex', flexDirection: 'column', gap: 8 } }, h(Clamp, { t, text: v.text, lines: 8, style: { fontSize: SMALL } }), h(MessageImages, { t, images: imagesOf(v), max: 120 }), h(MessageFiles, { files: filesOf(v) }))) : null,
+            str(v.text).trim() ? h(Section, { title: t('taskAsked'), titleColor: C.primary }, h('div', { className: 'dshb-card', 'data-dsh-bots-ticket-text': true, style: { display: 'flex', flexDirection: 'column', gap: 8 } }, h(Clamp, { t, text: v.text, lines: 8, style: { fontSize: SMALL } }), h(MessageImages, { t, images: imagesOf(v), max: 120 }), h(MessageFiles, { files: filesOf(v) }))) : null,
             h(
               Section,
-              { title: t('taskReports') },
-              reports.length === 0
+              { title: t('taskReports'), titleColor: C.primary },
+              timeline.length === 0
                 ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskNoReports', { name }))
                 : h(
                     'div',
-                    { 'data-dsh-bots-reports': reports.length, style: { display: 'flex', flexDirection: 'column' } },
-                    reports.map((r, i) =>
-                      h(
+                    { 'data-dsh-bots-reports': timeline.length, style: { display: 'flex', flexDirection: 'column' } },
+                    timeline.map((r, i) => {
+                      // The newest (last) one is read in full; older ones fold.
+                      const last = i === timeline.length - 1;
+                      return h(
                         'div',
-                        // Keyed oldest first, so a new report on top leaves the others as they were.
-                        { key: `${r.at}-${reports.length - i}`, 'data-dsh-bots-report-item': r.status, 'data-latest': i === 0 ? 'true' : undefined, style: { display: 'flex', gap: 10 } },
+                        { key: `${r.at}-${i}`, 'data-dsh-bots-report-item': r.status, 'data-latest': last ? 'true' : undefined, style: { display: 'flex', gap: 10 } },
                         h(
                           'div',
                           { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', width: 12, flex: 'none', paddingTop: 6 } },
                           h('span', { style: { width: 9, height: 9, borderRadius: '50%', background: REPORT_COLOR[r.status] ?? C.faint, flex: 'none' } }),
-                          i < reports.length - 1 ? h('span', { style: { flex: 1, width: 2, marginTop: 3, background: C.border1 } }) : null,
+                          i < timeline.length - 1 ? h('span', { style: { flex: 1, width: 2, marginTop: 3, background: C.border1 } }) : null,
                         ),
                         h(
                           'div',
-                          { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5, paddingBottom: i < reports.length - 1 ? 14 : 0 } },
+                          { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5, paddingBottom: i < timeline.length - 1 ? 14 : 0 } },
                           h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.faint } }, h(ReportChip, { t, status: r.status }), h('span', { title: fmtDate(toMs(r.at)) }, fmtClock(toMs(r.at)))),
-                          // The latest one is read in full; older ones fold (it folds again once a newer one comes).
-                          h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { key: i === 0 ? 'latest' : 'older', t, text: r.text, lines: 14, defaultOpen: i === 0 })),
-                          // The files the worker handed over with it (Bots 0.22).
+                          h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { key: last ? 'latest' : 'older', t, text: r.text, lines: 14, defaultOpen: last })),
                           h(DeliveredFiles, { t, files: r.files, onPreview: env.previewHere }),
                         ),
-                      ),
-                    ),
+                      );
+                    }),
                   ),
             ),
             parentId || children.length
@@ -12425,6 +12428,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         report_done: 'Done',
         report_blocked: 'Blocked',
         report_question: 'Question',
+        report_note: 'Note',
         askedByYou: 'asked by you',
         askedBy: 'asked by {name}',
         viaPanel: 'Panel',
@@ -12455,8 +12459,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskBranch: 'Branch',
         taskBranchUnknown: '(not a git repo)',
         taskNoProject: 'No project',
-        taskUserInput: 'Your message',
-        taskUserInputHint: 'What you wrote in the chat this task came from.',
         taskProcessShow: 'Show process',
         taskProcessHide: 'Hide process',
         taskProcessEmpty: 'Nothing to show yet.',
@@ -13719,6 +13721,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         report_done: '完成',
         report_blocked: '受阻',
         report_question: '提问',
+        report_note: '补充',
         askedByYou: '你发起',
         askedBy: '{name} 发起',
         viaPanel: '面板',
@@ -13749,8 +13752,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskBranch: '当前分支',
         taskBranchUnknown: '（不是 git 仓库）',
         taskNoProject: '无项目',
-        taskUserInput: '你的消息',
-        taskUserInputHint: '你在这条任务对应的聊天里发的原话。',
         taskProcessShow: '展开过程',
         taskProcessHide: '收起过程',
         taskProcessEmpty: '还没有可显示的过程。',

@@ -710,7 +710,7 @@ test('after a restart: working tickets keep their slots, queued ones start, a pe
   assert.equal(rapi.state().routerNoticePending, false);
 });
 
-test('a task page carries its project (name, real folder, git branch), the person\'s own message, and its process', async () => {
+test('a task page carries its project (name, real folder, git branch), the person\'s additions, and its process', async () => {
   // A project whose folder is a real git checkout on a known branch.
   const dir = mkdtempSync(join(tmpdir(), 'bots-proj-'));
   mkdirSync(join(dir, '.git'));
@@ -723,13 +723,28 @@ test('a task page carries its project (name, real folder, git branch), the perso
   assert.equal(view.project.name, 'Task page');
   assert.equal(view.project.dir, dir);
   assert.equal(view.project.branch, 'feature/page-info');
-  assert.deepEqual(view.userMessages, [{ at: made.createdAt, text: '原始消息：给任务页加信息' }]);
+  // The old "your message" list is gone: the task page folds the person's words into the reports timeline.
+  assert.equal(view.userMessages, undefined);
 
   // A task of no project: the page says so, it does not guess.
   const plain = api.tickets.create({ title: 'No project', text: 'Just work.', botId: forge().id });
   view = await api.request('GET', `/__dsh_bots/tickets/${plain.id}`);
   assert.equal(view.project, null);
-  assert.deepEqual(view.userMessages, []);
+
+  // The words the person writes in the task page's own box are kept on the task, in order, with a time.
+  await api.request('POST', `/__dsh_bots/tickets/${plain.id}/message`, { text: 'One more thing.' });
+  await api.request('POST', `/__dsh_bots/tickets/${plain.id}/message`, { text: 'And another.' });
+  view = await api.request('GET', `/__dsh_bots/tickets/${plain.id}`);
+  assert.deepEqual(view.supplements.map((s) => s.text), ['One more thing.', 'And another.']);
+  assert.ok(view.supplements.every((s) => s.at > 0), 'each carries a time');
+  // "What was asked" keeps up: the page's own text now also carries the later additions, once.
+  assert.match(view.text, /Just work\./);
+  assert.match(view.text, /One more thing\./);
+  assert.match(view.text, /And another\./);
+  assert.equal((view.text.match(/One more thing\./g) || []).length, 1, 'an addition folded once is not shown twice');
+  // Another task keeps none: additions never cross tasks.
+  const other = api.tickets.create({ title: 'Other task', text: 'Elsewhere.', botId: forge().id });
+  assert.deepEqual((await api.request('GET', `/__dsh_bots/tickets/${other.id}`)).supplements, []);
 
   // Its process, while Harness keeps no log this process may read: the run lines the Host recorded.
   api.openTasks.set('ticket-proc', { log: ['[tool] bash npm test', '[result] 12 passing'] });

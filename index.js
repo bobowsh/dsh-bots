@@ -1894,6 +1894,8 @@ export function apply(ctx, config, deps = {}) {
     try {
       next = await appendToTicket(tickets.get(ticket.id) ?? ticket, body, {
         human: true,
+        // A page send records its words as supplements on the task, not on the card's asks.
+        addAsk: !page,
         images: refs,
         files,
         ...(page ? { force: true } : {}),
@@ -1930,14 +1932,29 @@ export function apply(ctx, config, deps = {}) {
   async function taskPageSend(t, text, { images: refs = [], files = [] } = {}) {
     const need = needOfTicket(t);
     const front = need ? store.primary() : undefined;
-    if (!front || front.id === t.botId) return appendToTicket(t, text, { human: true, force: true, images: refs, files });
+    if (!front || front.id === t.botId) {
+      const next = await appendToTicket(t, text, { human: true, force: true, addAsk: false, images: refs, files });
+      return recordSupplement(next, text);
+    }
     const body = String(text ?? '').trim();
     if (body === '' && !refs.length && !files.length) throw new Error('text must not be empty');
     const shown = topicFieldsOf(t);
     const topic = shown.chat === front.id ? shown.topic : '';
     const key = topic ? shown.thread : panelThreadKey((await agentOf(front)).session.id);
     await cardFollowUp(front, body, { need, ticket: t }, { key, topic, page: true, images: refs, files });
-    return tickets.get(t.id) ?? t;
+    return recordSupplement(tickets.get(t.id) ?? t, text);
+  }
+
+  /**
+   * Keep the words the person wrote in a task page's input box on the task itself, below "what was
+   * asked" (Bots 0.27): besides reaching the bot, they are archived in order with the time. Only a
+   * task page's own box does this — a chat follow-up keeps its own timeline — so the archive stays
+   * apart from "your message" (the words the task was originally opened from).
+   */
+  function recordSupplement(t, text) {
+    const said = String(text ?? '').trim();
+    if (!said) return t;
+    return tickets.addSupplement(t.id, { text: said }) ?? t;
   }
 
   /**
@@ -2387,17 +2404,18 @@ export function apply(ctx, config, deps = {}) {
     return { id: p.id, key: p.key, name: p.name, dir: p.dir || '', branch: p.dir ? gitBranchOf(p.dir) : '' };
   }
   /**
-   * The person's own words the task page shows beside the reports: the message(s) on the card it
-   * serves (`need.asks`), else the chat message it was opened from (`origin.said`). Never the
-   * dispatcher's restatement — that is the task's own text.
+   * "What was asked", kept current (Bots 0.27): the task's own text followed by the person's later
+   * additions on its page, each on its own paragraph, so the page shows the latest full intent rather
+   * than only the first words. An addition already folded into the text (a queued task's message is
+   * appended when it arrives) is not shown twice.
    */
-  function ticketUserMessages(t) {
-    const n = needOfTicket(t);
-    const asks = Array.isArray(n?.asks) ? n.asks : [];
-    const onCard = asks.filter((a) => a && String(a.text ?? '').trim()).map((a) => ({ at: Number(a.at) || 0, text: String(a.text) }));
-    if (onCard.length) return onCard;
-    const said = typeof t.origin?.said === 'string' ? t.origin.said.trim() : '';
-    return said ? [{ at: t.createdAt, text: said }] : [];
+  function taskTextWithSupplements(t) {
+    const base = String(t.text ?? '');
+    const supps = Array.isArray(t.supplements) ? t.supplements : [];
+    return supps.reduce((acc, s) => {
+      const add = String(s.text ?? '').trim();
+      return add && !acc.includes(add) ? (acc.trim() ? `${acc}\n\n${add}` : add) : acc;
+    }, base);
   }
   /** One task in full for the panel (`TicketView`): the row, the text, reports, Threads, runs with their cost. */
   function ticketView(t) {
@@ -2407,16 +2425,18 @@ export function apply(ctx, config, deps = {}) {
     const use = ticketUsage({ calls: ledger.calls(), tasks: ledger.tasks(), running }, t.id, (m) => priceOf(m, overrides, catalog));
     return {
       ...ticketRow(t),
-      text: t.text,
+      text: taskTextWithSupplements(t),
       ...(t.images?.length ? { images: imageViews(t.images) } : {}),
       ...(t.files?.length ? { files: t.files } : {}),
       ...(t.parentId ? { parentId: t.parentId } : {}),
       children: tickets.children(t.id).map((c) => c.id),
       requesterSessionId: t.requester?.sessionId ?? null,
       origin: t.origin ?? {},
-      // The project it works under, and the person's own message it serves (Bots 0.26).
+      // The project it works under (Bots 0.26).
       project: ticketProjectOf(t),
-      userMessages: ticketUserMessages(t),
+      // The words the person added on the task's own page, in order (Bots 0.27); the page shows them
+      // in its reports timeline as "note" entries.
+      supplements: Array.isArray(t.supplements) ? t.supplements.map((s) => ({ at: s.at, text: s.text })) : [],
       ...(t.startedAt ? { startedAt: t.startedAt } : {}),
       ...(t.ended ? { ended: t.ended } : {}),
       ...(t.error ? { error: t.error } : {}),
@@ -3170,7 +3190,7 @@ export function apply(ctx, config, deps = {}) {
    * take the extra one); until then it waits on the ticket. A message whose `key` was delivered (or
    * parked) already changes nothing: a replay after a restart neither reopens nor wakes the ticket.
    */
-  async function appendToTicket(t, text, { sender = null, senderSessionId = '', human = false, force = false, header = '', context = '', chat = null, key = '', logged = false, images: refs = [], files = [] } = {}) {
+  async function appendToTicket(t, text, { sender = null, senderSessionId = '', human = false, force = false, addAsk = true, header = '', context = '', chat = null, key = '', logged = false, images: refs = [], files = [] } = {}) {
     const body = String(text ?? '').trim();
     if (body === '' && !refs.length && !files.length) throw new Error('text must not be empty');
     if (t.archivedAt) throw new Error(`task ${t.id} is archived; open a new task instead`);
@@ -3191,7 +3211,9 @@ export function apply(ctx, config, deps = {}) {
     }
     cur = tickets.touch(cur.id, human ? { human: true } : { requester: true }) ?? cur;
     // The person's own words to a task (a chat follow-up, the panel's task box) join its need (Bots 0.11).
-    if (human && !sender) {
+    // A task page's own box passes `addAsk: false`: its words are archived as supplements there, not mixed
+    // into "your message" on the card.
+    if (human && !sender && addAsk) {
       try {
         const n = needOfTicket(cur);
         if (n) needs.addAsks(n.id, [{ ...(key ? { id: key } : {}), at: nowMs(), text: body, ...(chat?.kind ? { via: chat.kind } : {}), ...(chat?.who ? { who: chat.who } : {}) }]);
