@@ -1844,9 +1844,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const arrowStyle = { color: C.faint, display: 'inline-flex', flex: 'none' };
       const who = other
         ? [
-            h('span', { key: 'ar', style: arrowStyle, 'data-dsh-dir': dir }, selfIsFrom ? Icon.arrow(10) : Icon.back(10)),
             h(PartyAvatar, { key: 'oa', p: other, size: 16 }),
             h('span', { key: 'on', className: 'dshb-tname' }, other.name),
+            // Name first, then the arrow; its direction is the source of the message: ← came in, → went out.
+            h('span', { key: 'ar', style: arrowStyle, 'data-dsh-dir': dir }, selfIsFrom ? Icon.arrow(10) : Icon.back(10)),
           ]
         : [
             h(PartyAvatar, { key: 'fa', p: from, size: 16 }),

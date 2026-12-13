@@ -3790,6 +3790,20 @@ test('chat: a bot-to-bot row shows only the other bot and a direction arrow, kee
       [['Bob'], ['研究员'], ['Bob']],
     );
     assert.deepEqual(roots.map((r) => findAll(r, (n) => n.props['data-dsh-dir']).map((n) => n.props['data-dsh-dir'])), [['out'], ['out'], ['in']]);
+    // The name comes first and the arrow after it (「Bob →」 / 「Bob ←」), never the arrow in front.
+    const order = roots.map((r) =>
+      findAll(r, (n) => n.props.className === 'dshb-tname' || n.props['data-dsh-dir'] !== undefined).map((n) =>
+        n.props.className === 'dshb-tname' ? 'name' : 'arrow',
+      ),
+    );
+    assert.deepEqual(order, [['name', 'arrow'], ['name', 'arrow'], ['name', 'arrow']]);
+    // The arrow is a real direction: sent is →, received is ←.
+    const arrowPaths = roots.map((r) => {
+      const span = findAll(r, (n) => n.props['data-dsh-dir'] !== undefined)[0];
+      return findAll(span, (n) => n.type === 'path').map((n) => n.props.d);
+    });
+    assert.deepEqual(arrowPaths[0], ['M5 12h14', 'M13 6l6 6-6 6'], 'a sent message points →');
+    assert.deepEqual(arrowPaths[2], ['M19 12H5', 'M11 6l-6 6 6 6'], 'a received message points ←');
     // One avatar per row: the other bot's, kept so it is still clear who it is.
     assert.deepEqual(roots.map((r) => findAll(r, (n) => n.props['data-dsh-bots-avatar']).length), [1, 1, 1]);
     // Hovering still tells the whole story: both names and the full date and time.
@@ -3825,6 +3839,13 @@ test('chat: a bot-to-bot row shows only the other bot and a direction arrow, kee
         roots.map((r) => findAll(r, (n) => n.props.className === 'dshb-tname').map((n) => collect(n).join(''))),
         [['Bob'], ['研究员'], ['Bob']],
       );
+      // The full header keeps the same order: name first, then the direction arrow.
+      const order = roots.map((r) =>
+        findAll(r, (n) => n.props.className === 'dshb-tname' || n.props['data-dsh-dir'] !== undefined).map((n) =>
+          n.props.className === 'dshb-tname' ? 'name' : 'arrow',
+        ),
+      );
+      assert.deepEqual(order, [['name', 'arrow'], ['name', 'arrow'], ['name', 'arrow']]);
       assert.match(findAll(roots[0], (n) => n.props.className === 'dshb-tline')[0].props.title, /Ada → Bob/);
       v.hooks.runCleanups();
     }),
