@@ -72,6 +72,7 @@ import { CLI_AGENTS, cliAgent, createCliAdapter, createCliSessions } from './lib
 import { createToolBridge } from './lib/cli-bridge.mjs';
 import { API_KINDS, CODEX_ROUTE, PI_SCOPE, ROUTE_PREFIX, codexAuthFile, createCodexSync, detectLogins, discoverModels, endpointView, keyRefFor, profileFor, readCodexAuth, codexCredential } from './lib/models.mjs';
 import { cleanupTaskWorktree, ensureProjectOnMain, ensureTaskWorktree, worktreeViewOf } from './lib/worktree.mjs';
+import { buildExportPackage, parseImportPackage } from './lib/export-import.mjs';
 
 /**
  * Import one Harness package: by bare name when this directory resolves it,
@@ -7315,6 +7316,41 @@ export function apply(ctx, config, deps = {}) {
     return hireTeam(team.id, lang, { only: [team.lead] });
   }
 
+  /**
+   * Bring a package's notes and journal into `botId`. A note whose id or text is
+   * already there is skipped, never overwritten; its original text and until
+   * are kept for the ones that are new.
+   */
+  function importMemory(botId, pkg, { replace = false } = {}) {
+    if (replace) for (const n of memory.notes(botId)) memory.remove(botId, n.id);
+    let notes = 0;
+    for (const n of pkg.notes) {
+      if (memory.notes(botId).some((x) => x.id === n.id || x.text === n.text)) continue;
+      try {
+        memory.put(botId, { text: n.text, kind: n.kind, pinned: n.pinned, source: n.source ?? 'user', ...(n.until ? { until: n.until } : {}) });
+        notes += 1;
+      } catch {
+        // A note that fails its own checks is skipped; the rest still come in.
+      }
+    }
+    let journal = 0;
+    const rows = memory.journal({ bot: botId, limit: 20_000 });
+    const ids = new Set(rows.map((j) => j.id));
+    const signs = new Set(rows.map((j) => `${j.title ?? ''}\n${j.summary ?? ''}`));
+    for (const j of pkg.journal) {
+      const sign = `${j.title ?? ''}\n${j.summary ?? ''}`;
+      if (ids.has(j.id) || signs.has(sign)) continue;
+      try {
+        memory.addJournal({ bot: botId, title: j.title, summary: j.summary, at: j.at });
+        signs.add(sign);
+        journal += 1;
+      } catch {
+        // A torn line never spoils the import.
+      }
+    }
+    return { notes, journal };
+  }
+
   const unfurlLink = createUnfurler();
   const routes = {
     teams: { get: () => teamsView() },
@@ -7598,6 +7634,71 @@ export function apply(ctx, config, deps = {}) {
         if (bot.role === 'primary' && store.list().length > 1) return { ok: false, reason: 'Make another bot the dispatcher first.' };
         await removeBot(bot);
         return { ok: true };
+      },
+    },
+    // Export one bot's config and memory as a versioned package, and bring one back (Bots 0.29).
+    export: {
+      get: (url) => {
+        const ref = String(url.searchParams.get('bot') ?? url.searchParams.get('handle') ?? '');
+        const bot = store.find(ref);
+        if (!bot) return { ok: false, reason: 'no such bot' };
+        const withTickets = url.searchParams.get('tickets') === '1';
+        const withNeeds = url.searchParams.get('needs') === '1';
+        return buildExportPackage(bot, memory.notes(bot.id), memory.journal({ bot: bot.id, limit: 20_000 }), {
+          ...(withTickets ? { tickets: tickets.list().filter((t) => t.botId === bot.id) } : {}),
+          ...(withNeeds ? { needs: needs.list().filter((n) => n.botId === bot.id) } : {}),
+        });
+      },
+    },
+    import: {
+      post: (body) => {
+        let pkg;
+        try { pkg = parseImportPackage(body?.pkg); }
+        catch (error) { return { ok: false, reason: error?.message ?? String(error) }; }
+        const strategy = ['merge', 'overwrite', 'copy'].includes(body?.strategy) ? body.strategy : '';
+        const existing = store.find(pkg.bot.handle);
+        if (existing && !strategy) return { ok: false, reason: `@${pkg.bot.handle} already exists; choose merge, overwrite or copy`, code: 'handle-exists', botId: existing.id };
+
+        // Back up the roster before a single write: an unwanted import is one copy away from undone.
+        const roster = join(dir, 'bots.json');
+        let backup = '';
+        if (existsSync(roster)) {
+          backup = `${roster}.bak-import-${Date.now()}`;
+          try { copyFileSync(roster, backup); }
+          catch (error) { return { ok: false, reason: `could not back up bots.json: ${error?.message ?? error}` }; }
+        }
+
+        // An import never takes over as dispatcher: that would silently demote the one already here.
+        const fields = { ...pkg.bot, role: 'bot' };
+        let bot;
+        try {
+          if (!existing || strategy === 'copy') {
+            const input = { ...fields };
+            if (existing) {
+              let n = 2;
+              while (store.find(`${pkg.bot.handle}-${n}`)) n += 1;
+              input.handle = `${pkg.bot.handle}-${n}`;
+            }
+            bot = store.save(input, { createdBy: 'import' });
+          } else if (strategy === 'merge') {
+            // Keep a local field the package leaves empty; take over the ones it carries.
+            const merged = { id: existing.id };
+            for (const [k, v] of Object.entries(fields)) {
+              if (v === undefined || v === null) continue;
+              if (typeof v === 'string' && v === '') continue;
+              if (Array.isArray(v) && v.length === 0) continue;
+              merged[k] = v;
+            }
+            bot = store.save(merged, { createdBy: 'import' });
+          } else {
+            bot = store.save({ ...fields, id: existing.id }, { createdBy: 'import' });
+          }
+        } catch (error) {
+          return { ok: false, reason: error?.message ?? String(error) };
+        }
+        const added = importMemory(bot.id, pkg, { replace: strategy === 'overwrite' && Boolean(existing) });
+        staleMemory();
+        return { ok: true, bot: publicBot(bot), strategy: strategy || 'new', ...added, ...(backup ? { backup: basename(backup) } : {}) };
       },
     },
     primary: { post: (body) => ({ ok: store.setPrimary(String(body.id ?? '')) }) },

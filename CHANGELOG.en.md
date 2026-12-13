@@ -5,6 +5,18 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](README.en.md#updates)).
 
+## Unreleased
+
+- **Export a bot with its memory — and import it back — from the panel.** Moving or backing up a bot used to mean
+  hand-picking rows from `bots.json`, `memory\notes.json` and `memory\journal.jsonl` under
+  `D:\LinkBot\data\cache\bots`. Settings now has **Export / import**: pick a bot, download one versioned JSON package
+  of its config, its notes and its journal (tasks and request cards are optional and off by default), and bring it
+  back by handle — merging, overwriting or making a numbered copy when the handle is taken. Only whitelisted fields
+  travel: keys, API keys, tokens and an app's `env`/`headers` are dropped, and a note or journal line that looks like
+  a secret is left out. Note text and `until` days are kept, and duplicate ids are skipped. A bad package is refused
+  without writing a byte, and `bots.json` is copied to `bots.json.bak-import-<time>` before any write. Restart Harness
+  after updating.
+
 ## 0.25.5 — 2026-12-11
 
 - **On Feishu, the bot sees the screenshot you answer.** When you answered a colleague's message with a screenshot in it

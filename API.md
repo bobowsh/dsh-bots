@@ -172,6 +172,25 @@ keeps the stored value.
 `delete` stops and archives the bot's tasks and archives its home and threads, and stops every open task it asked for
 (from its home or its tasks), which stays unarchived with `error: '@<handle>, who asked for it, was removed'`.
 
+### Export and import
+
+One bot travels as a versioned JSON package: its config (a field whitelist — no keys, tokens, apps, home session or
+id) plus its own notes and journal. Tasks and request cards may be included with a switch, off by default.
+
+| Method | Path | Body / query | Answer |
+|---|---|---|---|
+| GET | `export` | `?bot=<id \| @handle \| handle>` (or `?handle=`), `&tickets=1&needs=1` (optional) | `{ version, kind, exportedAt, bot, notes, journal, tickets?, needs? }`, or `{ ok: false, reason }` |
+| POST | `import` | `{ pkg, strategy? }` (`strategy`: `merge`, `overwrite` or `copy` when the handle is taken) | `{ ok, bot, strategy, notes, journal, backup }`, or `{ ok: false, reason, code? }` |
+
+`version` is 1; an import refuses a version it does not know and changes nothing. A field whose name looks like a
+credential is dropped at every depth, and a note or journal line that looks like a secret is left out. When the handle
+is already here a strategy is required: `merge` takes over the fields the package carries and keeps the rest of the
+local bot and its local notes, `overwrite` replaces the fields and the notes, `copy` makes a new bot with a numbered
+handle and notes of its own. Duplicate note ids (and notes with the same text) are skipped; the text and `until` of
+imported notes are kept. An imported bot is never made the dispatcher. `bots.json` is copied to
+`bots.json.bak-import-<time>` before anything is written. Tasks and cards in a package stay in it as a reference;
+they are not restored. The panel offers all of this under Settings → **Export / import**.
+
 ### Avatars
 
 ```ts

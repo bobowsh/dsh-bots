@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const process_env = process.env;
+process_env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-export-top-'));
+const { apply } = await import('../index.js');
+// This import is the feature under test: the module does not exist yet (RED).
+const { EXPORT_VERSION, buildExportPackage, parseImportPackage } = await import('../lib/export-import.mjs');
+
+/** A Harness stand-in; export/import never runs a Session, but apply() needs these services at boot. */
+function fakeCtx() {
+  const listeners = {};
+  const tools = new Map();
+  const agentsById = new Map();
+  const services = {
+    llm: { listProviders: () => [], listModels: async () => [] },
+    agents: { get: (id) => agentsById.get(id), list: () => [] },
+    sessionController: {
+      async create({ sessionId }) {
+        const agent = {
+          id: sessionId, status: 'idle', session: { id: sessionId },
+          inbox: { nextTurn: [], nextStep: [] }, deliveries: [], injected: [],
+          followup() {}, steer() {}, inject() {},
+          model: { select() {} }, sections: new Map(), restricts: [],
+          ctx: { get: () => undefined },
+        };
+        agentsById.set(sessionId, agent);
+        for (const fn of listeners['agent/created'] ?? []) fn({ agent });
+        return { sessionId };
+      },
+      async resolveAgent(id) {
+        const a = agentsById.get(id);
+        return a ? { agent: a } : { error: new Error('gone') };
+      },
+      async rename() { return {}; },
+    },
+    workspaceRegistry: { archivedSessionIds: [], async create() { return { id: 'ws-bots' }; }, async archiveSession() {} },
+    schedule: { async create(e) { return { ...e, id: 'schedule-1' }; }, async catalog() { return []; }, async edit() { return {}; }, async run() { return {}; } },
+  };
+  const ctx = {
+    tools: { register: (t) => (tools.set(t.name, t), () => tools.delete(t.name)), definitions: () => [] },
+    effect(fn) { fn(); },
+    on(name, fn) { (listeners[name] ??= []).push(fn); },
+    get: (name) => services[name],
+    inject(names, fn) { if (!names.includes('webServer')) fn({ ...ctx, agents: services.agents }); },
+    logger: { warn() {}, info() {}, debug() {}, error() {} },
+  };
+  return ctx;
+}
+
+function boot() {
+  const home = mkdtempSync(join(tmpdir(), 'bots-export-'));
+  process_env.DSH_HOME = home;
+  const api = apply(fakeCtx(), {}, { prices: false, sweep: false, startupPumpMs: 5, complete: async () => ({ text: '{}', usage: {} }) });
+  return { api, home, roster: join(home, 'cache', 'bots', 'bots.json') };
+}
+
+/** Build one export package through the real API, with a note (incl. until) and a journal line. */
+async function samplePackage() {
+  const src = boot();
+  const made = await src.api.request('POST', '/__dsh_bots/save', {
+    bot: {
+      name: 'Export Scout', handle: 'export-scout', bio: 'Scouts exports', persona: 'You scout exports.',
+      skills: [{ name: 'scout', source: 'own', content: '# Scout\nLook around.', enabled: true }],
+      model: { provider: 'local', model: 'chat::small' },
+    },
+  });
+  assert.equal(made.ok, true, made.reason);
+  const id = made.bot.id;
+  await src.api.request('POST', '/__dsh_bots/memory/put', { scope: id, note: { text: 'Prefers dark mode.', kind: 'preference', until: '2030-01-01' } });
+  src.api.memory.addJournal({ bot: id, title: 'Scouted', summary: 'Found the export path.' });
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=export-scout');
+  assert.equal(pkg.version, EXPORT_VERSION);
+  assert.equal(pkg.bot.handle, 'export-scout');
+  assert.equal(pkg.notes.length, 1);
+  assert.equal(pkg.journal.length, 1);
+  return pkg;
+}
+
+test('export → import into a roster that has no such handle: bot, notes, until and journal all arrive, and it can open a session', async () => {
+  const pkg = await samplePackage();
+  const dst = boot();
+  assert.equal(dst.api.store.find('export-scout'), undefined, 'the handle is free before import');
+
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg });
+  assert.equal(res.ok, true, res.reason);
+  const bot = dst.api.store.find('export-scout');
+  assert.ok(bot, 'the bot is in the roster');
+  assert.equal(bot.name, 'Export Scout');
+  assert.equal(bot.persona, 'You scout exports.');
+  const notes = dst.api.memory.notes(bot.id);
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].text, 'Prefers dark mode.');
+  assert.equal(notes[0].until, '2030-01-01', 'the until date survives');
+  assert.equal(dst.api.memory.journal({ bot: bot.id }).length, 1);
+  const opened = await dst.api.request('POST', '/__dsh_bots/open', { id: bot.id });
+  assert.equal(opened.ok, true, 'the imported bot can start a conversation');
+});
+
+test('handle collision with strategy=merge: one bot, notes merged by id, extra local note kept, bots.json backed up first', async () => {
+  const pkg = await samplePackage();
+  const dst = boot();
+  const local = await dst.api.request('POST', '/__dsh_bots/save', { bot: { name: 'Local Scout', handle: 'export-scout', bio: 'Local bio' } });
+  await dst.api.request('POST', '/__dsh_bots/memory/put', { scope: local.bot.id, note: { text: 'Local-only note.', kind: 'fact' } });
+
+  const before = readFileSync(dst.roster, 'utf8');
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge' });
+  assert.equal(res.ok, true, res.reason);
+  const all = dst.api.store.list().filter((b) => b.handle === 'export-scout');
+  assert.equal(all.length, 1, 'no duplicate bot');
+  assert.equal(all[0].id, local.bot.id, 'the existing bot keeps its id');
+  assert.equal(all[0].bio, 'Scouts exports', 'the imported fields take over');
+  const notes = dst.api.memory.notes(local.bot.id);
+  assert.equal(notes.length, 2, 'the local note stays and the imported one is added');
+  assert.ok(notes.some((n) => n.text === 'Local-only note.'));
+  assert.ok(notes.some((n) => n.text === 'Prefers dark mode.' && n.until === '2030-01-01'));
+  const backups = readdirSync(join(dst.home, 'cache', 'bots')).filter((f) => f.startsWith('bots.json.bak-import-'));
+  assert.equal(backups.length, 1, 'bots.json was backed up before the write');
+  assert.equal(readFileSync(join(dst.home, 'cache', 'bots', backups[0]), 'utf8'), before, 'the backup is the pre-import roster');
+});
+
+test('a bad package is refused with a clear reason and does not touch bots.json or leave a backup', async () => {
+  const dst = boot();
+  const before = readFileSync(dst.roster, 'utf8');
+  const bad = await dst.api.request('POST', '/__dsh_bots/import', { pkg: { version: 999, kind: 'dsh-bots-bot', bot: {} } });
+  assert.equal(bad.ok, false);
+  assert.match(bad.reason, /version/i);
+  assert.equal(readFileSync(dst.roster, 'utf8'), before, 'the roster did not change');
+  assert.equal(readdirSync(join(dst.home, 'cache', 'bots')).filter((f) => f.startsWith('bots.json.bak-import-')).length, 0);
+
+  const malformed = await dst.api.request('POST', '/__dsh_bots/import', { pkg: { version: EXPORT_VERSION, kind: 'dsh-bots-bot', bot: [], notes: [] } });
+  assert.equal(malformed.ok, false);
+  assert.match(malformed.reason, /bot/i);
+});
+
+test('export never leaks credentials or secret-shaped fields, and skips secret-looking note/journal text', () => {
+  const bot = {
+    id: 'bot-1', name: 'Secretive', handle: 'secretive', role: 'bot',
+    bio: 'bio', persona: 'persona',
+    avatar: { kind: 'initials', color: '#123456' },
+    apiKey: 'sk-abcdefghijklmnopqrst', token: 'ghp_abcdefghijklmnopqrstuvwxyz', password: 'hunter2',
+    config: { env: { OPENAI_API_KEY: 'sk-should-not-appear' } },
+    tools: { deny: [] }, model: null, sessionId: 'session-secret',
+    skills: [{ id: 'sk1', name: 'clean', source: 'own', content: '# clean', enabled: true }],
+    apps: [{ id: 'app1', name: 'Keyed', serverName: 'keyed', config: { env: { TOKEN: 'x' }, headers: { Authorization: 'Bearer x' } } }],
+    connections: [{ app: 'app1' }],
+  };
+  const notes = [
+    { id: 'n1', text: 'A harmless durable fact.', kind: 'fact', until: '2030-05-05', at: 1, updated: 1 },
+    { id: 'n2', text: 'The key is sk-abcdefghijklmnopqrst.', kind: 'fact', at: 2, updated: 2 },
+  ];
+  const journal = [
+    { id: 'j1', bot: 'bot-1', title: 'Safe', summary: 'Did a thing.', at: 3 },
+    { id: 'j2', bot: 'bot-1', title: 'Unsafe', summary: 'token ghp_abcdefghijklmnopqrstuvwxyz leaked.', at: 4 },
+  ];
+  const pkg = buildExportPackage(bot, notes, journal);
+  const text = JSON.stringify(pkg);
+  assert.equal(pkg.bot.handle, 'secretive');
+  assert.equal(pkg.bot.name, 'Secretive');
+  assert.equal(pkg.notes.length, 1, 'the secret note is skipped');
+  assert.equal(pkg.journal.length, 1, 'the secret journal line is skipped');
+  for (const leaked of ['sk-abcdefghijklmnopqrst', 'ghp_abcdefghijklmnopqrstuvwxyz', 'hunter2', 'sk-should-not-appear', 'Bearer x']) {
+    assert.ok(!text.includes(leaked), `${leaked} must not be in the package`);
+  }
+  assert.equal(pkg.bot.apps, undefined, 'stored apps (with keys) are not exported');
+  assert.equal(pkg.bot.sessionId, undefined);
+  assert.equal(pkg.bot.apiKey, undefined);
+  assert.equal(pkg.bot.config, undefined);
+  assert.equal(pkg.bot.skills.length, 1);
+
+  assert.throws(() => parseImportPackage({ version: 1, kind: 'dsh-bots-bot', bot: {} }), /handle/i, 'a package without a handle is rejected');
+});

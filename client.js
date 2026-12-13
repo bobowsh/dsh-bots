@@ -10477,9 +10477,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const n = Number(v);
       return str(v).trim() !== '' && Number.isFinite(n) ? Math.max(min, n) : d;
     };
-    function SettingsModal({ t, catalog, onClose, toast }) {
+    function SettingsModal({ t, catalog, bots = [], onClose, toast }) {
       const [form, setForm] = useState(null);
       const [busy, setBusy] = useState(false);
+      const [exportBot, setExportBot] = useState('');
+      const [withTickets, setWithTickets] = useState(false);
+      const [withNeeds, setWithNeeds] = useState(false);
+      const [strategy, setStrategy] = useState('merge');
+      const [file, setFile] = useState(null);
+      const fileRef = useRef(null);
       useEffect(() => {
         void getJson('settings').then((r) => r?.settings && setForm({ ...r.settings, tickets: { ...TICKET_DEFAULTS, ...(r.settings.tickets ?? {}) }, display: { botMessages: 'line', ...(r.settings.display ?? {}) } }));
       }, []);
@@ -10497,6 +10503,43 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               onClose();
             } else toast(r?.reason || t('saveFailed'), 'error');
           })
+          .finally(() => setBusy(false));
+      };
+      const doExport = () => {
+        setBusy(true);
+        const q = `bot=${encodeURIComponent(exportBot)}${withTickets ? '&tickets=1' : ''}${withNeeds ? '&needs=1' : ''}`;
+        getJson(`export?${q}`)
+          .then((pkg) => {
+            if (!pkg || pkg.ok === false) { toast(pkg?.reason || t('exportFailed'), 'error'); return; }
+            const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${pkg.bot.handle}-bot.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            toast(t('exported', { name: pkg.bot.name }));
+          })
+          .catch(() => toast(t('exportFailed'), 'error'))
+          .finally(() => setBusy(false));
+      };
+      const doImport = () => {
+        if (!file) return;
+        setBusy(true);
+        file.text()
+          .then((raw) => JSON.parse(raw))
+          .then((pkg) => postJson('import', { pkg, strategy }))
+          .then((r) => {
+            if (!r?.ok) { toast(r?.reason || t('importFailed'), 'error'); return; }
+            toast(t('imported', { name: r.bot?.name ?? '' }));
+            setFile(null);
+            if (fileRef.current) fileRef.current.value = '';
+            void refreshState();
+            onClose();
+          })
+          .catch((e) => toast(e?.message || t('importFailed'), 'error'))
           .finally(() => setBusy(false));
       };
       const row = (label, hint, control) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } }, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600, fontSize: SMALL } }, label), hint ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 2 } }, hint) : null), control);
@@ -10569,6 +10612,39 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 row(t('setDream'), t('setDreamHint'), h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } }, h(Input, { type: 'time', value: form.memory.dreamTime, disabled: !form.memory.dream, onChange: (e) => set('memory', { dreamTime: e.target.value }), style: { width: 136 } }), h(Switch, { on: form.memory.dream, onChange: (v) => set('memory', { dream: v }), title: t('setDream'), 'data-dsh-bots-setting': 'dream' }))),
               ),
               h(PhoneSection, { key: 'phone', t, toast, row }),
+              h(
+                Section,
+                { key: 'export', title: t('setExportImport') },
+                row(
+                  t('setExportBot'),
+                  t('setExportBotHint'),
+                  h(
+                    'select',
+                    { className: 'dshb-input', value: exportBot, style: { width: 230 }, onChange: (e) => setExportBot(e.target.value), 'data-dsh-bots-export-bot': true },
+                    h('option', { value: '' }, t('chooseBot')),
+                    bots.map((b) => h('option', { key: b.id, value: b.id }, `@${b.handle} — ${b.name}`)),
+                  ),
+                ),
+                row(t('setExportTickets'), t('setExportTicketsHint'), h(Switch, { on: withTickets, onChange: setWithTickets, title: t('setExportTickets'), 'data-dsh-bots-export-tickets': true })),
+                row(t('setExportNeeds'), t('setExportNeedsHint'), h(Switch, { on: withNeeds, onChange: setWithNeeds, title: t('setExportNeeds'), 'data-dsh-bots-export-needs': true })),
+                h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 4 } }, t('importHint')),
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8 } },
+                  h(Btn, { size: 'sm', disabled: !exportBot || busy, onClick: doExport, 'data-dsh-bots-export': true }, t('exportBot')),
+                  h('input', { type: 'file', accept: '.json,application/json', ref: fileRef, style: { display: 'none' }, 'data-dsh-bots-import-file': true, onChange: (e) => setFile(e.target.files?.[0] ?? null) }),
+                  h(Btn, { size: 'sm', kind: 'ghost', onClick: () => fileRef.current?.click(), 'data-dsh-bots-choose-file': true }, t('chooseFile')),
+                  h('span', { style: { fontSize: TINY, color: C.faint } }, file ? file.name : t('noFile')),
+                  h(
+                    'select',
+                    { className: 'dshb-input', value: strategy, style: { width: 130 }, onChange: (e) => setStrategy(e.target.value), 'data-dsh-bots-import-strategy': true, title: t('conflict') },
+                    h('option', { value: 'merge' }, t('merge')),
+                    h('option', { value: 'overwrite' }, t('overwrite')),
+                    h('option', { value: 'copy' }, t('copy')),
+                  ),
+                  h(Btn, { size: 'sm', disabled: !file || busy, onClick: doImport, 'data-dsh-bots-import': true }, t('importBot')),
+                ),
+              ),
             ],
       );
     }
@@ -11722,7 +11798,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           ? h(TeamDetailModal, { t, lang, team: detail, desk: bots.find((b) => b.id === primaryId) ?? null, entries: catalog?.templates, onClose: () => setDetail(null), onHire: (team) => startHire(team, true) })
           : null,
         hire ? h(HireModal, { t, lang, hire, setHire, toast: showToast, catalog, onDone: openBotTab, onOpenBot: openBotTab, onOpenApps: openApps }) : null,
-        settings ? h(SettingsModal, { t, catalog, toast: showToast, onClose: () => setSettings(false) }) : null,
+        settings ? h(SettingsModal, { t, catalog, bots, toast: showToast, onClose: () => setSettings(false) }) : null,
         teamEdit ? h(TeamEditModal, { key: teamEdit.id ?? 'new', t, lang, id: teamEdit.id ?? '', toast: showToast, onClose: () => setTeamEdit(null) }) : null,
         h(Toast, { toast }),
       );
@@ -13311,6 +13387,27 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setMemoryModelHint: 'Summaries and consolidation; a small, cheap model is enough.',
         setDream: 'Consolidate every day',
         setDreamHint: 'Merges repeated notes, drops stale ones and writes the team’s daily digest.',
+        setExportImport: 'Export / import',
+        setExportBot: 'Bot',
+        setExportBotHint: 'Download one bot with its memory as a JSON package.',
+        setExportTickets: 'Include tasks',
+        setExportTicketsHint: 'Off by default: adds this bot’s tasks to the package (a larger file).',
+        setExportNeeds: 'Include requests',
+        setExportNeedsHint: 'Off by default: adds this bot’s request cards to the package (a larger file).',
+        chooseBot: 'Choose a bot…',
+        chooseFile: 'Choose file',
+        noFile: 'No file chosen',
+        conflict: 'If the handle is taken',
+        merge: 'Merge',
+        overwrite: 'Overwrite',
+        copy: 'New copy',
+        exportBot: 'Export',
+        importBot: 'Import',
+        exported: 'Exported {name}',
+        imported: 'Imported {name}',
+        exportFailed: 'Export failed',
+        importFailed: 'Import failed',
+        importHint: 'A package with a handle that is already here asks which way to bring it in. bots.json is backed up before anything is written.',
         modelSources: 'Model sources',
         modelDefaultIs: 'Harness default ({model})',
         modelContext: 'context window {k} tokens',
@@ -14661,6 +14758,27 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setMemoryModelHint: '用于总结和整理，小而便宜的模型就够了。',
         setDream: '每天整理一次',
         setDreamHint: '合并重复的笔记、删掉过时的，并写团队每日摘要。',
+        setExportImport: '导出 / 导入',
+        setExportBot: 'Bot',
+        setExportBotHint: '把一个 bot 连同它的记忆下载成 JSON 包。',
+        setExportTickets: '包含任务',
+        setExportTicketsHint: '默认关闭：把该 bot 的任务一起打包（文件更大）。',
+        setExportNeeds: '包含需求',
+        setExportNeedsHint: '默认关闭：把该 bot 的需求卡片一起打包（文件更大）。',
+        chooseBot: '选择一个 bot…',
+        chooseFile: '选择文件',
+        noFile: '未选择文件',
+        conflict: 'handle 已存在时',
+        merge: '合并',
+        overwrite: '覆盖',
+        copy: '新建副本',
+        exportBot: '导出',
+        importBot: '导入',
+        exported: '已导出 {name}',
+        imported: '已导入 {name}',
+        exportFailed: '导出失败',
+        importFailed: '导入失败',
+        importHint: '包里的 handle 已存在时会先问你用哪种方式导入；写盘前会自动备份 bots.json。',
         modelSources: '模型来源',
         modelDefaultIs: 'Harness 默认（{model}）',
         modelContext: '上下文窗口 {k} tokens',
