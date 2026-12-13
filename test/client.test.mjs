@@ -725,6 +725,44 @@ test('images (0.17): one attached is stored at once and the message names it; a 
   }
 });
 
+test('composer attachment icons (DB-19): the image and file buttons use the harness icon style — 16px grid, the native paperclip for files — and keep their title / aria-label and bindings', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const tree = await renderSettled(panel, {}, hooks);
+  const one = (node, attr, value) => findAll(node, (n) => (value === undefined ? n.props[attr] : n.props[attr] === value))[0];
+  const attach = one(tree, 'data-dsh-bots-attach', 'chat');
+  const file = one(tree, 'data-dsh-bots-file-button', 'chat');
+  assert.ok(attach && file, 'both composer attachment buttons render');
+  // The accessible label (title / aria-label = title) is untouched.
+  assert.equal(attach.props.title, 'Attach images (or paste / drop them here)');
+  assert.equal(attach.props['aria-label'], 'Attach images (or paste / drop them here)');
+  assert.equal(file.props.title, 'Reference a file');
+  assert.equal(file.props['aria-label'], 'Reference a file');
+  // Both icons sit on the native 16px grid with the native weight, so they match the harness set.
+  const svgOf = (node) => findAll(node, (n) => n.type === 'svg')[0];
+  const imgSvg = svgOf(attach);
+  const fileSvg = svgOf(file);
+  assert.equal(imgSvg.props.viewBox, '0 0 16 16');
+  assert.equal(imgSvg.props.strokeWidth, 1.5);
+  assert.equal(fileSvg.props.viewBox, '0 0 16 16');
+  assert.equal(fileSvg.props.strokeWidth, 1.5);
+  // The file button reuses the harness's own paperclip-outline path; the image button draws an image glyph.
+  const filePaths = fileSvg.children.map((p) => p.props.d);
+  assert.equal(filePaths.length, 1);
+  assert.ok(filePaths[0].startsWith('M12.75 4.5V9.5C12.75'), 'file button = native paperclip-outline');
+  assert.equal(imgSvg.children.length, 3, 'image button: frame + sun + mountain');
+  // The click binding is unchanged: the file button still opens the picker.
+  file.props.onClick();
+  await flush();
+  hooks.rewind();
+  const after = panel({});
+  assert.equal(findAll(after, (n) => n.props['data-dsh-bots-file-picker'] === 'chat').length, 1, 'the file button still opens the picker');
+  hooks.runCleanups();
+});
+
 test('files: one of the conversation\'s folder is picked in the composer, shown before sending and removable, and the message references it; images still drop in', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();
