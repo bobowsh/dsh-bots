@@ -3362,6 +3362,10 @@ test('tasks: a task filed under no project still gets the one two-column card, w
   // Nothing outside the card either.
   const outside = findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact']).filter((n) => !findAll(card, (x) => x === n).length);
   assert.equal(outside.length, 0, 'nothing left outside the card');
+  // Same field order as the project card: last update ends it, and there is no source row.
+  assert.deepEqual(facts, ['need', 'bot', 'requester', 'updated']);
+  assert.equal(facts.at(-1), 'updated', 'last update is the last field');
+  assert.equal(facts.includes('from'), false, 'no source row');
   hooks.runCleanups();
 });
 
