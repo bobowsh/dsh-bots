@@ -49,7 +49,7 @@ import { createUnfurler } from './lib/unfurl.mjs';
 import { isLogoName, withLogo } from './lib/logos.mjs';
 import { askNoticeText, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
 import { clipLine, createActivity, scrub, summarizeCall } from './lib/activity.mjs';
-import { describeTiming, dmBody, dmHeader, isNoReply, NO_REPLY, noWaitReason, personaText, reportsGoDirect, ROUTER_DENY, textOf, timingFrom, timingOfEntry } from './lib/prompt.mjs';
+import { describeTiming, dmBody, dmHeader, isNoReply, NO_REPLY, noWaitReason, personaText, cleanOptimizedPersona, personaOptimizePrompt, reportsGoDirect, ROUTER_DENY, textOf, timingFrom, timingOfEntry } from './lib/prompt.mjs';
 import { MAX_TEAMS, createSettings, normalizeTeamMeta } from './lib/settings.mjs';
 import { createPriceCatalog, priceOf } from './lib/prices.mjs';
 import { createLedger, promptTokens, report, ticketUsage, todayByBot, usageRow } from './lib/usage.mjs';
@@ -978,6 +978,44 @@ export function apply(ctx, config, deps = {}) {
     }
     if (failure) throw new Error(String(failure));
     return { text: [...parts.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t).join(''), usage };
+  }
+
+  /**
+   * Rewrite one bot's persona through the existing `complete` channel (Bots #12, the panel's
+   * "Optimize" button). The model is the one the person is editing the bot on (`body.model`), else
+   * the memory model, else Harness's default. Errors come back as a short `reason` code the panel
+   * maps to a message — never a silent failure or a thrown 500.
+   */
+  async function optimizePersona(body) {
+    const persona = String(body.persona ?? '');
+    if (!persona.trim()) return { ok: false, reason: 'empty' };
+    let sel = body.model && typeof body.model === 'object' && typeof body.model.provider === 'string' && body.model.provider && typeof body.model.model === 'string' && body.model.model ? selectionOf(body.model) : null;
+    if (!sel) sel = settings.get().memory.model ?? null;
+    if (!sel) {
+      try {
+        const def = service(ctx, 'agentDefaultModel')?.currentSelection?.();
+        if (def?.provider && def?.model) sel = { provider: def.provider, model: def.model };
+      } catch {
+        // No default either.
+      }
+    }
+    if (!sel) return { ok: false, reason: 'no-model' };
+    const p = personaOptimizePrompt({
+      persona,
+      name: String(body.name ?? ''),
+      bio: String(body.bio ?? ''),
+      role: String(body.role ?? ''),
+      lang: body.lang === 'zh' ? 'zh' : 'en',
+    });
+    let reply;
+    try {
+      reply = await complete(sel, p.system, p.user, { purpose: 'bots-persona-optimize', sessionId: 'bots-persona-optimize', maxTokens: 1500, timeoutMs: 45_000 });
+    } catch (error) {
+      return { ok: false, reason: String(error?.message ?? error) };
+    }
+    const text = cleanOptimizedPersona(reply?.text);
+    if (!text) return { ok: false, reason: 'empty-result' };
+    return { ok: true, persona: text };
   }
 
   // --- tasks and usage ------------------------------------------------------------------------
@@ -7655,6 +7693,8 @@ export function apply(ctx, config, deps = {}) {
         return { ok: true, bot: publicBot(await generateAvatar(bot, body.style)) };
       },
     },
+    // Rewrite a bot's persona with the Harness model (Bots #12), previewed before it is applied.
+    'persona/optimize': { post: async (body) => optimizePersona(body) },
     'avatar/clear': {
       post: (body) => {
         const bot = store.get(String(body.id ?? ''));

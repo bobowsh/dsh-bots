@@ -6308,3 +6308,148 @@ test('preview folder stays hidden on a host that can read files but cannot list 
   assert.deepEqual(attrs(v.pane(), 'data-dsh-bots-preview-folder-toggle'), []);
   assert.ok(v.reads.some(([id]) => id === v.sessionId));
 });
+
+// --- persona Optimize button (Bots #12) -------------------------------------------------------------
+
+/** Open a bot's Profile tab and make sure the rewrite route answers with `persona` (or an error body). */
+async function profileForOptimize(botId = 'bot-b', reply = { ok: true, persona: '你是改写后的助手。' }) {
+  const v = await openTab('profile', botId);
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/persona/optimize')) {
+      v.posts.push({ path: String(url), body: JSON.parse(init.body) });
+      return { ok: true, json: async () => reply };
+    }
+    return base(url, init);
+  };
+  v.restore = () => { globalThis.fetch = base; };
+  return v;
+}
+const personaTextarea = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-field'] === 'persona')[0];
+const optimizeButton = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-persona-optimize'])[0];
+const setPersona = async (v, text) => {
+  personaTextarea(v.tree).props.onChange({ target: { value: text } });
+  await v.rerender(2);
+};
+const previewValue = (tree) => {
+  const box = findAll(tree, (n) => n.props['data-dsh-bots-persona-opt-preview'])[0];
+  if (!box) return null;
+  return findAll(box, (n) => n.type === 'textarea')[0]?.props.value ?? null;
+};
+
+test('profile Optimize: empty persona disables the button, typed persona enables it', async () => {
+  const v = await profileForOptimize('bot-b'); // bot-b persona is ''
+  try {
+    assert.equal(personaTextarea(v.tree).props.value, '');
+    assert.equal(optimizeButton(v.tree).props.disabled, true);
+    await setPersona(v, '你是助手，帮忙查资料');
+    assert.equal(optimizeButton(v.tree).props.disabled, false);
+  } finally {
+    v.restore();
+    v.hooks.runCleanups();
+  }
+});
+
+test('profile Optimize: sends persona + name/bio/role/model + language through the panel route', async () => {
+  const v = await profileForOptimize('bot-b');
+  try {
+    await setPersona(v, '你是助手，帮忙查资料');
+    optimizeButton(v.tree).props.onClick();
+    await flush();
+    const call = v.posts.find((p) => p.path.endsWith('/persona/optimize'));
+    assert.ok(call, 'a rewrite request was sent');
+    assert.equal(call.body.persona, '你是助手，帮忙查资料');
+    assert.equal(call.body.name, 'Bob');
+    assert.equal(call.body.bio, 'Codes');
+    assert.equal(call.body.role, 'bot');
+    assert.equal(call.body.lang, 'en');
+    assert.deepEqual(call.body.model, { provider: 'p', model: 'm' });
+    v.hooks.runCleanups();
+  } finally {
+    v.restore();
+  }
+});
+
+test('profile Optimize: preview does not overwrite input, cancel keeps it, apply writes it back', async () => {
+  const v = await profileForOptimize('bot-b');
+  try {
+    await setPersona(v, '你是助手，帮忙查资料');
+    optimizeButton(v.tree).props.onClick();
+    await flush();
+    await v.rerender(2);
+    // The preview shows the rewrite but the textarea keeps the original until Apply.
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-persona-opt-preview']).length, 1);
+    assert.equal(previewValue(v.tree), '你是改写后的助手。');
+    assert.equal(personaTextarea(v.tree).props.value, '你是助手，帮忙查资料');
+
+    // Cancel closes the preview without changing the textarea.
+    findAll(v.tree, (n) => n.props['data-dsh-bots-persona-opt-cancel'])[0].props.onClick();
+    await v.rerender(1);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-persona-opt-preview']).length, 0);
+    assert.equal(personaTextarea(v.tree).props.value, '你是助手，帮忙查资料');
+
+    // Optimize again, then Apply writes the rewrite into the textarea (still needs Save).
+    optimizeButton(v.tree).props.onClick();
+    await flush();
+    await v.rerender(2);
+    findAll(v.tree, (n) => n.props['data-dsh-bots-persona-opt-apply'])[0].props.onClick();
+    await v.rerender(1);
+    assert.equal(personaTextarea(v.tree).props.value, '你是改写后的助手。');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-persona-opt-preview']).length, 0);
+    v.hooks.runCleanups();
+  } finally {
+    v.restore();
+  }
+});
+
+test('new bot: the persona field also offers the Optimize button', async () => {
+  const w = await mountPanel();
+  findAll(w.tree, (n) => n.props['data-dsh-bots-new'])[0].props.onClick();
+  await w.rerender(1);
+  findAll(w.tree, (n) => n.props.role === 'menuitem')[0].props.onClick();
+  await w.rerender(2);
+  const btn = optimizeButton(w.tree);
+  assert.ok(btn, 'the new-bot persona field has an Optimize button');
+  assert.equal(btn.props.disabled, false, 'the preset persona is non-empty, so it is enabled');
+  w.hooks.runCleanups();
+});
+
+test('profile Optimize: Regenerate asks again, and a model error shows a toast instead of failing silently', async () => {
+  let reply = { ok: true, persona: '第一版改写' };
+  const v = await profileForOptimize('bot-b');
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/persona/optimize')) {
+      v.posts.push({ path: String(url), body: JSON.parse(init.body) });
+      return { ok: true, json: async () => reply };
+    }
+    return base(url, init);
+  };
+  try {
+    await setPersona(v, '你是助手');
+    optimizeButton(v.tree).props.onClick();
+    await flush();
+    await v.rerender(2);
+    reply = { ok: true, persona: '第二版改写' };
+    findAll(v.tree, (n) => n.props['data-dsh-bots-persona-opt-regen'])[0].props.onClick();
+    await flush();
+    await v.rerender(2);
+    assert.equal(previewValue(v.tree), '第二版改写');
+    assert.equal(v.posts.filter((p) => p.path.endsWith('/persona/optimize')).length, 2);
+
+    // Now an error: the reason must surface as an error toast.
+    findAll(v.tree, (n) => n.props['data-dsh-bots-persona-opt-cancel'])[0].props.onClick();
+    await v.rerender(1);
+    reply = { ok: false, reason: 'no-model' };
+    optimizeButton(v.tree).props.onClick();
+    await flush();
+    await v.rerender(2);
+    const err = findAll(v.tree, (n) => n.props['data-dsh-bots-toast'] === 'error');
+    assert.ok(err.length >= 1, 'an error toast is shown');
+    assert.match(collect(err[0]).join(' '), /模型|配置|model/i);
+    v.hooks.runCleanups();
+  } finally {
+    globalThis.fetch = base;
+    v.restore();
+  }
+});
