@@ -3554,18 +3554,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // A task whose conversation waits for your answer to its question (`asking`) needs you too.
     const groupOf = (row) => (row?.asking || NEEDS_YOU.includes(row?.stage) ? 'needs' : FINISHED.includes(row?.stage) ? 'done' : 'progress');
     /**
-     * The status filter the tasks list offers (DB-9, DB-37): 全部 / 运行中 / 排队 / 暂停 / 取消 / 已完成.
+     * The status filter the tasks list offers (DB-9, DB-37, DB-45): 全部 / 运行中 / 排队 / 暂停 / 取消 / 失败 / 已完成.
      * Every stage maps to exactly one bucket, so no task is reachable only under 全部:
      *   排队 queued    : `queued` (handed out, not started yet).
      *   暂停 paused    : `stopped` — a person (or the requester) paused it; it can go on again.
      *   取消 canceled  : `canceled` — given up on purpose; final, only an explicit retry reopens it.
-     *   已完成 done    : `done`, `failed` — it settled with a result, or it did not get done.
+     *   失败 failed    : `failed` — it ended without a result; on its own since DB-45, no longer filed under 已完成.
+     *   已完成 done    : `done` — it settled with a result.
      *   运行中 running : `working`, `question`, `stalled`, and any stage not listed here — still in flight or waiting on you.
      * A task waiting for your answer (`asking`) is in flight too, so it lands in 运行中.
+     * The rail's two badges (issue #42/#47) use the same split: running = working/question/stalled,
+     * queued = queued; done, stopped, canceled and failed are settled and in neither.
      */
-    const BUCKET_OF_STAGE = { queued: 'queued', stopped: 'paused', canceled: 'canceled', done: 'done', failed: 'done' };
+    const BUCKET_OF_STAGE = { queued: 'queued', stopped: 'paused', canceled: 'canceled', failed: 'failed', done: 'done' };
     const taskStatusBucket = (row) => BUCKET_OF_STAGE[row?.stage] ?? 'running';
-    const TASK_STATUS_FILTERS = ['all', 'running', 'queued', 'paused', 'canceled', 'done'];
+    const TASK_STATUS_FILTERS = ['all', 'running', 'queued', 'paused', 'canceled', 'failed', 'done'];
     const newestFirst = (a, b) => (toMs(b.updatedAt ?? b.createdAt) || 0) - (toMs(a.updatedAt ?? a.createdAt) || 0);
     const taskTitle = (t, row) => str(row?.title).trim() || t('untitledTask');
     const firstLine = (text) => (str(text).split('\n').find((l) => l.trim() !== '') ?? '').trim().slice(0, 120);
@@ -4020,7 +4023,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const attention = (Array.isArray(store.state?.attention) ? store.state.attention : []).filter((r) => r && typeof r.id === 'string' && (!bot || r.botId === bot) && !items.some((x) => x.id === r.id));
       const all = [...items, ...attention];
       // How many tasks each status holds, over everything the host returned (so the numbers follow a refresh, a bot change too).
-      const counts = { all: all.length, running: 0, queued: 0, paused: 0, canceled: 0, done: 0 };
+      const counts = { all: all.length, running: 0, queued: 0, paused: 0, canceled: 0, failed: 0, done: 0 };
       for (const r of all) counts[taskStatusBucket(r)] += 1;
       const filtered = statusFilter === 'all' ? all : all.filter((r) => taskStatusBucket(r) === statusFilter);
       // One row component for both the flat filtered list and the grouped one, with its quick actions.
@@ -12697,6 +12700,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         tasksFilter_queued: 'Queued',
         tasksFilter_paused: 'Paused',
         tasksFilter_canceled: 'Canceled',
+        tasksFilter_failed: 'Failed',
         tasksFilter_done: 'Done',
         tasksFilterEmpty: 'No tasks in this status.',
         untitledTask: 'Untitled task',
@@ -14033,6 +14037,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         tasksFilter_queued: '排队',
         tasksFilter_paused: '暂停',
         tasksFilter_canceled: '取消',
+        tasksFilter_failed: '失败',
         tasksFilter_done: '已完成',
         tasksFilterEmpty: '这一档暂时没有任务。',
         untitledTask: '未命名任务',

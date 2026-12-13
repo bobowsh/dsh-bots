@@ -2994,14 +2994,15 @@ test('tasks: a status filter splits every task into 运行中 / 排队 / 暂停 
       const chips = () => findAll(v.tree, (n) => n.props['data-dsh-bots-task-filter']).map((n) => [n.props['data-dsh-bots-task-filter'], n.props['data-active'], collect(n).join(' ')]);
       // 全部 counts all 8; every stage falls in exactly one bucket, so nothing is only reachable under 全部:
       // running = working + question + stalled, queued = queued, paused = stopped, canceled = canceled,
-      // done = done + failed (it settled with a result, or it did not get done).
+      // failed = failed, done = done (DB-45 gave failed its own chip).
       assert.deepEqual(chips(), [
         ['all', true, 'All 8'],
         ['running', false, 'Running 3'],
         ['queued', false, 'Queued 1'],
         ['paused', false, 'Paused 1'],
         ['canceled', false, 'Canceled 1'],
-        ['done', false, 'Done 2'],
+        ['failed', false, 'Failed 1'],
+        ['done', false, 'Done 1'],
       ]);
       // 排队: only the queued task.
       click(v.tree, 'data-dsh-bots-task-filter', 'queued');
@@ -3021,10 +3022,14 @@ test('tasks: a status filter splits every task into 运行中 / 排队 / 暂停 
       click(v.tree, 'data-dsh-bots-task-filter', 'canceled');
       await v.rerender(1);
       assert.deepEqual(ids(v.tree), ['tcancel01']);
-      // 已完成: done and failed only — a canceled task is under its own chip now.
+      // 失败: the failed task on its own (DB-45).
+      click(v.tree, 'data-dsh-bots-task-filter', 'failed');
+      await v.rerender(1);
+      assert.deepEqual(ids(v.tree), ['tfailed01']);
+      // 已完成: done only — failed now has its own chip.
       click(v.tree, 'data-dsh-bots-task-filter', 'done');
       await v.rerender(1);
-      assert.deepEqual(ids(v.tree), ['tfailed01', 'tdone0001']);
+      assert.deepEqual(ids(v.tree), ['tdone0001']);
       // 全部: back to everything, grouped as before.
       click(v.tree, 'data-dsh-bots-task-filter', 'all');
       await v.rerender(1);
@@ -3039,8 +3044,125 @@ test('tasks: a status filter splits every task into 运行中 / 排队 / 暂停 
         ['queued', false, 'Queued 1'],
         ['paused', false, 'Paused 1'],
         ['canceled', false, 'Canceled 0'],
+        ['failed', false, 'Failed 0'],
         ['done', false, 'Done 0'],
       ]);
+      v.hooks.runCleanups();
+    });
+  } finally {
+    TICKETS.splice(0, TICKETS.length, ...saved);
+  }
+});
+
+test('tasks: a Failed chip isolates failed tasks, and the buckets still partition everything (DB-45)', async () => {
+  const extra = [ticketRow('tcancel01', 'bot-c', 'canceled', 'Shelved idea', { updatedAt: Date.now() - 15 * MIN })];
+  TICKETS.push(...extra);
+  try {
+    await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
+      const v = await openView('data-dsh-bots-tasks-entry');
+      const chips = () => findAll(v.tree, (n) => n.props['data-dsh-bots-task-filter']).map((n) => [n.props['data-dsh-bots-task-filter'], collect(n).join(' ')]);
+      const picked = () => findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered'] !== undefined)
+        .flatMap((n) => findAll(n, (x) => x.props['data-dsh-bots-task']).map((x) => x.props['data-dsh-bots-task']))
+        .sort();
+      // The new chip sits between 取消 and 已完成, worded 失败 / Failed, with its own count.
+      assert.deepEqual(chips(), [
+        ['all', 'All 8'],
+        ['running', 'Running 3'],
+        ['queued', 'Queued 1'],
+        ['paused', 'Paused 1'],
+        ['canceled', 'Canceled 1'],
+        ['failed', 'Failed 1'],
+        ['done', 'Done 1'],
+      ]);
+      // The six real buckets add up to 全部 exactly: no task hidden or counted twice.
+      const counts = chips().map(([, label]) => Number(label.split(' ').pop()));
+      assert.equal(counts.slice(1).reduce((a, b) => a + b, 0), counts[0]);
+      // 失败: only the failed task, and the view marks which chip is on.
+      click(v.tree, 'data-dsh-bots-task-filter', 'failed');
+      await v.rerender(1);
+      assert.deepEqual(picked(), ['tfailed01']);
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered'] === 'failed').length, 1);
+      // 已完成: done only — failed is no longer filed there.
+      click(v.tree, 'data-dsh-bots-task-filter', 'done');
+      await v.rerender(1);
+      assert.deepEqual(picked(), ['tdone0001']);
+      // The settled buckets keep their own tasks and never leak a failed one.
+      for (const [bucket, id] of [['canceled', 'tcancel01'], ['paused', 'tstopped1'], ['queued', 'tqueued01']]) {
+        click(v.tree, 'data-dsh-bots-task-filter', bucket);
+        await v.rerender(1);
+        assert.deepEqual(picked(), [id], `${bucket} isolates ${id}`);
+      }
+      // 卡住 stays in 运行中 and never in the new 失败 bucket.
+      click(v.tree, 'data-dsh-bots-task-filter', 'running');
+      await v.rerender(1);
+      assert.deepEqual(picked(), ['tquestion', 'tstalled1', 'tworking1']);
+      // The failed bucket and the grouped views agree: a failed task left 已完成 but stays visible under 全部.
+      click(v.tree, 'data-dsh-bots-task-filter', 'all');
+      await v.rerender(1);
+      assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-task'] === 'tfailed01').length, 'failed stays visible under 全部');
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered']).length, 0, '全部 is the grouped view again');
+      v.hooks.runCleanups();
+    });
+  } finally {
+    TICKETS.splice(TICKETS.length - extra.length, extra.length);
+  }
+});
+
+test('tasks: an unlisted stage falls into 运行中, so the buckets still cover every task once (DB-45)', async () => {
+  const extra = [ticketRow('tbrandnew', 'bot-b', 'brandnew', 'A stage we have not seen', { updatedAt: Date.now() - 3 * MIN })];
+  TICKETS.push(...extra);
+  try {
+    await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
+      const v = await openView('data-dsh-bots-tasks-entry');
+      const groups = {};
+      for (const bucket of ['running', 'queued', 'paused', 'canceled', 'failed', 'done']) {
+        click(v.tree, 'data-dsh-bots-task-filter', bucket);
+        await v.rerender(1);
+        groups[bucket] = findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered'] !== undefined)
+          .flatMap((n) => findAll(n, (x) => x.props['data-dsh-bots-task']).map((x) => x.props['data-dsh-bots-task']));
+      }
+      assert.ok(groups.running.includes('tbrandnew'), 'an unlisted stage is still reachable, under 运行中');
+      const flat = Object.values(groups).flat();
+      assert.equal(new Set(flat).size, flat.length, 'no task shows up in two buckets');
+      assert.equal(flat.length, 8, 'every task shows up in exactly one bucket');
+      v.hooks.runCleanups();
+    });
+  } finally {
+    TICKETS.splice(TICKETS.length - extra.length, extra.length);
+  }
+});
+
+test('tasks: the running/queued/failed chips agree with the same per-stage split the rail badges use (DB-45)', async () => {
+  // Issue #42/#47 define the two in-flight badges as running = working/question/stalled, queued = queued;
+  // done/stopped/canceled/failed are settled and in neither. The filter chips must use that same split.
+  // The rail badges themselves are built from the host's per-bot counts, not the task list, so verify the
+  // shared stage sets here against the filter; a task of each stage lands in exactly one matching chip.
+  const RUNNING_STAGES = ['working', 'question', 'stalled'];
+  const QUEUED_STAGES = ['queued'];
+  const SETTLED_STAGES = ['done', 'stopped', 'canceled', 'failed'];
+  const rows = [
+    ...RUNNING_STAGES.map((s) => ticketRow(`t-run-${s}`, 'bot-b', s, s)),
+    ...QUEUED_STAGES.map((s) => ticketRow(`t-q-${s}`, 'bot-b', s, s)),
+    ...SETTLED_STAGES.map((s) => ticketRow(`t-set-${s}`, 'bot-b', s, s)),
+  ];
+  const saved = TICKETS.slice();
+  TICKETS.splice(0, TICKETS.length, ...rows);
+  try {
+    await withTaskState({ state: { attention: [] } }, async () => {
+      const v = await openView('data-dsh-bots-tasks-entry');
+      const ids = async (bucket) => {
+        click(v.tree, 'data-dsh-bots-task-filter', bucket);
+        await v.rerender(1);
+        return findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered'] !== undefined)
+          .flatMap((n) => findAll(n, (x) => x.props['data-dsh-bots-task']).map((x) => x.props['data-dsh-bots-task']))
+          .sort();
+      };
+      assert.deepEqual(await ids('running'), RUNNING_STAGES.map((s) => `t-run-${s}`).sort());
+      assert.deepEqual(await ids('queued'), QUEUED_STAGES.map((s) => `t-q-${s}`).sort());
+      assert.deepEqual(await ids('failed'), ['t-set-failed'], 'failed is its own chip, not lumped into done or running');
+      assert.deepEqual(await ids('done'), ['t-set-done']);
+      assert.deepEqual(await ids('paused'), ['t-set-stopped']);
+      assert.deepEqual(await ids('canceled'), ['t-set-canceled']);
       v.hooks.runCleanups();
     });
   } finally {
@@ -4720,8 +4842,8 @@ test('task words: every stage, report status and action has English and Chinese'
     ...['question', 'failed', 'stalled', 'queued', 'working', 'done', 'stopped', 'canceled'].map((s) => `stage_${s}`),
     ...['progress', 'done', 'blocked', 'question'].map((s) => `report_${s}`),
     ...['cancel', 'pause', 'stop', 'retry', 'close'].map((a) => `taskDid_${a}`),
-    // The status filter's six chips, the pause/cancel confirmations, and the two actions' buttons.
-    ...['all', 'running', 'queued', 'paused', 'canceled', 'done'].map((s) => `tasksFilter_${s}`),
+    // The status filter's seven chips, the pause/cancel confirmations, and the two actions' buttons.
+    ...['all', 'running', 'queued', 'paused', 'canceled', 'failed', 'done'].map((s) => `tasksFilter_${s}`),
     ...['taskPause', 'taskCancel', 'taskResume', 'taskRetry', 'taskClose', 'taskPauseTitle', 'taskPauseBody', 'taskCancelTitle', 'taskCancelBody', 'keepTask'],
     'kind_report',
     ...['notSent', 'notSentChats', 'threadPart', 'threadTopic', 'followUpTask', 'followUpHint'],
