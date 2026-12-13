@@ -1222,6 +1222,48 @@ async function openTab(id, botId = 'bot-b', services = {}) {
   return { hooks, posts, panel, get tree() { return tree; }, rerender };
 }
 
+test('DB-11: clicking a bot in the rail opens that bot\'s chat, resetting a stale tab', async () => {
+  const v = await mountPanel();
+  const detailId = () => findAll(v.tree, (n) => n.props['data-dsh-bots-detail'])[0]?.props['data-dsh-bots-detail'];
+  const activeTab = () => findAll(v.tree, (n) => n.props['data-dsh-bots-tab'] && n.props['data-active'] === true).map((n) => n.props['data-dsh-bots-tab']);
+  // Move the current bot off chat onto a stale tab.
+  click(v.tree, 'data-dsh-bots-tab', 'profile');
+  await v.rerender();
+  assert.equal(detailId(), 'bot-a');
+  assert.deepEqual(activeTab(), ['profile'], 'precondition: on a non-chat tab');
+  // Clicking a different bot in the rail must land on that bot's chat.
+  click(v.tree, 'data-dsh-bots-row', 'bot-b');
+  await v.rerender();
+  assert.equal(detailId(), 'bot-b', 'switched to the clicked bot');
+  assert.deepEqual(activeTab(), ['chat'], 'the tab resets to chat');
+  // Clicking the very same bot again changes nothing: still its chat, no flicker.
+  click(v.tree, 'data-dsh-bots-row', 'bot-b');
+  await v.rerender();
+  assert.equal(detailId(), 'bot-b', 'same bot stays put');
+  assert.deepEqual(activeTab(), ['chat'], 'still on chat');
+  v.hooks.runCleanups();
+});
+
+test('DB-11: clicking a bot from a task detail leaves the task and resets a stale tab to chat', async () => {
+  const v = await mountPanel();
+  // Leave a stale tab showing, then go into a task detail.
+  click(v.tree, 'data-dsh-bots-tab', 'profile');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-task', 'tfailed01');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-back']).length, 1, 'precondition: a task detail is open');
+  // Clicking a bot while a task is open leaves the task and opens that bot's chat.
+  click(v.tree, 'data-dsh-bots-row', 'bot-c');
+  await v.rerender();
+  const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-detail'])[0];
+  assert.equal(detail?.props['data-dsh-bots-detail'], 'bot-c', 'left the task, opened the clicked bot');
+  const active = findAll(v.tree, (n) => n.props['data-dsh-bots-tab'] && n.props['data-active'] === true).map((n) => n.props['data-dsh-bots-tab']);
+  assert.deepEqual(active, ['chat'], 'the stale tab resets to chat');
+  v.hooks.runCleanups();
+});
+
 /** Mount the panel and open the team's Apps view from the rail. */
 async function openApps() {
   const v = await mountPanel();
