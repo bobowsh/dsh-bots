@@ -3469,6 +3469,17 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const DONE_PAGE = 20;
     // A task whose conversation waits for your answer to its question (`asking`) needs you too.
     const groupOf = (row) => (row?.asking || NEEDS_YOU.includes(row?.stage) ? 'needs' : FINISHED.includes(row?.stage) ? 'done' : 'progress');
+    /**
+     * The status filter the tasks list offers (DB-9): 运行中 / 排队 / 已完成, beside 全部 (every task).
+     * Every stage maps to exactly one of the three real buckets, so no task is reachable only under 全部:
+     *   排队 queued    : `queued` (handed out, not started yet).
+     *   已完成 done    : `done`, `stopped`, `failed` — the task is settled, however it ended.
+     *   运行中 running : `working`, `question`, `stalled`, and any stage not listed here — still in flight or waiting on you.
+     * A task waiting for your answer (`asking`) is in flight too, so it lands in 运行中.
+     */
+    const DONE_BUCKET_STAGES = ['done', 'stopped', 'failed'];
+    const taskStatusBucket = (row) => (row?.stage === 'queued' ? 'queued' : DONE_BUCKET_STAGES.includes(row?.stage) ? 'done' : 'running');
+    const TASK_STATUS_FILTERS = ['all', 'running', 'queued', 'done'];
     const newestFirst = (a, b) => (toMs(b.updatedAt ?? b.createdAt) || 0) - (toMs(a.updatedAt ?? a.createdAt) || 0);
     const taskTitle = (t, row) => str(row?.title).trim() || t('untitledTask');
     const firstLine = (text) => (str(text).split('\n').find((l) => l.trim() !== '') ?? '').trim().slice(0, 120);
@@ -3860,6 +3871,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     function TasksView({ t, bots, focusBot = '', onOpen = openTicket }) {
       const [bot, setBot] = useState(focusBot);
       const [doneShown, setDoneShown] = useState(DONE_PAGE);
+      // The status filter the person picked (DB-9); `all` shows every task, grouped as before.
+      const [statusFilter, setStatusFilter] = useState('all');
       useEffect(() => {
         setBot(focusBot);
       }, [focusBot]);
@@ -3869,6 +3882,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The polled list of what needs you fills in when the page is not loaded yet, or is longer than a page.
       const attention = (Array.isArray(store.state?.attention) ? store.state.attention : []).filter((r) => r && typeof r.id === 'string' && (!bot || r.botId === bot) && !items.some((x) => x.id === r.id));
       const all = [...items, ...attention];
+      // How many tasks each status holds, over everything the host returned (so the numbers follow a refresh, a bot change too).
+      const counts = { all: all.length, running: 0, queued: 0, done: 0 };
+      for (const r of all) counts[taskStatusBucket(r)] += 1;
+      const filtered = statusFilter === 'all' ? all : all.filter((r) => taskStatusBucket(r) === statusFilter);
       const groups = [
         { id: 'needs', title: t('tasksNeeds'), empty: t('tasksNeedsEmpty') },
         { id: 'progress', title: t('tasksProgress'), empty: t('tasksProgressEmpty') },
@@ -3879,7 +3896,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       let body;
       if (!data && all.length === 0) body = h('div', { style: { padding: 24, color: C.faint, fontSize: SMALL, textAlign: 'center' } }, failed ? t('tasksUnavailable') : t('loading'));
       else if (all.length === 0) body = h(Empty, { icon: Icon.tasks(28), title: bot ? t('tasksEmptyBotTitle', { name: botName(t, bot) }) : t('tasksEmptyTitle'), body: t('tasksEmptyBody') });
-      else {
+      else if (statusFilter !== 'all') {
+        // One status picked: a flat list of just those tasks, newest first, so the person sees exactly that bucket.
+        const rows = filtered.slice().sort(newestFirst);
+        body = rows.length
+          ? h('div', { 'data-dsh-bots-tasks-filtered': statusFilter }, h(TaskList, { rows: rows.map((r) => h(TaskRow, { key: r.id, t, row: r, onOpen })) }))
+          : h('div', { 'data-dsh-bots-tasks-filter-empty': statusFilter, style: { padding: 24, color: C.faint, fontSize: SMALL, textAlign: 'center' } }, t('tasksFilterEmpty'));
+      } else {
         body = h(
           'div',
           { style: { display: 'flex', flexDirection: 'column', gap: 24 } },
@@ -3912,7 +3935,25 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             bots.map((b) => h('option', { key: b.id, value: b.id }, `${b.name} (@${b.handle})`)),
           ),
         ),
-        h('div', { className: 'dshb-scroll', style: { flex: 1, padding: '18px 24px 28px' } }, h('div', { style: { maxWidth: 900, margin: '0 auto' } }, body)),
+        h('div', { className: 'dshb-scroll', style: { flex: 1, padding: '18px 24px 28px' } }, h(
+          'div',
+          { style: { maxWidth: 900, margin: '0 auto' } },
+          all.length
+            ? h(
+                'div',
+                { 'data-dsh-bots-tasks-status': counts.all, role: 'group', 'aria-label': t('tasksFilterLabel'), style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 16 } },
+                TASK_STATUS_FILTERS.map((id) =>
+                  h(
+                    'button',
+                    { key: id, type: 'button', className: 'dshb-chip', 'data-dsh-bots-task-filter': id, 'data-active': statusFilter === id, onClick: () => setStatusFilter(id), style: { flex: 'none' } },
+                    t(`tasksFilter_${id}`),
+                    h('span', { style: { color: C.faint } }, counts[id]),
+                  ),
+                ),
+              )
+            : null,
+          body,
+        )),
       );
     }
 
@@ -12407,6 +12448,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         tasksEmptyTitle: 'No tasks yet',
         tasksEmptyBotTitle: 'No tasks for {name} yet',
         tasksEmptyBody: 'When the dispatcher hands work to a teammate, it shows up here as a task you can follow, answer and stop.',
+        tasksFilterLabel: 'Filter tasks by status',
+        tasksFilter_all: 'All',
+        tasksFilter_running: 'Running',
+        tasksFilter_queued: 'Queued',
+        tasksFilter_done: 'Done',
+        tasksFilterEmpty: 'No tasks in this status.',
         untitledTask: 'Untitled task',
         openTask: 'Open task',
         followUpTask: 'Went to its task',
@@ -13701,6 +13748,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         tasksEmptyTitle: '还没有任务',
         tasksEmptyBotTitle: '{name} 还没有任务',
         tasksEmptyBody: '调度者把工作交给队友时，这里会出现一个任务，你可以跟进、回答或叫停。',
+        tasksFilterLabel: '按状态筛选任务',
+        tasksFilter_all: '全部',
+        tasksFilter_running: '运行中',
+        tasksFilter_queued: '排队',
+        tasksFilter_done: '已完成',
+        tasksFilterEmpty: '这一档暂时没有任务。',
         untitledTask: '未命名任务',
         openTask: '打开任务',
         followUpTask: '已交给所属任务',
