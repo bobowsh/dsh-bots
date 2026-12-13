@@ -163,8 +163,8 @@ function homeDir() {
   return process.env.DSH_HOME && process.env.DSH_HOME !== '' ? process.env.DSH_HOME : join(homedir(), '.dsh');
 }
 
-/** The branch a folder's repository has checked out, or '' when it is no git repository: `.git/HEAD`, walking up. */
-function gitBranchOf(dir) {
+/** The `HEAD` file of the repository a folder is in (`''` when it is no git repository), walking up. */
+function gitHeadOf(dir) {
   if (!dir) return '';
   let cur = dir;
   for (let hops = 0; hops < 40; hops += 1) {
@@ -178,7 +178,7 @@ function gitBranchOf(dir) {
         const gitdir = dirOfGitFile(dotgit);
         if (gitdir) head = join(gitdir, 'HEAD');
       }
-      if (head) return readBranchHead(head);
+      if (head) return head;
     } catch {
       // Not here: look in the parent folder.
     }
@@ -187,6 +187,12 @@ function gitBranchOf(dir) {
     cur = up;
   }
   return '';
+}
+
+/** The branch a folder's repository has checked out, or '' when it is no git repository: `.git/HEAD`, walking up. */
+function gitBranchOf(dir) {
+  const head = gitHeadOf(dir);
+  return head ? readBranchHead(head) : '';
 }
 /** The git dir a `.git` file in a worktree points at (`gitdir: <path>`), else ''. */
 function dirOfGitFile(file) {
@@ -208,6 +214,24 @@ function readBranchHead(file) {
     return '';
   } catch {
     return '';
+  }
+}
+/**
+ * What a folder's repository has checked out: `{branch}`, or `{branch: <short id>, detached: true}`
+ * for a detached HEAD; null when the folder is no git repository (or its HEAD cannot be read).
+ */
+function gitHeadInfoOf(dir) {
+  const head = gitHeadOf(dir);
+  if (!head) return null;
+  try {
+    const s = readFileSync(head, 'utf8').trim();
+    const m = /^ref:\s*refs\/heads\/(.+)$/.exec(s);
+    if (m) return { branch: m[1].trim() };
+    // A detached HEAD holds the commit id: 40 hex for SHA-1, 64 for SHA-256 repositories.
+    if (/^[0-9a-f]{40}$/i.test(s) || /^[0-9a-f]{64}$/i.test(s)) return { branch: s.slice(0, 7), detached: true };
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -2668,7 +2692,7 @@ export function apply(ctx, config, deps = {}) {
     if (n.projectId === p.id && n.number) return n;
     return needs.file(n.id, { projectId: p.id, number: projects.take(p.id) });
   }
-  /** A project as the panel shows it: its fields, and how many of its cards are in each column. */
+  /** A project as the panel shows it: its fields, the branch its folder has checked out, and how many of its cards are in each column. */
   function projectView(p) {
     const counts = { todo: 0, working: 0, waiting: 0, done: 0, stopped: 0 };
     for (const n of needs.list()) {
@@ -2676,7 +2700,22 @@ export function apply(ctx, config, deps = {}) {
       const st = needStatusOf(n).status;
       counts[st === 'failed' ? 'waiting' : st] = (counts[st === 'failed' ? 'waiting' : st] ?? 0) + 1;
     }
-    return { id: p.id, key: p.key, name: p.name, brief: p.brief, dir: p.dir, ...(p.repo ? { repo: p.repo } : {}), next: p.last + 1, counts, createdAt: p.createdAt, updatedAt: p.updatedAt };
+    // What its folder has checked out now (Bots 0.30): a branch, a detached HEAD, or no git repository at all.
+    const head = p.dir ? gitHeadInfoOf(p.dir) : null;
+    return {
+      id: p.id,
+      key: p.key,
+      name: p.name,
+      brief: p.brief,
+      dir: p.dir,
+      ...(p.repo ? { repo: p.repo } : {}),
+      // Only when it has a folder: `branch` is '' for a folder that is no git repository.
+      ...(p.dir ? { branch: head?.branch ?? '', ...(head?.detached ? { detached: true } : {}) } : {}),
+      next: p.last + 1,
+      counts,
+      createdAt: p.createdAt,
+      updatedAt: p.updatedAt,
+    };
   }
   /** The line a task's first message names its card with (cards.mjs `cardOf`), or ''. */
   const cardLineOf = (t) => {
@@ -7826,15 +7865,17 @@ export function apply(ctx, config, deps = {}) {
     };
   }
 
-  /** GET /tickets?bot=&stage=&limit=&offset=: rows, the latest change first; `stage` may list several (a,b). */
+  /** GET /tickets?bot=&stage=&project=&limit=&offset=: rows, the latest change first; `stage` may list several (a,b), and `project` keeps one project's tasks (its id, or `none`). */
   function ticketList(url) {
     const bot = url.searchParams.get('bot') || undefined;
     const stage = (url.searchParams.get('stage') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
     const archived = url.searchParams.get('archived');
+    const project = (url.searchParams.get('project') ?? '').trim();
     const limit = Math.min(200, Math.max(1, Math.floor(Number(url.searchParams.get('limit')) || 50)));
     const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0));
     const all = tickets
       .list({ botId: bot, ...(stage.length ? { stage } : {}), ...(archived === '0' || archived === 'false' ? { archived: false } : archived === '1' || archived === 'true' ? { archived: true } : {}) })
+      .filter((t) => !project || (project === 'none' ? !t.projectId : t.projectId === project))
       .sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt);
     const items = all.slice(offset, offset + limit).map(ticketRow);
     return { items, next_offset: offset + limit < all.length ? offset + limit : null };

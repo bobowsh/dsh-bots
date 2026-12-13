@@ -392,6 +392,14 @@ test('panel routes: list, view, message, stop, retry, close, threads, and what t
   assert.equal(page.next_offset, 1);
   const stopped = await api.request('GET', `/__dsh_bots/tickets?stage=stopped`);
   assert.deepEqual(stopped.items.map((x) => x.id), [t1.id]);
+  // Tasks filter by the project they work under (a project's own list), or by none.
+  const proj = api.routes['projects/save'].post({ project: { name: 'Task filter', key: 'TF' } }).project;
+  const inProject = api.tickets.create({ title: 'In a project', text: 'x', botId: forge().id, projectId: proj.id });
+  const byProject = await api.request('GET', `/__dsh_bots/tickets?project=${proj.id}`);
+  assert.deepEqual(byProject.items.map((x) => x.id), [inProject.id]);
+  const noProject = await api.request('GET', '/__dsh_bots/tickets?project=none&limit=200');
+  assert.ok(noProject.items.some((x) => x.id === t1.id), 'a task of no project is among "none"');
+  assert.ok(!noProject.items.some((x) => x.id === inProject.id), 'a project task is not');
 
   // View: the row, reports, Threads, runs with their cost, and the Session.
   const view = await api.request('GET', `/__dsh_bots/tickets/${t1.id}`);

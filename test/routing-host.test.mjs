@@ -2805,6 +2805,60 @@ test('board: projects are kept through their routes; a card filed for the dispat
   env.dispose();
 });
 
+test('board: a project shows the branch its folder has checked out, a detached HEAD by its commit, and a folder that is no git repository as such', async () => {
+  const env = boardBoot();
+  const { api } = env;
+  // An ordinary checkout: `.git/HEAD` names the branch.
+  const repo = mkdtempSync(join(tmpdir(), 'bots-proj-branch-'));
+  mkdirSync(join(repo, '.git'));
+  writeFileSync(join(repo, '.git', 'HEAD'), 'ref: refs/heads/feature/nav\n');
+  const { project: branched } = await api.request('POST', '/projects/save', { project: { name: 'Branched', key: 'BRN', dir: repo } });
+  assert.equal(branched.branch, 'feature/nav');
+  assert.equal(branched.detached, undefined);
+  // A detached HEAD: its short commit id, and it says it is detached.
+  const looseDir = mkdtempSync(join(tmpdir(), 'bots-proj-detached-'));
+  mkdirSync(join(looseDir, '.git'));
+  writeFileSync(join(looseDir, '.git', 'HEAD'), 'abcdef1234567890abcdef1234567890abcdef12\n');
+  const { project: loose } = await api.request('POST', '/projects/save', { project: { name: 'Loose', key: 'LSE', dir: looseDir } });
+  assert.equal(loose.branch, 'abcdef1');
+  assert.equal(loose.detached, true);
+  // A SHA-256 repository's detached HEAD holds a 64-hex commit id; it is detached too.
+  const sha256Dir = mkdtempSync(join(tmpdir(), 'bots-proj-sha256-'));
+  mkdirSync(join(sha256Dir, '.git'));
+  writeFileSync(join(sha256Dir, '.git', 'HEAD'), `${'1234abcd'.repeat(8)}\n`);
+  const { project: sha256 } = await api.request('POST', '/projects/save', { project: { name: 'Sha256', key: 'S256', dir: sha256Dir } });
+  assert.equal(sha256.branch, '1234abc');
+  assert.equal(sha256.detached, true, 'a 64-hex commit id is detected as detached');
+  // A git worktree has a `.git` *file* naming its real git dir; its HEAD is read there too.
+  const worktree = mkdtempSync(join(tmpdir(), 'bots-proj-worktree-'));
+  const gitdir = join(repo, '.git', 'worktrees', 'wt1');
+  mkdirSync(gitdir, { recursive: true });
+  writeFileSync(join(gitdir, 'HEAD'), 'ref: refs/heads/task/wt1\n');
+  writeFileSync(join(worktree, '.git'), `gitdir: ${gitdir}\n`);
+  const { project: fromWorktree } = await api.request('POST', '/projects/save', { project: { name: 'Worktree', key: 'WTR', dir: worktree } });
+  assert.equal(fromWorktree.branch, 'task/wt1', 'the branch comes from the gitdir the .git file points at');
+  // A project folder nested in a checkout finds the repository above it by walking up.
+  const nested = mkdtempSync(join(tmpdir(), 'bots-proj-nested-'));
+  mkdirSync(join(nested, '.git'));
+  writeFileSync(join(nested, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const deep = join(nested, 'src', 'app');
+  mkdirSync(deep, { recursive: true });
+  const { project: up } = await api.request('POST', '/projects/save', { project: { name: 'Nested', key: 'NST', dir: deep } });
+  assert.equal(up.branch, 'main', 'the repository is found above the project folder');
+  // A folder that is no git repository: no branch, and it does not pretend otherwise.
+  const plain = mkdtempSync(join(tmpdir(), 'bots-proj-plain-'));
+  const { project: flat } = await api.request('POST', '/projects/save', { project: { name: 'Plain', key: 'PLN', dir: plain } });
+  assert.equal(flat.branch, '');
+  assert.equal(flat.detached, undefined);
+  // A project without a folder says nothing about a branch at all.
+  const { project: nowhere } = await api.request('POST', '/projects/save', { project: { name: 'Nowhere', key: 'NW' } });
+  assert.equal('branch' in nowhere, false);
+  // The list carries the same fields as a saved one.
+  const listed = (await api.request('GET', '/projects')).items.find((x) => x.key === 'BRN');
+  assert.equal(listed.branch, 'feature/nav');
+  env.dispose();
+});
+
 test('board: a card handed to one bot is a task opened for the dispatcher, shown in its chat; replies reach the task; done shows on the card', async () => {
   const env = boardBoot();
   const { h, api, call } = env;
