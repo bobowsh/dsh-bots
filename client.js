@@ -46,8 +46,13 @@ window.__ModuleLoader__.load({
       // The window's own sidebar edge (its list column is cut off from the content by the l3 line).
       border3: 'var(--dsw-alias-border-l3, var(--dsw-alias-border-l2, rgba(127,127,127,.25)))',
       label: 'var(--dsw-alias-brand-primary)',
-      // Text on a brand fill (a primary button, your own message): white on a colour, dark on the white of a dark theme.
+      // Text on a brand fill (a primary button, a switch knob): white on a colour, dark on the white of a dark theme.
       onLabel: 'var(--dsw-alias-label-primary-foreground, #fff)',
+      // The window's own chat bubble (its main conversation's user message): its fill, and the text on it.
+      // In the light theme `bubble` is a pale blue (#edf3fe), in the dark a neutral grey (#2c2c2e) — not the
+      // near-black `brand-primary` that used to fill every message, which is why they all read as dark blocks.
+      bubble: 'var(--dsw-specific-bubble, var(--dsw-alias-bg-layer-2))',
+      onBubble: 'var(--dsw-alias-label-primary)',
       primary: 'var(--dsw-alias-label-primary)',
       // Secondary text is the window's dimmed primary, not its grey secondary/tertiary: on the light base those
       // are #61666b (5.8:1) and #81858c (3.7:1), which read as washed out next to the main window's own text.
@@ -2025,7 +2030,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 h(ReplyAction, { t, m, onReply }),
                 h(
                   'div',
-                  { style: { maxWidth: '78%', minWidth: 0, padding: '8px 12px', borderRadius: '14px 14px 4px 14px', background: C.label, color: C.onLabel, fontSize: FONT, opacity: m.local && !m.failed ? 0.8 : 1, boxShadow: m.failed ? `0 0 0 2px ${C.error}` : undefined } },
+                  { style: { maxWidth: '78%', minWidth: 0, padding: '8px 12px', borderRadius: '14px 14px 4px 14px', background: C.bubble, color: C.onBubble, fontSize: FONT, opacity: m.local && !m.failed ? 0.8 : 1, boxShadow: m.failed ? `0 0 0 2px ${C.error}` : undefined } },
                   quote ? h('div', { style: { marginBottom: 5 } }, h(QuoteLine, { t, q: quote, light: true, onOpen: onQuote ? () => onQuote(m) : null })) : null,
                   h(Clamp, { t, text: m.text, lines: 14, light: true }),
                 ),
@@ -5043,7 +5048,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             'div',
             { key, 'data-dsh-bots-need-history-item': 'ask', style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 } },
             h('span', { style: { fontSize: TINY, color: C.faint, display: 'inline-flex', alignItems: 'center', gap: 6 } }, x.via ? viaBadge(t, x.via, x.via === 'board' ? '' : x.who) : null, when(x.at)),
-            h('div', { style: { maxWidth: '88%', minWidth: 0, padding: '8px 12px', borderRadius: '14px 14px 4px 14px', background: C.label, color: C.onLabel, fontSize: FONT } }, h(Clamp, { t, text: str(x.text), lines: 10, light: true })),
+            h('div', { style: { maxWidth: '88%', minWidth: 0, padding: '8px 12px', borderRadius: '14px 14px 4px 14px', background: C.bubble, color: C.onBubble, fontSize: FONT } }, h(Clamp, { t, text: str(x.text), lines: 10, light: true })),
           );
         }
         if (x.kind === 'task') {
