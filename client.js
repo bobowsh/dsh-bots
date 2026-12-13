@@ -1846,8 +1846,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ? [
             h(PartyAvatar, { key: 'oa', p: other, size: 16 }),
             h('span', { key: 'on', className: 'dshb-tname' }, other.name),
-            // Name first, then the arrow; its direction is the source of the message: ← came in, → went out.
-            h('span', { key: 'ar', style: arrowStyle, 'data-dsh-dir': dir }, selfIsFrom ? Icon.arrow(10) : Icon.back(10)),
+            // Name first, then the arrow, pointing the way the message travels: received comes toward me (→),
+            // sent goes out to the other bot (←). The viewer's own name stays hidden.
+            h('span', { key: 'ar', style: arrowStyle, 'data-dsh-dir': dir }, selfIsFrom ? Icon.back(10) : Icon.arrow(10)),
           ]
         : [
             h(PartyAvatar, { key: 'fa', p: from, size: 16 }),

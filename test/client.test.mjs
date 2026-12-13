@@ -3802,8 +3802,8 @@ test('chat: a bot-to-bot row shows only the other bot and a direction arrow, kee
       const span = findAll(r, (n) => n.props['data-dsh-dir'] !== undefined)[0];
       return findAll(span, (n) => n.type === 'path').map((n) => n.props.d);
     });
-    assert.deepEqual(arrowPaths[0], ['M5 12h14', 'M13 6l6 6-6 6'], 'a sent message points →');
-    assert.deepEqual(arrowPaths[2], ['M19 12H5', 'M11 6l-6 6 6 6'], 'a received message points ←');
+    assert.deepEqual(arrowPaths[0], ['M19 12H5', 'M11 6l-6 6 6 6'], 'a sent message points ←');
+    assert.deepEqual(arrowPaths[2], ['M5 12h14', 'M13 6l6 6-6 6'], 'a received message points →');
     // One avatar per row: the other bot's, kept so it is still clear who it is.
     assert.deepEqual(roots.map((r) => findAll(r, (n) => n.props['data-dsh-bots-avatar']).length), [1, 1, 1]);
     // Hovering still tells the whole story: both names and the full date and time.
