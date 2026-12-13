@@ -676,6 +676,7 @@ window.__ModuleLoader__.load({
       file: (s = 14) => svg(s, ['M7 3h7l4 4v13a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z', 'M14 3v4h4']),
       github: (s = 14) => svg(s, ['M9 19c-4 1.5-4-2-6-2.5', 'M15 21v-3.5a3 3 0 0 0-.8-2.3c2.8-.3 5.8-1.4 5.8-6.2a4.8 4.8 0 0 0-1.3-3.3 4.5 4.5 0 0 0-.1-3.3s-1-.3-3.4 1.3a11.6 11.6 0 0 0-6 0C6.8 2.1 5.8 2.4 5.8 2.4a4.5 4.5 0 0 0-.1 3.3A4.8 4.8 0 0 0 4.4 9c0 4.8 3 5.9 5.8 6.2a3 3 0 0 0-.8 2.3V21']),
       wand: (s = 14) => svg(s, ['M4 20l11-11', 'M13 7l4 4', 'M18 3v4', 'M16 5h4', 'M8 3v2', 'M7 4h2']),
+      shot: (s = 16) => svg(s, ['M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M20 4L8.12 15.88', 'M14.47 14.48L20 20', 'M8.12 8.12L12 12']),
       chevron: (s = 12) => svg(s, ['M6 9l6 6 6-6']),
       back: (s = 12) => svg(s, ['M19 12H5', 'M11 6l-6 6 6 6']),
       tasks: (s = 14) => svg(s, ['M10 6h10', 'M10 12h10', 'M10 18h10', 'M3.5 6l1.5 1.5L7.5 5', 'M3.5 12l1.5 1.5 2.5-2.5', 'M3.5 18l1.5 1.5 2.5-2.5']),
@@ -3035,6 +3036,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           { style: { display: 'flex', alignItems: 'flex-end', gap: 8 } },
           h(AttachButton, { t, att, attr: kind, size }),
           h(FileButton, { t, att, attr: kind, size }),
+          h(ShotButton, { t, att, attr: kind, size, toast }),
           h('textarea', {
             [`${prefix}composer`]: id,
             ref: input,
@@ -5418,6 +5420,177 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           },
         },
       };
+    }
+
+    // --- screenshot (the dsh-screenshot plugin's native overlay) -----------------------------
+
+    /** The routes the dsh-screenshot plugin serves on the page's own origin. */
+    const SHOT_API = '/shot/api';
+    /** Whether this page has the screenshot plugin: asked once, then remembered. */
+    let shotServiceP = null;
+    function shotAvailable() {
+      if (!shotServiceP) {
+        shotServiceP = Promise.resolve()
+          .then(() => fetch(`${SHOT_API}/version`, { cache: 'no-store' }))
+          .then((r) => Boolean(r && r.ok))
+          .catch(() => false);
+      }
+      return shotServiceP;
+    }
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    /** The page's theme and language, as the overlay asks for them. */
+    function shotLook() {
+      let theme = 'dark';
+      try {
+        const d = document.documentElement;
+        if (d.classList.contains('light') || d.getAttribute('data-theme') === 'light') theme = 'light';
+        else if (!d.classList.contains('dark') && d.getAttribute('data-theme') !== 'dark' && window.matchMedia?.('(prefers-color-scheme: light)').matches) theme = 'light';
+      } catch {
+        // A page without a document element is dark.
+      }
+      let lang = 'en';
+      try {
+        lang = /^zh/i.test(document.documentElement.lang || navigator.language || '') ? 'zh' : 'en';
+      } catch {
+        // English by default.
+      }
+      return { theme, lang };
+    }
+    /**
+     * One capture at a time for the whole page: the plugin's protocol has no session id, so a second
+     * composer starting a capture while one runs could get the first one's picture.
+     */
+    let shotRunning = false;
+    const shotWatchers = new Set();
+    function setShotRunning(on) {
+      shotRunning = on;
+      for (const fn of [...shotWatchers]) {
+        try {
+          fn();
+        } catch {
+          // One watcher's failure leaves the rest.
+        }
+      }
+    }
+    /** A PNG file of the base64 the plugin returns (`/shot/api/last`). */
+    function shotFile(base64, name) {
+      const bin = atob(base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      return new File([bytes], name || 'screenshot.png', { type: 'image/png' });
+    }
+
+    /**
+     * The screenshot button of a composer: it asks the dsh-screenshot plugin for a capture (its native
+     * overlay, with the annotation tools), waits for the session to end, and attaches the picture.
+     * Left click keeps the window on screen, right click hides it while capturing. Shown only when the
+     * plugin is there, so a page without it keeps its composer as it was.
+     */
+    function ShotButton({ t, att, attr, size = 34, toast }) {
+      const [ready, setReady] = useState(false);
+      const [busy, setBusy] = useState(false);
+      // Another composer is capturing: this one's button waits (one capture at a time, see `shotRunning`).
+      const [taken, setTaken] = useState(shotRunning);
+      // A capture can take minutes: when the composer goes away meanwhile, the poll stops and nothing
+      // is attached to a composer that is no longer on screen.
+      const mounted = useRef(true);
+      useEffect(() => {
+        mounted.current = true;
+        const watch = () => setTaken(shotRunning);
+        shotWatchers.add(watch);
+        void shotAvailable().then((ok) => {
+          if (mounted.current) setReady(ok);
+        });
+        return () => {
+          mounted.current = false;
+          shotWatchers.delete(watch);
+        };
+      }, []);
+      if (!ready) return null;
+      const fail = (text) => {
+        if (mounted.current) toast?.(text, 'error');
+      };
+      const start = async (hide) => {
+        if (busy || shotRunning) return;
+        setBusy(true);
+        setShotRunning(true);
+        try {
+          // The session's outcome shows in `/state` once it ends, so the mark of the previous one has to
+          // be known: without it every state would look like a finished session and an old picture
+          // could be attached.
+          const before = await fetch(`${SHOT_API}/state`, { cache: 'no-store' })
+            .then((r) => (r && r.ok ? r.json() : null))
+            .catch(() => null);
+          if (!before) {
+            fail(t('shotUnavailable'));
+            return;
+          }
+          const initialAt = before.at || 0;
+          const res = await fetch(`${SHOT_API}/capture`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ ...shotLook(), hide }),
+          });
+          if (!res.ok) {
+            fail(t('shotUnavailable'));
+            return;
+          }
+          const started = await res.json().catch(() => ({}));
+          if (started?.error) {
+            fail(String(started.error));
+            return;
+          }
+          // The picture is only fetched when the session ended with `ok`, so a cancelled overlay never
+          // puts an old screenshot into the composer.
+          let delay = 400;
+          for (let attempt = 0; attempt < 240; attempt += 1) {
+            await sleep(delay);
+            if (!mounted.current) return;
+            delay = Math.min(Math.round(delay * 1.5), 2000);
+            const st = await fetch(`${SHOT_API}/state`, { cache: 'no-store' })
+              .then((r) => (r && r.ok ? r.json() : null))
+              .catch(() => null);
+            if (!st || !st.at || st.at === initialAt) continue;
+            if (st.error) {
+              fail(String(st.error));
+              return;
+            }
+            if (st.result !== 'ok') return;
+            const last = await fetch(`${SHOT_API}/last`, { cache: 'no-store' })
+              .then((r) => (r && r.ok ? r.json() : {}))
+              .catch(() => ({}));
+            if (!mounted.current) return;
+            if (last?.error) fail(String(last.error));
+            else if (last?.data) {
+              try {
+                att.add([shotFile(last.data, last.name)]);
+              } catch {
+                fail(t('shotFailed'));
+              }
+            } else fail(t('shotFailed'));
+            return;
+          }
+          fail(t('shotTimeout'));
+        } catch {
+          fail(t('shotUnavailable'));
+        } finally {
+          setShotRunning(false);
+          if (mounted.current) setBusy(false);
+        }
+      };
+      return h(Btn, {
+        kind: 'ghost',
+        icon: Icon.shot(16),
+        title: t('shotTip'),
+        disabled: busy || taken || att.list.length >= MAX_ATTACH,
+        onClick: () => void start(false),
+        onContextMenu: (e) => {
+          e?.preventDefault?.();
+          void start(true);
+        },
+        'data-dsh-bots-shot': attr,
+        style: { width: size, height: size, borderRadius: 9, flex: 'none', opacity: busy ? 0.6 : undefined },
+      });
     }
 
     /** The "attach an image" button of a composer, with its hidden file picker. */
@@ -11213,6 +11386,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         imageRefused: 'Not sent',
         imagesMax: 'A message takes at most {n} images',
         attachFile: 'Reference a file',
+        shotTip: 'Take a screenshot (left-click: keep the window · right-click: hide it while capturing)',
+        shotUnavailable: 'The screenshot tool is not available',
+        shotFailed: 'The screenshot could not be read',
+        shotTimeout: 'The screenshot session timed out, try again',
         removeFile: 'Remove this file',
         filesMax: 'A message references at most {n} files',
         filePickerSearch: 'Search by file name, or paste a full path',
@@ -12496,6 +12673,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         imageRefused: '无法发送',
         imagesMax: '一条消息最多带 {n} 张图片',
         attachFile: '引用文件',
+        shotTip: '截图（左键保留窗口 · 右键截图时隐藏窗口）',
+        shotUnavailable: '截图工具不可用',
+        shotFailed: '截图没能读取',
+        shotTimeout: '截图超时，请重试',
         removeFile: '移除这个文件',
         filesMax: '一条消息最多引用 {n} 个文件',
         filePickerSearch: '按文件名搜索，或粘贴完整路径',
