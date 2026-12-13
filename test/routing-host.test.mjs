@@ -687,6 +687,91 @@ test('the watchdog: a quiet worker gets one status check, then is stalled and it
   env.dispose();
 });
 
+test('a task whose worker Session is gone is stalled by the sweep (not left running), and retry brings it back', async () => {
+  const clock = { t: Date.now() };
+  const env = boot({ now: () => clock.t });
+  const { h, api } = env;
+  api.store.save({ name: 'Forge' });
+  const sid = await api.userSend(api.store.find('atlas'), 'Do the thing');
+  // Asked back (`report_to: "me"`): its requester is the home Session, told when it settles.
+  const [r] = await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Do the thing.', report_to: 'me' } }] });
+  const t = api.tickets.get(r.ticket.id);
+  await h.step(t.sessionId, { answer: 'Started on it.' });
+  // The worker Session dies (a crash, an eviction) with no terminal report: it is gone from the registry.
+  h.agentsById.delete(t.sessionId);
+  assert.equal((await api.request('GET', `/__dsh_bots/tickets/${t.id}`)).stage, 'working', 'still shown working at first, as before');
+  // Past the orphan grace, one sweep heals it instead of leaving it "running" forever.
+  clock.t += 6 * 60_000;
+  await api.ticketUpkeep(clock.t);
+  const view = await api.request('GET', `/__dsh_bots/tickets/${t.id}`);
+  assert.equal(view.stage, 'stalled', 'the dead task is now honestly stuck');
+  assert.equal(api.tickets.get(t.id).stalledAt, clock.t);
+  assert.match(String(api.tickets.get(t.id).error), /conversation stopped/);
+  assert.equal(api.slots.holds(t.id), false, 'a stalled task gives its slot back');
+  assert.ok(api.state().attention.some((x) => x.id === t.id && x.stage === 'stalled'));
+  // Its requester heard once, with a stalled notice.
+  assert.ok(h.agentsById.get(sid).deliveries.some((d) => new RegExp(`^bots:stalled:${t.id}:`).test(d.message.id)));
+  // Retry recovers it: open again, a fresh Session created, the assignment handed over.
+  const retried = await api.request('POST', `/__dsh_bots/tickets/${t.id}/retry`, {});
+  assert.equal(retried.ok, true);
+  assert.equal(retried.stage, 'working');
+  assert.ok(h.agentsById.get(t.sessionId), 'retry made a new Session');
+  env.dispose();
+});
+
+test('a parent waiting for its sub-tasks yields its worker slot so they can run (no slot deadlock)', async () => {
+  // One worker slot: without yielding, the parent would hold it while waiting and its child could never start.
+  const env = boot({ config: { tickets: { maxWorking: 1 } } });
+  const { h, api } = env;
+  api.store.save({ name: 'Forge', bio: 'Engineer' });
+  api.store.save({ name: 'Scout', bio: 'Researcher' });
+  const sid = await api.userSend(api.store.find('atlas'), 'Plan it');
+  const [r] = await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Do the big thing.' } }] });
+  const parent = api.tickets.get(r.ticket.id);
+  // The parent delegates two sub-tasks, then its own turn ends (the Session goes idle).
+  const results = await h.step(parent.sessionId, {
+    calls: [
+      { name: 'bot_send_message', args: { to: '@scout', text: 'sub one' } },
+      { name: 'bot_send_message', args: { to: '@scout', text: 'sub two' } },
+    ],
+  });
+  await settle();
+  const kids = api.tickets.children(parent.id).filter((c) => !c.ended);
+  assert.equal(kids.length, 2, 'two sub-tasks were opened');
+  assert.equal(api.slots.holds(parent.id), false, 'the waiting parent gave its slot back');
+  assert.ok(api.tickets.get(kids[0].id).startedAt || api.tickets.get(kids[1].id).startedAt, 'a sub-task started on the freed slot');
+  env.dispose();
+});
+
+test('after a restart: a working task whose Session cannot be revived is stalled at startup, not left running', async () => {
+  const first = boot();
+  first.api.store.save({ name: 'Forge', bio: 'Engineer' });
+  const sid = await first.api.userSend(first.api.store.find('atlas'), 'Do the thing');
+  const [r] = await first.h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Do the thing.' } }] });
+  const t = first.api.tickets.get(r.ticket.id);
+  await first.h.step(t.sessionId, { answer: 'on it' });
+  first.dispose();
+
+  const clock = { t: Date.now() + 10 * 60_000 };
+  const second = boot({
+    home: first.home,
+    now: () => clock.t,
+    history: async () => [],
+    pre: (h) => {
+      h.addAgent(sid);
+      // Harness cannot revive the worker's Session this time (the dead one is not coming back).
+      h.services.sessionController.create = async () => { throw new Error('session gone'); };
+    },
+  });
+  assert.equal(second.api.slots.holds(t.id), true, 'the working task holds a slot after restart');
+  await second.api.startup();
+  await settle();
+  const view = await second.api.request('GET', `/__dsh_bots/tickets/${t.id}`);
+  assert.equal(view.stage, 'stalled', 'the dead working task is healed at startup');
+  assert.equal(second.api.slots.holds(t.id), false, 'and its slot is freed');
+  second.dispose();
+});
+
 test('a temporary error is retried after 15, 30 and 60 s, then the task fails; other errors fail at once (injected timers)', async () => {
   const timers = [];
   const env = boot({ setTimeout: (fn, ms) => (timers.push({ fn, ms }), timers.length), clearTimeout: () => {} });
