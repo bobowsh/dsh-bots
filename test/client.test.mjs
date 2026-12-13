@@ -2758,6 +2758,51 @@ test('tasks: the rail badge counts what needs you; the view groups needs you, in
   }
 });
 
+test('tasks: a status filter splits every task into 运行中 / 排队 / 已完成 beside 全部, counts them, and shows only that bucket', async () => {
+  await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
+    const v = await openView('data-dsh-bots-tasks-entry');
+    const ids = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-task']).map((n) => n.props['data-dsh-bots-task']);
+    const chips = () => findAll(v.tree, (n) => n.props['data-dsh-bots-task-filter']).map((n) => [n.props['data-dsh-bots-task-filter'], n.props['data-active'], collect(n).join(' ')]);
+    // 全部 counts all 7; every stage falls in exactly one concrete bucket, so nothing is only reachable under 全部:
+    // running = working + question + stalled, queued = queued, done = done + stopped + failed.
+    assert.deepEqual(chips(), [
+      ['all', true, 'All 7'],
+      ['running', false, 'Running 3'],
+      ['queued', false, 'Queued 1'],
+      ['done', false, 'Done 3'],
+    ]);
+    // 排队: only the queued task.
+    click(v.tree, 'data-dsh-bots-task-filter', 'queued');
+    await v.rerender(1);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered'] === 'queued').length, 1);
+    assert.deepEqual(ids(v.tree), ['tqueued01']);
+    assert.equal(chips().find((c) => c[0] === 'queued')[1], true, 'the picked chip is active');
+    // 运行中: working, question and stalled, newest first.
+    click(v.tree, 'data-dsh-bots-task-filter', 'running');
+    await v.rerender(1);
+    assert.deepEqual(ids(v.tree), ['tquestion', 'tworking1', 'tstalled1']);
+    // 已完成: done, stopped and failed — a failed task is settled too, so it is here, not lost.
+    click(v.tree, 'data-dsh-bots-task-filter', 'done');
+    await v.rerender(1);
+    assert.deepEqual(ids(v.tree), ['tfailed01', 'tdone0001', 'tstopped1']);
+    // 全部: back to everything, grouped as before.
+    click(v.tree, 'data-dsh-bots-task-filter', 'all');
+    await v.rerender(1);
+    assert.deepEqual(ids(v.tree), ['tquestion', 'tfailed01', 'tstalled1', 'tqueued01', 'tworking1', 'tdone0001', 'tstopped1']);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-filtered']).length, 0);
+    // The numbers follow a refresh: bot-c has one task in each bucket.
+    findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-bot'])[0].props.onChange({ target: { value: 'bot-c' } });
+    await v.rerender();
+    assert.deepEqual(chips(), [
+      ['all', true, 'All 3'],
+      ['running', false, 'Running 1'],
+      ['queued', false, 'Queued 1'],
+      ['done', false, 'Done 1'],
+    ]);
+    v.hooks.runCleanups();
+  });
+});
+
 test('tasks: the detail shows who, where from, the reports and usage; each action posts to its route', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();
