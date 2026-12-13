@@ -719,6 +719,56 @@ test('a task whose worker Session is gone is stalled by the sweep (not left runn
   env.dispose();
 });
 
+test('the rail\'s task counts split in-flight work into running (working/question/stalled) and queued, per bot (issue #42)', async () => {
+  // The tiles read `state().bots[].tickets`, the same per-stage counts the task list filters on.
+  const env = boot();
+  const { h, api, call } = env;
+  const forge = api.store.save({ name: 'Forge', bio: 'Engineer' });
+  const scout = api.store.save({ name: 'Scout', bio: 'Researcher' });
+  const counts = (bot) => {
+    const row = api.state().bots.find((b) => b.id === bot.id);
+    const { working, question, stalled, queued } = row.tickets;
+    return { running: working + question + stalled, queued };
+  };
+  // Nothing under way: both buckets read 0 (the tile shows 0 rather than hiding it).
+  assert.deepEqual(counts(forge), { running: 0, queued: 0 });
+  // One worker slot: the first task runs, the two handed out after it wait their turn as queued.
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 1 } } });
+  const sid = await api.userSend(api.store.find('atlas'), 'Three things');
+  await h.step(sid);
+  const open = async (to, text) => (await call('bot_send_message', { to, text }, sid)).ticket.id;
+  const t1 = await open('@forge', 'one');
+  const t2 = await open('@scout', 'two');
+  const t3 = await open('@scout', 'three');
+  await settle();
+  assert.deepEqual(counts(forge), { running: 1, queued: 0 }, 'the task that holds the slot is running');
+  assert.deepEqual(counts(scout), { running: 0, queued: 2 }, 'the two waiting for a slot are queued, not running');
+  // The running one asks a question: still running (a task waiting on the person is in flight), the slot frees.
+  const s1 = api.tickets.get(t1).sessionId;
+  await h.step(s1, { calls: [{ name: 'bot_send_message', args: { status: 'question', text: 'Which branch?' } }] });
+  await api.pump();
+  await settle();
+  assert.deepEqual(counts(forge), { running: 1, queued: 0 }, 'a task asking a question counts as running');
+  assert.deepEqual(counts(scout), { running: 1, queued: 1 }, 'the freed slot moved one task from queued to running');
+  // Stalled is in flight too: a dead worker Session is healed into stalled, still running, never queued.
+  // (Healing frees its slot, so the last queued task takes it and starts — running 2, queued 0.)
+  h.agentsById.delete(api.tickets.get(t2).sessionId);
+  await api.ticketUpkeep(Date.now() + 6 * 60_000);
+  await settle();
+  assert.equal((await api.request('GET', `/__dsh_bots/tickets/${t2}`)).stage, 'stalled', 'the dead task is stalled');
+  assert.equal(api.state().bots.find((b) => b.id === scout.id).tickets.stalled, 1, 'the stalled task is counted as stalled');
+  assert.deepEqual(counts(scout), { running: 2, queued: 0 }, 'a stalled task counts as running, and the freed slot started the last queued one');
+  // Settled work leaves both buckets: finishing the question task leaves Forge with nothing in flight.
+  await api.request('POST', `/__dsh_bots/tickets/${t1}/close`, {});
+  assert.deepEqual(counts(forge), { running: 0, queued: 0 }, 'a done task is in neither bucket');
+  // And the two buckets always add up to the tile's old open-task total.
+  const row = api.state().bots.find((b) => b.id === scout.id);
+  const openTotal = ['working', 'question', 'stalled', 'queued'].reduce((n, k) => n + row.tickets[k], 0);
+  assert.equal(counts(scout).running + counts(scout).queued, openTotal);
+  assert.ok(t3);
+  env.dispose();
+});
+
 test('a parent waiting for its sub-tasks yields its worker slot so they can run (no slot deadlock)', async () => {
   // One worker slot: without yielding, the parent would hold it while waiting and its child could never start.
   const env = boot({ config: { tickets: { maxWorking: 1 } } });
