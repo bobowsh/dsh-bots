@@ -1190,7 +1190,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ),
       );
     }
-    function Confirm({ t, title, body, confirmLabel, onConfirm, onClose }) {
+    function Confirm({ t, title, body, confirmLabel, cancelLabel, onConfirm, onClose }) {
       const [busy, setBusy] = useState(false);
       return h(
         Modal,
@@ -1200,7 +1200,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           width: 420,
           onClose,
           footer: [
-            h(Btn, { key: 'c', onClick: onClose }, t('cancel')),
+            // The dismiss button says "Cancel" by default; a confirmation whose action is itself called
+            // Cancel (canceling a task) passes its own words, so the two buttons never read the same.
+            h(Btn, { key: 'c', onClick: onClose }, cancelLabel ?? t('cancel')),
             h(
               Btn,
               {
@@ -4017,6 +4019,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               title: t('taskCancelTitle', { title: taskTitle(t, cancelRow) }),
               body: t('taskCancelBody', { name: botName(t, cancelRow.botId) }),
               confirmLabel: t('taskCancel'),
+              cancelLabel: t('keepTask'),
               onClose: () => setCancelRow(null),
               onConfirm: () => cancelTask(cancelRow),
             })
@@ -5469,6 +5472,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               title: t(confirm === 'cancel' ? 'taskCancelTitle' : 'taskCloseTitle', { title: taskTitle(t, v) }),
               body: t(confirm === 'cancel' ? 'taskCancelBody' : 'taskCloseBody', { name }),
               confirmLabel: t(confirm === 'cancel' ? 'taskCancel' : 'taskClose'),
+              // Only the cancel confirmation needs its own words for the dismiss button.
+              ...(confirm === 'cancel' ? { cancelLabel: t('keepTask') } : {}),
               onClose: () => setConfirm(null),
               onConfirm: () => act(confirm),
             })
@@ -12620,6 +12625,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskStopBody: '{name} stops working on it now. You can retry it later.',
         taskCancelTitle: 'Cancel “{title}”?',
         taskCancelBody: '{name} stops working on it, and it shows as canceled. You can retry it later.',
+        // The dismiss button of the cancel confirmation: "Cancel" twice would be a trap.
+        keepTask: 'Keep it',
         taskCloseTitle: 'Mark “{title}” done?',
         taskCloseBody: '{name} stops working on it, and the task counts as done.',
         taskFactBot: 'Bot',
@@ -13942,6 +13949,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskStopBody: '{name} 会马上停下这件事，之后可以重试。',
         taskCancelTitle: '取消“{title}”？',
         taskCancelBody: '{name} 会停下这件事，任务显示为已取消，之后可以重试。',
+        // 取消确认框里的“不做”按钮：两个按钮都写“取消”会误点。
+        keepTask: '保留任务',
         taskCloseTitle: '把“{title}”标为完成？',
         taskCloseBody: '{name} 会停下这件事，任务算作完成。',
         taskFactBot: '执行的 Bot',
