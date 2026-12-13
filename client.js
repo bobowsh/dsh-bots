@@ -3558,11 +3558,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const NEEDS_YOU = ['question', 'failed', 'stalled'];
     // Settled for good: done, or canceled. A paused task is resumable, so it stays among the moving ones.
     const FINISHED = ['done', 'canceled'];
-    // A task the person can pause or cancel from its row: only the plainly open stages. `failed` is left out
-    // of the row's quick actions because a row cannot tell an ended failure from an open (blocked) one; the
-    // task page offers both for every open task, including an open one whose last report is blocked.
+    // A task the person can pause from its row: only the plainly open stages. `failed` is left out of
+    // pausing because a row cannot tell an ended failure from an open (blocked) one; either way a failed
+    // task can now be canceled from its row (see CANCELABLE_STAGES), which is always safe and final.
     const PAUSABLE_STAGES = ['queued', 'working', 'question', 'stalled'];
-    const CANCELABLE_STAGES = PAUSABLE_STAGES;
+    // A paused or failed task can no longer be paused, but it can still be canceled for good. Cancel is
+    // wider than pause: `stopped` and `failed` are included so the final, explicit cancel stays reachable.
+    const CANCELABLE_STAGES = [...PAUSABLE_STAGES, 'stopped', 'failed'];
     const STAGE_COLOR = { question: C.warn, failed: C.error, stalled: C.warn, queued: C.muted, working: C.ok, done: C.label, stopped: C.muted, canceled: C.muted };
     const REPORT_STATUSES = ['progress', 'done', 'blocked', 'question'];
     // `note` is the person's own addition on a task page (Bots 0.27), shown in the reports timeline.
@@ -5566,6 +5568,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const name = botName(t, v.botId);
       const stage = v.stage;
       const open = !FINISHED.includes(stage) && !v.ended;
+      // Cancel is the final action, so it stays available on a paused (`stopped`) or failed task too — they
+      // are settled for pause/close but the person can still give up on them for good. `done`/`canceled`
+      // keep no cancel button. `open` alone is not enough: a stopped/failed task carries `ended`.
+      const canCancel = open || stage === 'stopped' || stage === 'failed';
       // What its conversation does right now (the quick poll, else the view's).
       const live = open ? liveTask(id) ?? (v.activity && typeof v.activity === 'object' ? v.activity : null) : null;
       const archived = Boolean(v.archivedAt || v.archived);
@@ -5699,9 +5705,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               // Paused (or failed/stuck): go on again from where it stopped.
               ['failed', 'stalled', 'stopped', 'canceled'].includes(stage) ? h(Btn, { icon: Icon.refresh(13), disabled: Boolean(busy), onClick: () => void act('retry'), 'data-dsh-bots-ticket-retry': id }, t(stage === 'stopped' ? 'taskResume' : 'taskRetry')) : null,
               open ? h(Btn, { icon: Icon.check(13), disabled: Boolean(busy), onClick: () => setConfirm('close'), 'data-dsh-bots-ticket-close': id }, t('taskClose')) : null,
-              // Pause keeps the task resumable (it ends as `stopped`, shown as 已暂停); cancel is final.
+              // Pause keeps the task resumable (it ends as `stopped`, shown as 已暂停); only open tasks can be paused.
               open ? h(Btn, { icon: Icon.pause(12), disabled: Boolean(busy), onClick: () => setConfirm('pause'), 'data-dsh-bots-ticket-pause': id }, t('taskPause')) : null,
-              open ? h(Btn, { kind: 'danger', icon: Icon.close(12), disabled: Boolean(busy), onClick: () => setConfirm('cancel'), 'data-dsh-bots-ticket-cancel': id }, t('taskCancel')) : null,
+              // Cancel is final: keep it on paused and failed tasks too, after Continue and apart from Pause.
+              canCancel ? h(Btn, { kind: 'danger', icon: Icon.close(12), disabled: Boolean(busy), onClick: () => setConfirm('cancel'), 'data-dsh-bots-ticket-cancel': id }, t('taskCancel')) : null,
             ),
           ),
         ),
@@ -13048,7 +13055,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskPauseTitle: 'Pause “{title}”?',
         taskPauseBody: '{name} stops working on it now, and it shows as paused. You can go on again from its page.',
         taskCancelTitle: 'Cancel “{title}”?',
-        taskCancelBody: '{name} stops working on it, and it shows as canceled. You can retry it later.',
+        taskCancelBody: '{name} stops working on it, and it shows as canceled. It won’t come back on its own — only you can retry it.',
         // The dismiss button of the pause and cancel confirmations: "Cancel" twice would be a trap.
         keepTask: 'Keep it',
         taskCloseTitle: 'Mark “{title}” done?',
@@ -14398,7 +14405,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskPauseTitle: '暂停“{title}”？',
         taskPauseBody: '{name} 会马上停下这件事，任务显示为已暂停，之后可以在任务页点「继续」。',
         taskCancelTitle: '取消“{title}”？',
-        taskCancelBody: '{name} 会停下这件事，任务显示为已取消，之后可以重试。',
+        taskCancelBody: '{name} 会停下这件事，任务显示为已取消，不会自动恢复，只有你手动重试才能重新开始。',
         // 暂停/取消确认框里的“不做”按钮：两个按钮都写“取消”会误点。
         keepTask: '保留任务',
         taskCloseTitle: '把“{title}”标为完成？',

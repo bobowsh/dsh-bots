@@ -957,3 +957,54 @@ test('the project folder can be returned to main from the panel (route)', () => 
   assert.equal(run(['rev-parse', '--abbrev-ref', 'HEAD']).trim(), 'main');
   rmSync(repo, { recursive: true, force: true });
 });
+
+test('canceling a paused or failed task makes it canceled for good: slot freed, children canceled, no auto-retry, requester told (DB-49)', async () => {
+  // Build a task from the requester (a Session), with a child, then pause it.
+  const made = await call('bot_send_message', { to: '@forge', text: 'Pause then cancel this.', title: 'Cancel me' }, atlasSid);
+  const parent = api.tickets.get(made.ticket.id);
+  const child = api.tickets.create({ title: 'Child', text: 'Sub work.', botId: scout().id, parentId: parent.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id, ticketId: parent.id } });
+  await api.pump();
+  for (const x of api.tickets.open()) x.id !== parent.id && x.id !== child.id && api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
+  await api.pump();
+  await api.request('POST', `/__dsh_bots/tickets/${parent.id}/stop`, {});
+  assert.equal(api.tickets.get(parent.id).ended.outcome, 'stopped', 'paused before cancel');
+  // The child stays open, so canceling the parent must cancel it too.
+  assert.equal(api.tickets.get(child.id).ended, undefined, 'child is still open');
+  // A paused task may still hold a slot (e.g. a race); simulate that so cancel's release is observable.
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 50 } } });
+  api.slots.acquire(parent.id);
+  assert.equal(api.slots.holds(parent.id), true, 'the paused task holds a slot before cancel');
+
+  // Cancel the paused task through the panel route: state, ended record, and requester notice.
+  const noticesBefore = agentOf(atlasSid).deliveries.length;
+  const cancelled = await api.request('POST', `/__dsh_bots/tickets/${parent.id}/cancel`, {});
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.stage, 'canceled', 'a paused task becomes canceled');
+  const ended = api.tickets.get(parent.id).ended;
+  assert.equal(ended.outcome, 'canceled', 'the stored outcome is canceled, not stopped');
+  assert.equal(ended.by, 'user');
+  assert.ok(ended.at > 0, 'a cancel time is recorded');
+  assert.equal(api.slots.holds(parent.id), false, 'the worker slot is released');
+  // The open child is canceled along with it.
+  assert.equal(api.tickets.get(child.id).ended.outcome, 'canceled', 'the child is canceled too');
+  // The requester is told it was canceled (not stopped) — take the last inject notice, after the async notify lands.
+  await sleep(30);
+  const notice = agentOf(atlasSid).deliveries.slice(noticesBefore).filter((d) => d.mode === 'inject').at(-1);
+  assert.ok(notice, 'the requester gets a notice');
+  assert.match(textOfMsg(notice.message), /The user canceled task/, `notice says canceled: ${textOfMsg(notice.message)}`);
+  // No auto-retry: a requester's follow-up is refused; only the person's explicit retry reopens it.
+  await assert.rejects(call('bot_send_message', { ticket: parent.id, text: 'Go on anyway.' }, atlasSid), /was canceled by the user/);
+  const forced = await api.request('POST', `/__dsh_bots/tickets/${parent.id}/retry`, {});
+  assert.equal(forced.ok, true, 'an explicit retry by the person reopens it');
+  assert.equal(forced.stage, 'working');
+
+  // The same holds for a failed task: cancel turns it canceled, final and not auto-retried.
+  const failed = api.tickets.create({ title: 'Failed job', text: 'Go.', botId: forge().id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id, ticketId: parent.id } });
+  api.tickets.end(failed.id, { by: 'system', outcome: 'failed' });
+  assert.equal(api.tickets.get(failed.id).ended.outcome, 'failed', 'the task is failed before cancel');
+  const cancelledFailed = await api.request('POST', `/__dsh_bots/tickets/${failed.id}/cancel`, {});
+  assert.equal(cancelledFailed.stage, 'canceled', 'a failed task becomes canceled');
+  assert.equal(api.tickets.get(failed.id).ended.outcome, 'canceled');
+  assert.equal(api.slots.holds(failed.id), false);
+});
