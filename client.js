@@ -785,6 +785,9 @@ select.dshb-input{padding-right:6px}
 .dshb-menu-item:hover{background:${C.hover}}
 .dshb-link{border:none;background:none;padding:0;color:${C.label};font:inherit;cursor:pointer}
 .dshb-link:hover{text-decoration:underline}
+/* A link whose text alone says it is a link: underlined at rest, thicker on hover (the task's requirement). */
+.dshb-needlink{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:2px}
+.dshb-needlink:hover{text-decoration-thickness:2px}
 .dshb-fade{animation:dshb-in .18s ease-out}
 .dshb-md{white-space:pre-wrap;word-break:break-word;user-select:text}
 .dshb-md a{color:inherit;text-decoration:underline;text-underline-offset:2px;word-break:break-all}
@@ -5225,16 +5228,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           : v.board
             ? viaBadge(t, 'board', '')
             : t('fromPanel');
-      // The card (requirement) this task serves, as a tracking row in the project card: its number and
-      // title, the whole line linking to the card's page. The server resolves the need id to number/title
-      // (needs.json), so the page never guesses. No linked card shows "no requirement" instead of an empty row.
+      // The card (requirement) this task serves, as a tracking row in the project card. The number and the
+      // title are one plain link — the text itself, underlined, nothing else (no button, icon or hint) — to
+      // the card's page. The server resolves the need id to number/title (needs.json), so the page never
+      // guesses. No linked card shows "no requirement" instead of an empty row.
       const need = v.need && typeof v.need === 'object' && typeof v.need.id === 'string' ? v.need : null;
       const needFact = fact(
         t('taskNeed'),
         need
-          ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-ticket-need': need.id, title: str(need.title), onClick: () => navigate(null, 'needs', need.id), style: { fontSize: SMALL, display: 'inline-flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap', minWidth: 0, textAlign: 'left' } },
-              need.ref ? h('span', { style: { fontWeight: 600, flex: 'none' } }, str(need.ref)) : null,
-              h('span', { style: { minWidth: 0, wordBreak: 'break-word' } }, str(need.title)))
+          ? h('button', { type: 'button', className: 'dshb-link dshb-needlink', 'data-dsh-bots-ticket-need': need.id, title: str(need.title), onClick: () => navigate(null, 'needs', need.id), style: { fontSize: SMALL, textAlign: 'left', minWidth: 0, wordBreak: 'break-word' } },
+              [need.ref ? str(need.ref) : '', str(need.title)].filter(Boolean).join(' '))
           : h('span', { 'data-dsh-bots-ticket-need-none': true, style: { color: C.faint } }, t('taskNeedNone')),
         'need',
       );

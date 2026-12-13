@@ -3207,12 +3207,18 @@ test('tasks: the project card shows the linked requirement (number + title) as a
     const needFact = findAll(projectCard, (n) => n.props['data-dsh-bots-ticket-fact'] === 'need');
     assert.equal(needFact.length, 1, 'requirement row inside the project card');
     assert.match(collect(needFact[0]).join(' '), /Requirement/);
-    // Number and title in one clickable line.
+    // Number and title are the link's own text, in one line: no hint words, no icon, no button shell.
     const link = findAll(tree, (n) => n.props['data-dsh-bots-ticket-need'] === 'nworking1')[0];
     assert.ok(link, 'the requirement is a link');
     assert.equal(link.type, 'button');
-    assert.match(collect(link).join(' '), /OPC-1/);
-    assert.match(collect(link).join(' '), /Q3 competitor pricing table/);
+    assert.equal(collect(link).join(' ').trim(), 'OPC-1 Q3 competitor pricing table');
+    // It reads as a link at rest: the underlined link class, nothing else in the row.
+    assert.match(link.props.className, /dshb-link/);
+    assert.match(link.props.className, /dshb-needlink/);
+    // Underlined at rest, like a web link; the hover only makes the line thicker.
+    assert.match(source, /\.dshb-needlink\{text-decoration:underline/);
+    assert.match(source, /\.dshb-needlink:hover\{text-decoration-thickness:2px\}/);
+    assert.equal(needFact[0].children.length, 2, 'a label and the link only');
     // The whole row jumps to the requirement's page.
     link.props.onClick();
     await rerender();
