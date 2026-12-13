@@ -1808,17 +1808,25 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
   await withTaskState({ state: { attention: ATTENTION, needs: { waiting: 0, working: 2, total: 2 } }, ...TASK_COUNTS }, async () => {
     const v = await mountPanel();
     const nav = findAll(v.tree, (n) => n.props['data-dsh-bots-nav'])[0];
-    assert.equal(nav.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
-    const tiles = findAll(nav, (n) => n.type === 'button');
-    assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Requests', 'Tasks', 'Projects', 'Activity', 'Usage', 'Memory', 'Apps', 'Hire']);
+    assert.equal(nav.props.style.flexDirection, 'column');
+    const pinned = findAll(nav, (n) => n.props['data-dsh-bots-nav-pinned'])[0];
+    assert.equal(pinned.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
+    const tiles = findAll(pinned, (n) => n.type === 'button');
+    // The four pinned views in the fixed order the person asked for (issue #27):
+    // Projects → Requests → Tasks → Apps. Projects is now real (issue #26 landed).
+    assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Projects', 'Requests', 'Tasks', 'Apps']);
     // Under way, not waiting for you: the green count badge, no red badge, nothing in To do.
-    const requests = tiles[0];
+    const requests = tiles[1];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0);
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-working-count'])[0].props['data-dsh-bots-need-working-count'], 2);
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-todo-count']).length, 0, 'nothing in To do');
     // No third number on the tile any more: the board's total is told in the tooltip only (issue #38).
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-nav-count']).length, 0);
     assert.equal(requests.props.title, 'Requests · 2 in progress · 2 cards');
+    // Everything else lives in the folded section, still one tile each (none is dropped).
+    const rest = findAll(nav, (n) => n.props['data-dsh-bots-nav-rest'])[0];
+    assert.equal(rest.props.style.display, 'none', 'folded by default');
+    assert.deepEqual(findAll(rest, (n) => n.type === 'button').map((n) => collect(n).join(' ').split(' ')[0]), ['Activity', 'Usage', 'Memory', 'Hire']);
     v.hooks.runCleanups();
   });
 });
@@ -1945,6 +1953,40 @@ test('0.16.1: the Requests tile shows only the two counts; the board\'s total st
     assert.equal(entry.props.title, '需求 · 3 个待办 · 2 个正在开发 · 6 张卡');
     hooks.runCleanups();
   });
+});
+test('DB-34: the four pinned views sit first; the rest fold under a chevron whose open state this browser remembers', async () => {
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const kept = new Map();
+  const shim = { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+  Object.defineProperty(globalThis, 'localStorage', { value: shim, configurable: true, writable: true });
+  try {
+    let v = await mountPanel();
+    let more = findAll(v.tree, (n) => n.props['data-dsh-bots-nav-more'])[0];
+    // A real <button>: Tab reaches it, and Enter/Space fire its click (keyboard reachable).
+    assert.equal(more.type, 'button');
+    assert.equal(more.props['aria-expanded'], false);
+    assert.equal(more.props.title, 'More');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-nav-rest'])[0].props.style.display, 'none');
+    more.props.onClick();
+    await v.rerender(1);
+    more = findAll(v.tree, (n) => n.props['data-dsh-bots-nav-more'])[0];
+    assert.equal(more.props['aria-expanded'], true);
+    assert.equal(more.props.title, 'Show less');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-nav-rest'])[0].props.style.display, 'grid');
+    assert.equal(kept.get('dsh-bots:nav-expanded'), '1', 'remembers it is open');
+    v.hooks.runCleanups();
+    // A fresh mount in the same browser is open again.
+    v = await mountPanel();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-nav-rest'])[0].props.style.display, 'grid', 'stays open across reloads');
+    findAll(v.tree, (n) => n.props['data-dsh-bots-nav-more'])[0].props.onClick();
+    await v.rerender(1);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-nav-rest'])[0].props.style.display, 'none');
+    assert.equal(kept.get('dsh-bots:nav-expanded'), '0', 'remembers it is closed');
+    v.hooks.runCleanups();
+  } finally {
+    if (before) Object.defineProperty(globalThis, 'localStorage', before);
+    else delete globalThis.localStorage;
+  }
 });
 
 test('0.16: a new bot joins a hired team; on its Profile it moves, and the lead switch follows the team chosen', async () => {
