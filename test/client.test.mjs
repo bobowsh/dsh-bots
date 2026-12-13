@@ -4743,6 +4743,42 @@ test('board: cards filter by project; a new card posts what the person filled in
   v.hooks.runCleanups();
 });
 
+test('board: each card carries quick start / mark done / drop / archive in its top-right, only those its status allows; a press acts without opening the card', async () => {
+  const v = await openView('data-dsh-bots-needs-entry');
+  const actions = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-card-id'] === id && n.props['data-dsh-bots-card-act']).map((n) => [n.props['data-dsh-bots-card-act'], n.props['aria-label']]);
+  // A card in To do: start, mark done, drop — exactly its own page's offers.
+  assert.deepEqual(actions('ntodo0001'), [['start', 'Start'], ['done', 'Mark done'], ['drop', 'Drop it']]);
+  // Cards under way (In progress / Waiting for you): mark done, drop.
+  assert.deepEqual(actions('nworking1'), [['done', 'Mark done'], ['drop', 'Drop it']]);
+  assert.deepEqual(actions('nwaiting1'), [['done', 'Mark done'], ['drop', 'Drop it']]);
+  // A finished card: archive only.
+  assert.deepEqual(actions('ndone0001'), [['archive', 'Archive']]);
+  const press = (id, act) => findAll(v.tree, (n) => n.props['data-dsh-bots-card-id'] === id && n.props['data-dsh-bots-card-act'] === act)[0].props.onClick({ stopPropagation() {} });
+  // Start a To do card from its corner: it posts the start route, and the card does not open.
+  press('ntodo0001', 'start');
+  await v.rerender();
+  assert.ok(v.posts.some((p) => p.path.endsWith('/needs/ntodo0001/start')));
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail']).length, 0, 'the card did not open');
+  // Marking a live card done asks first (as dropping from the board does); the wording fits each action.
+  press('nworking1', 'done');
+  await v.rerender(1);
+  assert.match(collect(v.tree).join(' '), /Mark “Q3 competitor pricing table” done\?/);
+  confirmButton(v.tree).props.onClick();
+  await v.rerender();
+  assert.ok(v.posts.some((p) => p.path.endsWith('/needs/nworking1/done')));
+  press('nworking1', 'drop');
+  await v.rerender(1);
+  assert.match(collect(v.tree).join(' '), /Drop “Q3 competitor pricing table”\?/);
+  confirmButton(v.tree).props.onClick();
+  await v.rerender();
+  assert.ok(v.posts.some((p) => p.path.endsWith('/needs/nworking1/drop')));
+  // A finished card is archived straight from the board, no confirmation.
+  press('ndone0001', 'archive');
+  await v.rerender();
+  assert.ok(v.posts.some((p) => p.path.endsWith('/needs/ndone0001/archive')));
+  v.hooks.runCleanups();
+});
+
 test('board: projects are added, changed and removed from the board', async () => {
   const v = await openView('data-dsh-bots-needs-entry');
   click(v.tree, 'data-dsh-bots-board-projects');
