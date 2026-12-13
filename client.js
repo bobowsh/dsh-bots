@@ -3801,12 +3801,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const live = row.stage === 'working' ? liveTask(row.id) ?? (row.activity && typeof row.activity === 'object' ? row.activity : null) : null;
       // An open task can be canceled from its row too, with the same confirmation as on its page.
       const canCancel = Boolean(onCancel) && CANCELABLE_STAGES.includes(row.stage);
-      return h(WithOpenTask, { t, env, toast, sessionId: row.sessionId, id: row.id }, h(
-        'div',
-        { style: { display: 'flex', alignItems: 'stretch', gap: 4 } },
-        h(
+      const rowId = row.id;
+      const main = h(
         'button',
-        { type: 'button', className: 'dshb-row', 'data-dsh-bots-task': row.id, 'data-stage': row.stage, onClick: () => onOpen(row.id), style: { flex: 1, minWidth: 0, alignItems: 'flex-start', padding: '9px 10px' } },
+        { key: 'main', type: 'button', className: 'dshb-row', 'data-dsh-bots-task': row.id, 'data-stage': row.stage, onClick: () => onOpen(row.id), style: { alignItems: 'flex-start', padding: '9px 10px' } },
         showBot ? h('span', { style: { paddingTop: 1, display: 'inline-flex' } }, h(BotFace, { id: row.botId, size: 30 })) : null,
         h(
           'span',
@@ -3842,11 +3840,38 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 )
               : null,
         ),
-        ),
+      );
+      // The main row and the cancel button share one flex row: `.dshb-taskopen` gives the main button
+      // `flex: 1` and the cancel button its own narrow column, whether or not an open-conversation
+      // button is added beside them (WithOpenTask returns its children unwrapped when there is none).
+      const rowEl = h(
+        'div',
+        { key: 'row', className: 'dshb-taskopen', style: { flex: 1, minWidth: 0 } },
+        main,
         canCancel
-          ? h('button', { type: 'button', className: 'dshb-row', 'data-dsh-bots-task-cancel': row.id, title: t('taskCancel'), 'aria-label': t('taskCancel'), onClick: (e) => { e?.stopPropagation?.(); onCancel(row); }, style: { flex: 'none', alignItems: 'center', justifyContent: 'center', padding: '0 10px', color: C.error } }, Icon.stop(12))
+          ? h(
+              'button',
+              {
+                key: 'cancel',
+                type: 'button',
+                className: 'dshb-row',
+                'data-dsh-bots-task-cancel': rowId,
+                title: t('taskCancel'),
+                'aria-label': t('taskCancel'),
+                onClick: (e) => {
+                  e?.stopPropagation?.();
+                  onCancel(row);
+                },
+                // `.dshb-row` is width:100%; this one is a compact button of its own beside the main row:
+                // centered, red text, no heavy border, so a list of them stays quiet.
+                style: { flex: 'none', width: 'auto', alignSelf: 'center', height: 24, alignItems: 'center', justifyContent: 'center', gap: 3, padding: '0 8px', borderRadius: 8, color: C.error, fontSize: TINY, whiteSpace: 'nowrap' },
+              },
+              Icon.close(10),
+              t('taskCancel'),
+            )
           : null,
-      ));
+      );
+      return h(WithOpenTask, { t, env, toast, sessionId: row.sessionId, id: rowId }, rowEl);
     }
     const TaskList = ({ rows, children, attr }) =>
       h('div', { [attr ?? 'data-dsh-bots-task-list']: true, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } }, rows, children ?? null);
