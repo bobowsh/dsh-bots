@@ -4528,6 +4528,26 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** The periods the board filters by: when a card was filed, in days of the person's own calendar. */
     const BOARD_PERIODS = ['today', 'week', 'month', 'lastMonth', 'custom'];
     /**
+     * The board's status filters. `id` is the column it narrows the board to; `statuses` are the card
+     * statuses the host counts in it (a question or a failed task shares "waiting for you", and paused,
+     * canceled and dropped cards share the folded-away group). '' leaves every column on the board.
+     */
+    const BOARD_STATUS_FILTERS = [
+      { id: '', key: 'all' },
+      { id: 'todo', key: 'todo' },
+      { id: 'working', key: 'working' },
+      { id: 'needs', key: 'needs' },
+      { id: 'done', key: 'done' },
+      { id: 'stopped', key: 'stopped' },
+    ];
+    const NEED_STATUSES_OF_FILTER = {
+      todo: 'todo',
+      working: 'working',
+      needs: 'waiting,failed',
+      done: 'done',
+      stopped: 'stopped,canceled,paused',
+    };
+    /**
      * The days a period covers, as `{from, to}` in ms: `to` is the start of the day after the last one, so
      * the last day counts whole; 0 leaves that end open. A week starts on Monday. `custom` takes the two
      * days of a date input (`YYYY-MM-DD`, either may be empty; the wrong way round, they are swapped).
@@ -4554,7 +4574,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return { from: 0, to: 0 };
     }
     /** What the board was last filtered by. Kept while the page is open, so coming back from a card finds the same list. */
-    let boardFilters = { project: '', period: '', from: '', to: '', q: '', archived: false };
+    let boardFilters = { project: '', period: '', from: '', to: '', q: '', status: '', archived: false };
     /** One card on the board: its reference and title, how far it got, who works on it, the latest word. It can be dragged to another column. */
     function BoardCard({ t, row, onOpen, onDrag, onAction = null, action = null }) {
       const latest = row.latest && typeof row.latest === 'object' && str(row.latest.preview).trim() ? row.latest : null;
@@ -5226,9 +5246,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The words in the box; `view.q` is what is searched for (an input method's unfinished text is not).
       const [typed, setTyped] = useState(view.q);
       const range = periodRange(view.period, view);
-      const filtering = Boolean(range.from || range.to || view.q);
+      const filtering = Boolean(range.from || range.to || view.q || view.status);
       // The host filters, so a match is found however old it is; the project is picked among what came back.
-      const path = `needs?limit=300${range.from ? `&from=${range.from}` : ''}${range.to ? `&to=${range.to}` : ''}${view.q ? `&q=${encodeURIComponent(view.q)}` : ''}${view.archived ? '&archived=1' : ''}`;
+      // A status narrows to one group of card statuses; the host does it before the page is cut, so the
+      // number shown is the number that really matches, however many cards there are.
+      const statusQuery = NEED_STATUSES_OF_FILTER[view.status] ? `&status=${NEED_STATUSES_OF_FILTER[view.status]}` : '';
+      const path = `needs?limit=300${range.from ? `&from=${range.from}` : ''}${range.to ? `&to=${range.to}` : ''}${view.q ? `&q=${encodeURIComponent(view.q)}` : ''}${statusQuery}${view.archived ? '&archived=1' : ''}`;
       const { data, failed, reload: reloadFirst } = useJson(path, STATE_POLL_MS);
       const { data: pdata, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       // The pages after the first, loaded when asked for; they go when the list is another one, or is read again.
@@ -5261,14 +5284,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .catch(() => toast(t('actionFailed'), 'error'));
       const unfiled = all.filter((r) => !r.ref).length;
       const items = all.filter((r) => !filter || (filter === 'none' ? !r.ref : r.projectId === filter));
-      const columns = [
+      const allColumns = [
         { id: 'todo', status: 'todo', title: t('boardTodo'), empty: t('boardTodoEmpty') },
         { id: 'working', status: 'working', title: t('needsWorking'), empty: t('needsWorkingEmpty') },
         { id: 'needs', status: 'waiting', title: t('needsYou'), empty: t('needsYouEmpty') },
         { id: 'done', status: 'done', title: t('needsDone'), empty: t('needsDoneEmpty') },
       ].map((g) => ({ ...g, rows: items.filter((r) => needGroupOf(r) === g.id).sort(byCardNumber) }));
-      const stopped = items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
-      const done = columns[3];
+      // A status filter hides the other columns; the folded group stays hidden unless that is the one asked for.
+      const columns = allColumns.filter((g) => !view.status || g.id === view.status);
+      const stopped = view.status && view.status !== 'stopped' ? [] : items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
+      const done = allColumns[3];
       const doneCount = done.rows.length;
       done.rows = done.rows.slice(0, doneShown);
       // This week, as the person counts it: what they asked for since, and where it stands.
@@ -5299,6 +5324,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const periodChip = (id, label) => h('button', { key: id || 'any', type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-period': id || 'any', 'data-active': view.period === id, onClick: () => look({ period: id }), style: { flex: 'none' } }, label);
       const dateInput = (key, label) =>
         h(Input, { key, type: 'date', value: view[key], 'aria-label': label, title: label, 'data-dsh-bots-board-date': key, onChange: (e) => look({ [key]: str(e.target.value) }), style: { width: 'auto', height: 26, fontSize: SMALL, flex: 'none' } });
+      const statusChip = (id, label) =>
+        h('button', { key: id || 'all', type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-status': id || 'all', 'data-active': view.status === id, onClick: () => look({ status: id }), style: { flex: 'none' } }, label);
+      // By status: show only one column of the board; 'all' puts them back. The count follows what is shown.
+      const statusTools = h(
+        'div',
+        { 'data-dsh-bots-board-status-tools': true, style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+        h('span', { style: { fontSize: SMALL, color: C.muted, flex: 'none' } }, t('boardStatus')),
+        BOARD_STATUS_FILTERS.map((f) => statusChip(f.id, t(`boardStatus_${f.key}`))),
+        h('span', { 'data-dsh-bots-board-count': items.length, style: { fontSize: SMALL, color: C.muted, flex: 'none', marginLeft: 'auto' } }, t('boardCount', { n: items.length })),
+      );
       const search = (value) => look({ q: str(value).trim() });
       // When a card was filed, and the words in it: both narrow the board, and the archive.
       const tools = h(
@@ -5322,7 +5357,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           style: { flex: '1 1 180px', maxWidth: 280, width: 'auto', height: 26, fontSize: SMALL },
         }),
         filtering || filter
-          ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '' })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
+          ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '' })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
           : null,
       );
       const more = next !== null ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: SMALL, color: C.muted } }, t('boardShowing', { n: all.length }), h(Btn, { size: 'sm', onClick: () => void loadMore(), 'data-dsh-bots-board-more': next }, t('boardLoadMore'))) : null;
@@ -5343,6 +5378,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 unfiled ? chip('none', t('noProject'), unfiled) : null,
               )
             : null,
+          statusTools,
           tools,
           // Narrowed, or the archive: how many cards that leaves. Otherwise this week at a glance.
           filtering || view.archived
@@ -13445,6 +13481,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         boardPeriod_custom: 'Custom',
         boardFrom: 'From this day',
         boardTo: 'To this day (included)',
+        boardStatus: 'Status',
+        boardStatus_all: 'All',
+        boardStatus_todo: 'To do',
+        boardStatus_working: 'In progress',
+        boardStatus_needs: 'Waiting for you',
+        boardStatus_done: 'Done',
+        boardStatus_stopped: 'Paused / canceled',
+        boardCount: '{n} cards',
         boardSearch: 'Search number, title or description',
         boardClear: 'Clear filters',
         boardMatches: 'Matching cards: {n}',
@@ -14833,6 +14877,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         boardPeriod_custom: '自定义',
         boardFrom: '开始日期',
         boardTo: '结束日期（含当天）',
+        boardStatus: '状态',
+        boardStatus_all: '全部',
+        boardStatus_todo: '待办',
+        boardStatus_working: '进行中',
+        boardStatus_needs: '等你处理',
+        boardStatus_done: '已完成',
+        boardStatus_stopped: '暂停·取消',
+        boardCount: '共 {n} 张需求',
         boardSearch: '搜编号、标题或描述',
         boardClear: '清除筛选',
         boardMatches: '找到 {n} 张卡片',

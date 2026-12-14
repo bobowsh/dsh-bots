@@ -4587,6 +4587,78 @@ test('board filters: a period is whole days of your calendar, days picked by han
   }
 });
 
+test('board status filter: one column at a time, combined with the words, and the count matches the list', async () => {
+  const { v, asked } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs') return null;
+    let items = NEEDS;
+    const want = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
+    if (want.length) items = items.filter((r) => want.includes(r.status));
+    const q = (url.searchParams.get('q') ?? '').toLowerCase();
+    if (q) items = items.filter((r) => `${r.ref ?? ''} ${r.title}`.toLowerCase().includes(q));
+    return { items, next_offset: null };
+  });
+  const chip = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-board-status'] === id)[0];
+  const groups = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need-group']).map((n) => n.props['data-dsh-bots-need-group']);
+  const matchCount = () => findAll(v.tree, (n) => n.props['data-dsh-bots-board-matches'] !== undefined)[0].props['data-dsh-bots-board-matches'];
+  assert.equal(chip('all').props['data-active'], true, 'no status picked at first');
+  assert.deepEqual(groups(), ['todo', 'working', 'needs', 'done', 'stopped']);
+  // Pick In progress: the host narrows to working, only that column is shown, and the number equals the cards there.
+  click(v.tree, 'data-dsh-bots-board-status', 'working');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', status: 'working' });
+  assert.deepEqual(groups(), ['working']);
+  assert.equal(matchCount(), 1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need'] === 'nworking1').length, 1);
+  // Words combine with the status: both reach the host together.
+  findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'pricing' } });
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'working' });
+  assert.equal(matchCount(), 1);
+  // Waiting for you maps to the host's waiting + failed cards.
+  click(v.tree, 'data-dsh-bots-board-status', 'needs');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'waiting,failed' });
+  // Paused, canceled and dropped share the folded group.
+  click(v.tree, 'data-dsh-bots-board-status', 'stopped');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'stopped,canceled,paused' });
+  // Clear drops the status and the words together.
+  click(v.tree, 'data-dsh-bots-board-clear');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300' });
+  assert.equal(chip('all').props['data-active'], true);
+  v.hooks.runCleanups();
+});
+
+test('board count: the number beside the filters follows the cards actually listed through search and status', async () => {
+  const { v, asked } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs') return null;
+    let items = NEEDS;
+    const want = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
+    if (want.length) items = items.filter((r) => want.includes(r.status));
+    const q = (url.searchParams.get('q') ?? '').toLowerCase();
+    if (q) items = items.filter((r) => `${r.ref ?? ''} ${r.title}`.toLowerCase().includes(q));
+    return { items, next_offset: null };
+  });
+  const count = () => findAll(v.tree, (n) => n.props['data-dsh-bots-board-count'] !== undefined)[0].props['data-dsh-bots-board-count'];
+  const shown = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need'] !== undefined).length;
+  assert.equal(count(), NEEDS.length, 'every card counts with no filter');
+  // The one paused card is folded away, so four sit on the columns; the total still counts it.
+  assert.equal(shown(), NEEDS.length - 1);
+  // Words narrow both the list and the number.
+  findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'pricing' } });
+  await v.rerender();
+  assert.equal(count(), 2, 'two cards have pricing in the title');
+  assert.equal(shown(), count(), 'the number equals the cards actually listed');
+  // A status combines, and the number follows again.
+  click(v.tree, 'data-dsh-bots-board-status', 'working');
+  await v.rerender();
+  assert.equal(count(), 1);
+  assert.equal(shown(), count());
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'working' });
+  v.hooks.runCleanups();
+});
+
 test('board archive: Archived lists the cards put away, page by page, searched like the board; Restore and the card\'s page post to their routes', async () => {
   const card = (id, title, over = {}) => ({ id, title, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: Date.now() - 40 * 24 * 60 * MIN, updatedAt: Date.now() - 30 * 24 * 60 * MIN, archivedAt: Date.now() - 20 * 24 * 60 * MIN, ...over });
   const shelf = [card('narchive01', 'Quote for Berlin'), card('narchive02', 'Old logo', { status: 'stopped' }), card('narchive03', 'Spring newsletter')];
