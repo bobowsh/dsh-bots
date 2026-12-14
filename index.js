@@ -5029,7 +5029,15 @@ export function apply(ctx, config, deps = {}) {
     const old = prev?.model ? selectionOf(prev.model) : prev ? defaultSelection() : next;
     if (!next) return;
     const live = agents();
-    const ids = [bot.sessionId, ...discussions.list({ botId: bot.id, archived: false }).map((d) => d.sessionId), ...tickets.list({ botId: bot.id, open: true }).map((t) => t.sessionId)].filter(Boolean);
+    // A Session persists its own model choice, so re-apply to every conversation of this bot that
+    // may still be used. Besides open tasks, an ended-but-resumable task — `failed` (retryable) or
+    // `stopped` (paused) — has an unfinished conversation and must follow the new model; otherwise
+    // retrying/resuming it would run on the stale model (issue #63). Truly final tasks (`done`,
+    // `canceled`) and archived ones are left on their old model.
+    const taskSessions = tickets.list({ botId: bot.id })
+      .filter((t) => !t.archivedAt && (!t.ended || ['failed', 'stopped'].includes(t.ended.outcome)))
+      .map((t) => t.sessionId);
+    const ids = [...new Set([bot.sessionId, ...discussions.list({ botId: bot.id, archived: false }).map((d) => d.sessionId), ...taskSessions])].filter(Boolean);
     for (const id of ids) {
       const agent = live?.get?.(id);
       if (agent) followModel(agent, old, next);
