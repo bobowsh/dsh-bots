@@ -1356,8 +1356,8 @@ test('0.23: the Apps view lists the team\'s apps once, with who uses each, above
   const [another] = findAll(v.tree, (n) => n.props['data-dsh-bots-add-app'] === 'tavily');
   assert.equal(another.props.disabled, false);
   assert.match(collect(another).join(' '), /Add another/);
-  // The rail tile reads how many there are.
-  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-apps-entry'])[0].props.title, 'Apps · 2 added');
+  // The rail tile reads how many there are, under its new name (issue #65).
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-apps-entry'])[0].props.title, 'Connectors · 2 added');
   v.hooks.runCleanups();
 });
 
@@ -1872,8 +1872,9 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
     assert.equal(pinned.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
     const tiles = findAll(pinned, (n) => n.type === 'button');
     // The four pinned views in the fixed order the person asked for (issue #27):
-    // Projects → Requests → Tasks → Apps. Projects is now real (issue #26 landed).
-    assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Projects', 'Requests', 'Tasks', 'Apps']);
+    // Projects → Requests → Tasks → Connectors (the Apps tile was renamed in issue #65).
+    // Projects is now real (issue #26 landed).
+    assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Projects', 'Requests', 'Tasks', 'Connectors']);
     // Under way, not waiting for you: the green count badge, no red badge, nothing in To do.
     const requests = tiles[1];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0);
@@ -1888,6 +1889,37 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
     assert.deepEqual(findAll(rest, (n) => n.type === 'button').map((n) => collect(n).join(' ').split(' ')[0]), ['Activity', 'Usage', 'Memory', 'Hire']);
     v.hooks.runCleanups();
   });
+});
+
+test('issue #65: the bottom-left rail tile is 连接器/Connectors; the view it opens keeps its apps content', async () => {
+  // zh: the host's own Chinese dictionary, as the person's panel runs it.
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const zh = (key, vars) => (seen.locale?.dict?.zh ?? {})[key]?.replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k] ?? `{${k}}`)) ?? key;
+  assert.equal(zh('navConnectors'), '连接器');
+  assert.equal(seen.locale.dict.en.navConnectors, 'Connectors');
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const props = { t: zh };
+  let tree = await renderSettled(panel, props, hooks);
+  const tile = findAll(tree, (n) => n.props['data-dsh-bots-apps-entry'])[0];
+  assert.equal(collect(tile).join(' ').split(' ')[0], '连接器');
+  assert.equal(tile.props.title, '连接器 · 已添加 2 个');
+  // The tile still opens the same view: 应用 header and the app library stay untouched.
+  tile.props.onClick();
+  for (let i = 0; i < 3; i += 1) {
+    hooks.rewind();
+    tree = panel(props);
+    await flush();
+  }
+  hooks.rewind();
+  tree = panel(props);
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-apps-view']).length, 1);
+  const text = collect(tree).join(' ');
+  assert.match(text, /应用库/);
+  assert.match(text, /已添加（2）/);
+  hooks.runCleanups();
 });
 
 test('0.16.1: the Requests tile counts the board, To do cards included, and splits To do from under way (issue #38)', async () => {
