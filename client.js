@@ -3243,6 +3243,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The thread open beside the chat; the message the next one replies to (quoted above the composer).
       const [open, setOpen] = useState('');
       const [quote, setQuote] = useState(null);
+      const [openError, setOpenError] = useState('');
       const input = useRef(null);
       // The quick poll may know before the state does that it started or stopped.
       const live = liveBot(bot);
@@ -3281,6 +3282,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         } catch {
           // Focus is a nicety.
         }
+      };
+
+      /** Open the full transcript in Harness; a failed start (e.g. no model) shows its reason here, not as a blank chat. */
+      const openFull = () => {
+        setOpenError('');
+        Promise.resolve(env.openBot(bot)).then((r) => {
+          if (r && r.ok === false) setOpenError(str(r.reason) || t('openFailed'));
+        });
       };
 
       const startTopic = () => {
@@ -3346,6 +3355,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         h(
           'div',
           { className: 'dshb-chatmain' },
+          openError
+            ? h('div', { 'data-dsh-bots-chat-error': true, role: 'alert', style: { margin: '8px 24px 0', padding: '8px 12px', borderRadius: 8, border: `1px solid ${C.error}`, background: tint(C.error, 8), color: C.error, fontSize: SMALL, wordBreak: 'break-word' } }, openError)
+            : null,
           h(
             'div',
             {
@@ -3394,7 +3406,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 bot.topic ? h('span', { 'data-dsh-bots-topic': true, title: t('topicNow', { when: fmtAgo(t, bot.topic.startedAt), n: bot.topic.tasks, ctx: fmtNum(bot.topic.context) }) }, t('topicShort', { n: bot.topic.tasks, ctx: fmtNum(bot.topic.context) })) : null,
                 h('button', { type: 'button', className: 'dshb-link', title: t('newTopicHint'), disabled: running || topicBusy || !bot.sessionId, onClick: startTopic, 'data-dsh-bots-new-topic': 'chat', style: { fontSize: TINY, display: 'inline-flex', alignItems: 'center', gap: 4, opacity: running || !bot.sessionId ? 0.5 : 1 } }, Icon.plus(11), t('newTopic')),
                 env.canOpen() ? h('span', { style: { color: C.faint } }, '·') : null,
-                env.canOpen() ? h('button', { type: 'button', className: 'dshb-link', style: { fontSize: TINY, display: 'inline-flex', alignItems: 'center', gap: 4 }, onClick: () => env.openBot(bot) }, Icon.open(11), t('fullTranscript')) : null,
+                env.canOpen() ? h('button', { type: 'button', className: 'dshb-link', style: { fontSize: TINY, display: 'inline-flex', alignItems: 'center', gap: 4 }, onClick: openFull, 'data-dsh-bots-chat-open': bot.id }, Icon.open(11), t('fullTranscript')) : null,
               ),
             ),
           ),
@@ -12004,8 +12016,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             : null,
         previewHere: workspaceFiles ? (f, onGone) => setPreview({ f, path: f.path, onGone }) : null,
         openBot: (bot) =>
-          Promise.resolve(env.openBot(bot)).then((ok) => {
-            if (ok === false) showToast(t('openFailed'), 'error');
+          Promise.resolve(env.openBot(bot)).then((r) => {
+            if (!r || r.ok === false) showToast(str(r?.reason) || t('openFailed'), 'error');
+            return r;
           }),
       };
       let main;
@@ -16204,13 +16217,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           pickDirectory: () => (directoryPicker() ?? (() => null))(),
           canOpen: () => typeof service('uiWorkspace')?.openSession === 'function',
           canPanel: () => typeof service('layout')?.selectPanel === 'function',
-          /** Ensure the bot's home conversation, then show it; false on failure. */
+          /** Ensure the bot's home conversation, then show it; `{ok, reason}` so a failure is never silent. */
           openBot: (bot) =>
             postJson('open', { id: bot.id }).then((r) => {
-              const id = r?.ok ? r.sessionId : bot.sessionId;
-              const ok = openSession(id);
+              // The backend reports e.g. "no model configured" here. Opening the old id anyway would show a blank chat.
+              if (!r?.ok) return { ok: false, reason: str(r?.reason) || tr('openFailed') };
+              const ok = openSession(r.sessionId);
               void refreshState();
-              return ok;
+              return { ok, reason: ok ? '' : tr('openFailed') };
             }),
           showBot: (botId) => {
             navigate(botId);

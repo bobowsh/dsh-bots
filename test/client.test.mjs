@@ -636,6 +636,43 @@ test('the panel lists bots, shows the dispatcher and the chat thread, and sends 
   hooks.runCleanups();
 });
 
+test('a session that fails to open (no model configured) shows a visible error in the chat window', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const posts = mockFetch();
+  const base = globalThis.fetch;
+  const reason = 'this bot has no model configured';
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/open') && init?.method === 'POST') {
+      posts.push({ path: String(url), body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({ ok: false, reason }) };
+    }
+    return base(url, init);
+  };
+  try {
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const [openBtn] = findAll(tree, (n) => n.props['data-dsh-bots-chat-open']);
+    assert.ok(openBtn, 'the chat window needs a discoverable open-conversation button');
+    openBtn.props.onClick();
+    await flush();
+    await flush();
+    hooks.rewind();
+    tree = panel({});
+    // The failure is visible where the person was working, not a blank chat that silently opened an empty session.
+    const errors = findAll(tree, (n) => n.props['data-dsh-bots-chat-error']);
+    assert.equal(errors.length, 1, 'a failed open must show an error in the chat window');
+    assert.match(collect(errors[0]).join(' '), /no model configured/);
+    assert.deepEqual(seen.opened, [], 'a failed open must not silently open an empty session');
+    const toasts = findAll(tree, (n) => n.props['data-dsh-bots-toast'] === 'error');
+    assert.ok(toasts.length >= 1, 'the underlying reason is surfaced as an error toast too');
+    assert.match(collect(toasts[0]).join(' '), /no model configured/);
+  } finally {
+    globalThis.fetch = base;
+  }
+});
+
 test("the panel takes the main window's font and background scheme, and no washed-out grey text", () => {
   // The panel's palette (the first `const C`, the one the whole panel is styled from).
   const paletteStart = source.indexOf('const C = {');
