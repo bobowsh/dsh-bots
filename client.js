@@ -1689,8 +1689,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   badgeLabel: t('needsWaitingHint', { n: needsWaiting }),
                   badgeAttr: 'data-dsh-bots-needs-badge',
                   extra: [
-                    h(NeedCountChip, { kind: 'todo', n: needsTodo, attr: 'data-dsh-bots-need-todo-count' }),
                     h(NeedCountChip, { kind: 'working', n: needsWorking, attr: 'data-dsh-bots-need-working-count' }),
+                    h(NeedCountChip, { kind: 'todo', n: needsTodo, attr: 'data-dsh-bots-need-todo-count' }),
                   ],
                 })
               : null,
