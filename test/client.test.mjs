@@ -6443,6 +6443,34 @@ test('requests: a board column lists cards by number, not by last change', async
   v.hooks.runCleanups();
 });
 
+test('projects view: 「New need」 in a project files a card under it through the board form', async () => {
+  const v = await openView('data-dsh-bots-projects-entry');
+  const button = findAll(v.tree, (n) => n.props['data-dsh-bots-project-new-need'] === 'pjopc00001');
+  assert.equal(button.length, 1, 'the project panel has a new-need button');
+  assert.match(collect(button[0]).join(' '), /New need/, 'English wording');
+  assert.match(source, /projectNewNeed: '新建需求'/, 'Chinese wording');
+  // Clicking it opens the board's card form, already filed under the project on screen.
+  click(v.tree, 'data-dsh-bots-project-new-need', 'pjopc00001');
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-card-project'])[0].props.value, 'pjopc00001');
+  findAll(v.tree, (n) => n.props['data-dsh-bots-card-title'])[0].props.onChange({ target: { value: 'From the project panel' } });
+  await v.rerender(1);
+  // The mock GET now reports the newly filed card: the panel must re-read it after the form closes.
+  const filed = { id: 'nnew00001', title: 'From the project panel', ref: 'OPC-3', projectId: 'pjopc00001', number: 3, status: 'todo', done: 0, total: 0, bots: [], via: 'board', createdAt: Date.now(), updatedAt: Date.now() };
+  NEEDS.push(filed);
+  try {
+    click(v.tree, 'data-dsh-bots-card-later');
+    await v.rerender();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/needs/create')).body, { title: 'From the project panel', description: '', projectId: 'pjopc00001', assignee: '', start: false });
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-card-title']).length, 0, 'the form closed');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-new-need'] === 'pjopc00001').length, 1, 'the project panel is back');
+    assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need'] === 'nnew00001').length, 'the filed card shows in the project');
+  } finally {
+    NEEDS.splice(NEEDS.indexOf(filed), 1);
+  }
+  v.hooks.runCleanups();
+});
+
 test('projects view: a project is created, changed and removed from the view; removal only unfiles its cards', async () => {
   const v = await openView('data-dsh-bots-projects-entry');
   const field = (attr) => findAll(v.tree, (n) => n.props[attr])[0];
