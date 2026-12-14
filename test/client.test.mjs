@@ -4598,19 +4598,23 @@ test('board archive: Archived lists the cards put away, page by page, searched l
   v.hooks.runCleanups();
 });
 
-test('board order: Done, the dropped cards and Archived go by when a card finished, not by its last change; the other columns by their last change', async () => {
+test('board order: every column and Archived list cards by number, then by when they were filed', async () => {
   const ago = (min) => Date.now() - min * MIN;
-  const card = (id, status, changed, over = {}) => ({ id, title: `Card ${id}`, status, done: 0, total: 1, bots: ['bot-b'], createdAt: ago(600), updatedAt: ago(changed), ...over });
+  const card = (id, status, number, over = {}) => ({
+    id, title: `Card ${id}`,
+    ...(number ? { ref: `OPC-${number}`, number, projectId: 'pjopc00001' } : {}),
+    status, done: 0, total: 1, bots: ['bot-b'],
+    createdAt: ago(600 - (number ?? 0)), updatedAt: ago(number ?? 0),
+    ...over,
+  });
   const board = [
-    // Done long ago, its tasks archived since: the latest change of all, and still the last to show.
-    card('ndoneold1', 'done', 1, { endedAt: ago(300), finishedAt: ago(300) }),
-    card('ndonenew1', 'done', 30, { endedAt: ago(30), finishedAt: ago(30) }),
-    // Answered by the dispatcher itself, no task: when it was marked done; renamed after.
+    card('ndoneold1', 'done', 3, { endedAt: ago(300), finishedAt: ago(300) }),
+    card('ndonenew1', 'done', 1, { endedAt: ago(30), finishedAt: ago(30) }),
     card('ndonetold', 'done', 2, { closed: { at: ago(100), by: 'dispatcher', outcome: 'done' }, finishedAt: ago(100) }),
-    card('nstopold1', 'stopped', 1, { closed: { at: ago(200), by: 'user' }, finishedAt: ago(200) }),
-    card('nstopnew1', 'stopped', 50, { closed: { at: ago(50), by: 'user' }, finishedAt: ago(50) }),
-    card('nworkold1', 'working', 40),
-    card('nworknew1', 'working', 3),
+    card('nstopold1', 'stopped', 2, { closed: { at: ago(200), by: 'user' }, finishedAt: ago(200) }),
+    card('nstopnew1', 'stopped', 1, { closed: { at: ago(50), by: 'user' }, finishedAt: ago(50) }),
+    card('nworkold1', 'working', 2),
+    card('nworknew1', 'working', 1),
   ];
   const { v } = await openBoard((url) => (url.pathname === '/__dsh_bots/needs' ? { items: url.searchParams.get('archived') ? board.filter((r) => r.status !== 'working') : board, next_offset: null } : null));
   // Read again (the words narrow nothing here).
@@ -4618,21 +4622,28 @@ test('board order: Done, the dropped cards and Archived go by when a card finish
   await v.rerender();
   const cards = (root) => findAll(root, (n) => n.props['data-dsh-bots-need']).map((n) => n.props['data-dsh-bots-need']);
   const group = (id) => cards(findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === id)[0]);
-  assert.deepEqual(group('done'), ['ndonenew1', 'ndonetold', 'ndoneold1']);
-  assert.deepEqual(group('working'), ['nworknew1', 'nworkold1']);
+  assert.deepEqual(group('done'), ['ndonenew1', 'ndonetold', 'ndoneold1'], 'done cards go by number 1, 2, 3');
+  assert.deepEqual(group('working'), ['nworknew1', 'nworkold1'], 'so do the live ones');
   click(v.tree, 'data-dsh-bots-needs-stopped');
   await v.rerender();
-  assert.deepEqual(group('stopped'), ['nstopnew1', 'nstopold1']);
-  // An older host gives no `finishedAt`: when its tasks ended, else its last change.
-  board.splice(0, board.length, card('nolddone1', 'done', 1, { endedAt: ago(300) }), card('nolddone2', 'done', 30, { endedAt: ago(30) }), card('nolddone3', 'done', 10));
+  assert.deepEqual(group('stopped'), ['nstopnew1', 'nstopold1'], 'and the dropped ones');
+  // Cards with no number go by when they were filed, not by their last change.
+  board.splice(0, board.length,
+    card('nolddone1', 'done', null, { createdAt: ago(300), updatedAt: ago(1), endedAt: ago(300), finishedAt: ago(300) }),
+    card('nolddone2', 'done', null, { createdAt: ago(200), updatedAt: ago(30), endedAt: ago(30), finishedAt: ago(30) }),
+    card('nolddone3', 'done', null, { createdAt: ago(100), updatedAt: ago(10) }),
+  );
   findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'cards' } });
   await v.rerender();
-  assert.deepEqual(group('done'), ['nolddone3', 'nolddone2', 'nolddone1']);
-  // Archived: the same order.
-  board.splice(0, board.length, card('narchold1', 'done', 1, { finishedAt: ago(300), archivedAt: ago(5) }), card('narchnew1', 'stopped', 20, { finishedAt: ago(20), archivedAt: ago(10) }));
+  assert.deepEqual(group('done'), ['nolddone1', 'nolddone2', 'nolddone3'], 'filed first, first shown');
+  // Archived: the same order, by number.
+  board.splice(0, board.length,
+    card('narchold1', 'done', 2, { finishedAt: ago(300), archivedAt: ago(5) }),
+    card('narchnew1', 'stopped', 1, { finishedAt: ago(20), archivedAt: ago(10) }),
+  );
   click(v.tree, 'data-dsh-bots-board-archived', 'off');
   await v.rerender();
-  assert.deepEqual(cards(findAll(v.tree, (n) => n.props['data-dsh-bots-board-archive'] !== undefined)[0]), ['narchnew1', 'narchold1']);
+  assert.deepEqual(cards(findAll(v.tree, (n) => n.props['data-dsh-bots-board-archive'] !== undefined)[0]), ['narchnew1', 'narchold1'], 'OPC-1 before OPC-2');
   v.hooks.runCleanups();
 });
 
@@ -6326,6 +6337,58 @@ test('projects view: the rail opens it; a project shows its fields and the cards
   click(v.tree, 'data-dsh-bots-task', 'tworking1');
   await v.rerender();
   assert.match(collect(v.tree).join(' '), /Fix it\./, 'the task page opened');
+  v.hooks.runCleanups();
+});
+
+/** Like openView, but the GET /needs list returns `items`, so rendered card order can be asserted. */
+async function openViewWithNeeds(attr, items) {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    const isList = path.startsWith('/__dsh_bots/needs') && !/^\/__dsh_bots\/needs\/[^/?]+/.test(path);
+    if (isList && init?.method !== 'POST') return { ok: true, json: async () => ({ items, next_offset: null }) };
+    return base(url, init);
+  };
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  findAll(tree, (n) => n.props[attr])[0].props.onClick();
+  await rerender();
+  return { hooks, seen, get tree() { return tree; }, rerender, restore: () => { globalThis.fetch = base; } };
+}
+
+test('projects view: its need list is ordered by card number, not by last change', async () => {
+  const one = { ...NEEDS.find((n) => n.id === 'ntodo0001'), updatedAt: Date.now() };
+  const two = { ...NEEDS.find((n) => n.id === 'nworking1'), updatedAt: Date.now() - 100000 };
+  const v = await openViewWithNeeds('data-dsh-bots-projects-entry', [one, two]);
+  const order = findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']);
+  assert.deepEqual(order, ['nworking1', 'ntodo0001'], 'OPC-1 leads even though OPC-2 was changed last');
+  v.restore();
+  v.hooks.runCleanups();
+});
+
+test('requests: a board column lists cards by number, not by last change', async () => {
+  const t = Date.now();
+  const card = (id, number, updatedAt) => ({ id, title: id, ref: `OPC-${number}`, number, projectId: 'pjopc00001', status: 'todo', done: 0, total: 0, bots: [], createdAt: 1, updatedAt });
+  const items = [card('n3', 3, t - 1000), card('n1', 1, t), card('n2', 2, t - 2000)];
+  const v = await openViewWithNeeds('data-dsh-bots-needs-entry', items);
+  const todo = findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'todo')[0];
+  const order = findAll(todo, (n) => n.props['data-dsh-bots-need']).map((n) => n.props['data-dsh-bots-need']);
+  assert.deepEqual(order, ['n1', 'n2', 'n3'], '1, 2, 3 even though 1 was changed last');
+  v.restore();
   v.hooks.runCleanups();
 });
 
