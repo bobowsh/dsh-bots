@@ -1111,6 +1111,22 @@ initials of a Chinese name (`内容工作室` → `NRGZS`), the first three lett
 | POST | `projects/save` | `{ project: { id?, name, key?, brief?, dir?, repo? } }` (no id = create; only the fields given change) | `{ ok, project: ProjectView }`; errors: `a project needs a name`, `the key OPC is taken by another project`, `a project key is 2–6 capital letters…`, `there is no folder …`, `… is a file, not a folder`, `the folder must be a full path …`, `acme/site belongs to project WEB already` |
 | POST | `projects/delete` | `{ id }` | `{ ok, cards }`: its cards are filed under none (number dropped); its memory is dropped; tasks with a Session keep it, tasks not started yet lose `projectId` |
 
+The panel's project detail (issue #69) has two tabs — its cards and the pull requests of its GitHub repo. It reads PRs
+through the token of a `github-issues` app that watches the project's repo (github.com or a GitHub Enterprise server),
+at most 40 open PRs, cached for a minute. A PR is **已审批** (approved) when its latest non-comment review from each
+person has an approval and no outstanding change request, else **待审批** (pending). One PR's reviews failing leaves it
+pending without hiding the others, and a missing repo or token is reported as a `reason`, not an empty success.
+
+```
+PrRow = { number, title, url, author, branch, draft, merged,
+          review: 'approved' | 'pending' | 'changes-requested', comments, createdAt, updatedAt }
+```
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| GET | `prs` | `?project=<project id>` | `{ items: PrRow[], approved, pending }` for that project's repo; `{}` with `reason: 'no-project' \| 'no-repo' \| 'no-token'`, or `error` when GitHub cannot be read |
+| GET | `prs/pending` | – | `{ pending, approved }`: the 待审批 PR count across every project with a repo and a configured token (used by the 项目 rail tile) |
+
 A ticket the router opens is counted toward its need before it starts, so it gets the need's project then; a sub-task
 takes its parent's. The assignment adds `It is for card OPC-12 ("…") of project OPC (…).` after its origin line. A
 router dispatcher's persona adds `## Projects` (each `- KEY — name: the brief's first line`, and when to pass

@@ -1494,7 +1494,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         inlineBadge ? null : badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
     };
-    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {} }) {
+    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {}, prPending = 0 }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
       // The two the person asked to see apart: To do cards (no task yet) and cards under way.
       const needsTodo = Number(needCounts?.todo) || 0;
@@ -1665,14 +1665,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   key: 'projects',
                   icon: Icon.folder(15),
                   label: t('projects'),
-                  hint: needsTodo > 0 || needsWorking > 0 ? [needsTodo > 0 ? t('projectsTodoHint', { n: needsTodo }) : '', needsWorking > 0 ? t('projectsWorkingHint', { n: needsWorking }) : ''].filter(Boolean).join(' · ') : t('projectsNavHint'),
+                  // Issue #69: beside 项目 is the count of PRs waiting for review, not the needs counts.
+                  hint: prPending > 0 ? t('projectsPrPendingHint', { n: prPending }) : t('projectsNavHint'),
                   active: view === 'projects',
                   attr: 'data-dsh-bots-projects-entry',
                   onClick: onProjects,
-                  extra: [
-                    h(NeedCountChip, { kind: 'working', n: needsWorking, label: chipTitle('working', needsWorking, '正在开发'), attr: 'data-dsh-bots-projects-working' }),
-                    h(NeedCountChip, { kind: 'todo', n: needsTodo, label: chipTitle('todo', needsTodo, '排队'), attr: 'data-dsh-bots-projects-todo' }),
-                  ],
+                  extra: [h(NeedCountChip, { kind: 'todo', n: prPending, label: t('projectsPrPendingHint', { n: prPending }), attr: 'data-dsh-bots-projects-pr-pending' })],
                 })
               : null,
             // What you asked for (Bots 0.11), above the tasks that do it.
@@ -4904,7 +4902,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * filed under it. A project is added, changed and removed here; removing one only unfiles its
      * cards and tasks (they stay, under no project), never deletes them.
      */
-    function ProjectsView({ t, bots, env, toast, onOpenNeed, onOpenTask, onChanged }) {
+    function ProjectsView({ t, bots, env, toast, onOpenNeed, onChanged }) {
       const { data, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       const projects = projectRows(data);
       const [selectedId, setSelectedId] = useState(null);
@@ -5042,7 +5040,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const detail = editing
         ? formPane
         : selected
-          ? h(ProjectPanel, { key: `${selected.id}:${selected.updatedAt ?? ''}`, t, project: selected, env, toast, onEdit: () => edit(selected), onRemove: () => setRemoving(selected), onReturnMain: () => returnMain(selected), onOpenNeed, onOpenTask })
+          ? h(ProjectPanel, { key: `${selected.id}:${selected.updatedAt ?? ''}`, t, project: selected, env, toast, onEdit: () => edit(selected), onRemove: () => setRemoving(selected), onReturnMain: () => returnMain(selected), onOpenNeed })
           : h('div', { 'data-dsh-bots-project-none': true, style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.faint, fontSize: SMALL, padding: 24, textAlign: 'center' } }, data ? t('projectSelectOne') : t('loading'));
       return h(
         'div',
@@ -5066,23 +5064,68 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           : null,
       );
     }
-    /** One project as the Projects view shows it: its fields, and the cards and tasks filed under it. */
-    function ProjectPanel({ t, project, env, toast, onEdit, onRemove, onReturnMain, onOpenNeed, onOpenTask }) {
+    /**
+     * One project as the Projects view shows it (issue #69): compact fields on top, then two tabs —
+     * the cards filed under it, and the pull requests of its GitHub repo. Tasks are no longer shown.
+     */
+    function ProjectPanel({ t, project, env, toast, onEdit, onRemove, onReturnMain, onOpenNeed }) {
+      const [tab, setTab] = useState('needs');
+      const [prFilter, setPrFilter] = useState('all');
       const { data: ndata } = useJson(`needs?project=${encodeURIComponent(project.id)}&limit=300&archived=all`, STATE_POLL_MS);
-      const { data: tdata } = useJson(`tickets?project=${encodeURIComponent(project.id)}&limit=200`, STATE_POLL_MS);
+      const { data: prdata, failed: prFailed } = useJson(`prs?project=${encodeURIComponent(project.id)}`, STATE_POLL_MS);
       // Defensive: keep only this project's cards (the Host filters, but an older answer must not leak another's).
       const needs = needRows(ndata).filter((n) => n.projectId === project.id);
-      const tasks = (Array.isArray(tdata?.items) ? tdata.items : []).filter((r) => r && typeof r.id === 'string');
-      const fact = (label, value) =>
+      const prs = (Array.isArray(prdata?.items) ? prdata.items : []).filter((r) => r && Number(r.number) > 0);
+      const prCounts = { all: prs.length, approved: 0, pending: 0 };
+      for (const r of prs) prCounts[r.review === 'approved' ? 'approved' : 'pending'] += 1;
+      const shownPrs = prFilter === 'all' ? prs : prs.filter((r) => (prFilter === 'approved' ? r.review === 'approved' : r.review !== 'approved'));
+      // Compact: label and value share a line, wrapping only when there is no room, instead of one row per field.
+      const fact = (label, value, key) =>
         h(
-          'div',
-          { 'data-dsh-bots-project-fact': true, style: { display: 'flex', gap: 10, fontSize: SMALL, minWidth: 0, alignItems: 'baseline' } },
-          h('span', { style: { color: C.muted, flex: 'none', width: 92 } }, label),
+          'span',
+          { 'data-dsh-bots-project-fact': key ?? true, style: { display: 'inline-flex', gap: 5, alignItems: 'baseline', minWidth: 0 } },
+          h('span', { style: { color: C.muted, flex: 'none' } }, label),
           h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, value),
+        );
+      const prHref = (u) => {
+        // PR urls come from an external API: only ever link to http(s), never javascript: or data:.
+        try {
+          const parsed = new URL(String(u ?? ''));
+          return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
+        } catch {
+          return '';
+        }
+      };
+      const tabs = [
+        { id: 'needs', label: t('projectTabNeeds'), count: needs.length },
+        { id: 'prs', label: t('projectTabPrs'), count: prCounts.all },
+      ];
+      let prBody;
+      if (prdata?.reason === 'no-repo') prBody = h('div', { 'data-dsh-bots-pr-hint': 'no-repo', style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectPrNoRepo'));
+      else if (prdata?.reason === 'no-token') prBody = h('div', { 'data-dsh-bots-pr-hint': 'no-token', style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectPrNoToken'));
+      else if (!prdata && prFailed) prBody = h('div', { 'data-dsh-bots-pr-error': true, style: { fontSize: SMALL, color: C.error, padding: '12px 2px' } }, t('projectPrError', { error: '' }));
+      else if (prdata?.error) prBody = h('div', { 'data-dsh-bots-pr-error': true, style: { fontSize: SMALL, color: C.error, padding: '12px 2px' } }, t('projectPrError', { error: prdata.error }));
+      else if (!prdata) prBody = h('div', { 'data-dsh-bots-pr-loading': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('loading'));
+      else if (prs.length === 0) prBody = h('div', { 'data-dsh-bots-pr-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectPrEmpty'));
+      else if (shownPrs.length === 0) prBody = h('div', { 'data-dsh-bots-pr-empty-filter': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectPrEmptyFilter'));
+      else
+        prBody = h(
+          'div',
+          { 'data-dsh-bots-prs': prs.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
+          shownPrs.map((r) =>
+            h(
+              'div',
+              { key: r.number, 'data-dsh-bots-pr': r.number, className: 'dshb-row', style: { alignItems: 'center', padding: '8px 10px', gap: 8, minWidth: 0 } },
+              h(CardRef, { text: `#${r.number}` }),
+              h(ExtLink, { href: prHref(r.url), 'data-dsh-bots-pr-link': r.number, style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.title),
+              h('span', { 'data-dsh-bots-pr-review': r.review, title: t(`prReview_${r.review}`), style: { flex: 'none', fontSize: TINY, fontWeight: 600, color: r.review === 'approved' ? C.ok : r.review === 'changes-requested' ? C.error : C.warn } }, t(`prReview_${r.review}`)),
+              r.author ? h('span', { style: { flex: 'none', fontSize: TINY, color: C.faint } }, `@${r.author}`) : null,
+            ),
+          ),
         );
       return h(
         'div',
-        { 'data-dsh-bots-project-detail': project.id, style: { display: 'flex', flexDirection: 'column', gap: 18 } },
+        { 'data-dsh-bots-project-detail': project.id, style: { display: 'flex', flexDirection: 'column', gap: 12 } },
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
@@ -5095,26 +5138,37 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ),
         h(
           'div',
-          { className: 'dshb-card', style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-          fact(t('projectName'), project.name),
-          fact(t('projectKey'), h(CardRef, { text: project.key })),
-          fact(t('projectDir'), project.dir ? h('span', { className: 'dshb-mono' }, project.dir) : h('span', { style: { color: C.faint } }, t('projectNoDir'))),
-          fact(t('projectRepo'), project.repo ? h(ExtLink, { href: repoUrl(project.repo) }, project.repo) : h('span', { style: { color: C.faint } }, '—')),
+          { className: 'dshb-card', style: { padding: '10px 12px', display: 'flex', flexWrap: 'wrap', gap: '5px 16px', fontSize: SMALL } },
+          fact(t('projectName'), project.name, 'name'),
+          fact(t('projectKey'), h(CardRef, { text: project.key }), 'key'),
+          fact(t('projectRepo'), project.repo ? h(ExtLink, { href: repoUrl(project.repo) }, project.repo) : h('span', { style: { color: C.faint } }, '—'), 'repo'),
+          fact(t('projectDir'), project.dir ? h('span', { className: 'dshb-mono' }, project.dir) : h('span', { style: { color: C.faint } }, t('projectNoDir')), 'dir'),
           // What its folder has checked out now (Bots 0.30): a branch, a detached HEAD's commit, or no git repository.
-          project.dir
-            ? fact(
-                t('projectBranch'),
-                project.branch
-                  ? h('span', { className: 'dshb-mono', 'data-dsh-bots-project-branch': project.branch }, project.detached ? t('projectBranchDetached', { id: project.branch }) : project.branch)
-                  : h('span', { 'data-dsh-bots-project-branch': 'none', style: { color: C.faint } }, t('projectBranchNone')),
-              )
-            : fact(t('projectBranch'), h('span', { 'data-dsh-bots-project-branch': 'none', style: { color: C.faint } }, t('projectBranchNone'))),
-          project.brief ? fact(t('projectBrief'), h('span', { style: { whiteSpace: 'pre-wrap' } }, project.brief)) : null,
+          fact(
+            t('projectBranch'),
+            project.dir
+              ? project.branch
+                ? h('span', { className: 'dshb-mono', 'data-dsh-bots-project-branch': project.branch }, project.detached ? t('projectBranchDetached', { id: project.branch }) : project.branch)
+                : h('span', { 'data-dsh-bots-project-branch': 'none', style: { color: C.faint } }, t('projectBranchNone'))
+              : h('span', { 'data-dsh-bots-project-branch': 'none', style: { color: C.faint } }, t('projectBranchNone')),
+            'branch',
+          ),
+          project.brief ? fact(t('projectBrief'), h('span', { style: { whiteSpace: 'pre-wrap' } }, project.brief), 'brief') : null,
         ),
         h(
-          Section,
-          { title: t('projectNeeds'), hint: t('projectNeedsHint'), right: h('span', { style: { fontSize: TINY, color: C.faint } }, needs.length) },
-          needs.length
+          'nav',
+          { role: 'tablist', style: { display: 'flex', gap: 4, borderBottom: `1px solid ${C.border1}` } },
+          tabs.map((x) =>
+            h(
+              'button',
+              { key: x.id, type: 'button', role: 'tab', className: 'dshb-tab', 'data-active': tab === x.id, 'aria-selected': tab === x.id, 'data-dsh-bots-project-tab': x.id, onClick: () => setTab(x.id) },
+              x.label,
+              h('span', { style: { marginLeft: 5, fontSize: TINY, color: C.faint, fontWeight: 500 } }, x.count),
+            ),
+          ),
+        ),
+        tab === 'needs'
+          ? needs.length
             ? h(
                 'div',
                 { 'data-dsh-bots-project-needs': needs.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
@@ -5129,15 +5183,26 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   ),
                 ),
               )
-            : h('div', { 'data-dsh-bots-project-needs-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '2px 2px 4px' } }, t('projectNeedsEmpty')),
-        ),
-        h(
-          Section,
-          { title: t('projectTasks'), hint: t('projectTasksHint'), right: h('span', { style: { fontSize: TINY, color: C.faint } }, tasks.length) },
-          tasks.length
-            ? h(TaskList, { attr: 'data-dsh-bots-project-task-list' }, tasks.map((r) => h(TaskRow, { key: r.id, t, row: r, onOpen: onOpenTask })))
-            : h('div', { 'data-dsh-bots-project-tasks-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '2px 2px 4px' } }, t('projectTasksEmpty')),
-        ),
+            : h('div', { 'data-dsh-bots-project-needs-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectNeedsEmpty'))
+          : h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+              prs.length
+                ? h(
+                    'div',
+                    { 'data-dsh-bots-pr-filter': prCounts.all, role: 'group', 'aria-label': t('projectPrFilterLabel'), style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                    ['all', 'approved', 'pending'].map((id) =>
+                      h(
+                        'button',
+                        { key: id, type: 'button', className: 'dshb-chip', 'data-dsh-bots-pr-filter-bucket': id, 'data-active': prFilter === id, onClick: () => setPrFilter(id), style: { flex: 'none' } },
+                        t(`projectPrFilter_${id}`),
+                        h('span', { style: { color: C.faint } }, prCounts[id]),
+                      ),
+                    ),
+                  )
+                : null,
+              prBody,
+            ),
       );
     }
     /**
@@ -11947,6 +12012,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const s = useStore();
       const catalog = useCatalog();
       const teams = useLoaded('teams', 'teams');
+      // Issue #69: the 项目 rail tile shows how many PRs wait for review, across all projects.
+      const { data: prSummary } = useJson('prs/pending', STATE_POLL_MS * 6);
+      const prPending = Number(prSummary?.pending) || 0;
       const lang = langOf(t);
       const [selected, setSelected] = useState(null);
       const [view, setView] = useState(null); // null = teams hero when the roster is (nearly) empty, else the bot
@@ -12054,11 +12122,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             setView('needs');
             setNeedId(id);
           },
-          onOpenTask: (id) => {
-            setView('tasks');
-            setTasksBot('');
-            setTicketId(id);
-          },
           onChanged: () => {
             void refreshState();
           },
@@ -12112,6 +12175,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             setNeedId(null);
           },
           needCounts: s.state?.needs ?? {},
+          prPending,
         }),
         h(
           'div',
@@ -13444,13 +13508,25 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectBranch: 'Branch',
         projectBranchNone: 'Not a git repository',
         projectBranchDetached: '{id} (detached HEAD)',
-        projectSelectOne: 'Pick a project to see the cards and tasks filed under it.',
+        projectSelectOne: 'Pick a project to see its cards and pull requests.',
+        projectTabNeeds: 'Cards',
+        projectTabPrs: 'PRs',
+        projectPrFilterLabel: 'Filter pull requests by review status',
+        projectPrFilter_all: 'All',
+        projectPrFilter_approved: 'Approved',
+        projectPrFilter_pending: 'Awaiting review',
+        projectPrEmpty: 'No pull requests are open on this repo.',
+        projectPrEmptyFilter: 'No pull requests in this status.',
+        projectPrNoRepo: 'This project has no GitHub repo. Edit it and add one (owner/repo) to see its pull requests.',
+        projectPrNoToken: 'No GitHub connection is set up. Add GitHub Issues with a token that can read this repo.',
+        projectPrError: 'Could not read pull requests. {error}',
+        prReview_approved: 'Approved',
+        prReview_pending: 'Awaiting review',
+        'prReview_changes-requested': 'Changes requested',
+        projectsPrPendingHint: '{n} PRs awaiting review',
         projectNeeds: 'Cards',
-        projectNeedsHint: 'Requests filed under this project; open one to see its tasks.',
+        projectNeedsHint: 'Requests filed under this project.',
         projectNeedsEmpty: 'No cards are filed under it yet.',
-        projectTasks: 'Tasks',
-        projectTasksHint: 'Work done for this project; open one to follow it.',
-        projectTasksEmpty: 'No tasks are filed under it yet.',
         tasksSub: 'Work your bots have taken on. Each task runs in its own conversation, so several move at once.',
         tasksNeeds: 'Needs you',
         tasksNeedsEmpty: 'Nothing needs you right now.',
@@ -14831,13 +14907,25 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectBranch: '当前分支',
         projectBranchNone: '非 git 仓库',
         projectBranchDetached: '{id}（游离 HEAD）',
-        projectSelectOne: '选一个项目，查看归在它下面的需求卡和任务卡。',
+        projectSelectOne: '选一个项目，查看归在它下面的需求卡和 PR。',
+        projectTabNeeds: '需求卡',
+        projectTabPrs: 'PR',
+        projectPrFilterLabel: '按审批状态筛选 PR',
+        projectPrFilter_all: '全部',
+        projectPrFilter_approved: '已审批',
+        projectPrFilter_pending: '待审批',
+        projectPrEmpty: '这个仓库还没有打开的 PR。',
+        projectPrEmptyFilter: '这个状态下没有 PR。',
+        projectPrNoRepo: '这个项目还没填 GitHub 仓库。编辑项目填上 owner/repo 就能看它的 PR。',
+        projectPrNoToken: '还没有配置 GitHub 连接。添加一个能读这个仓库的 GitHub Issues 应用和令牌。',
+        projectPrError: '没能读取 PR。{error}',
+        prReview_approved: '已审批',
+        prReview_pending: '待审批',
+        'prReview_changes-requested': '有修改意见',
+        projectsPrPendingHint: '{n} 个 PR 待审批',
         projectNeeds: '需求卡',
-        projectNeedsHint: '归在这个项目下的需求卡，点开可看它的任务。',
+        projectNeedsHint: '归在这个项目下的需求卡。',
         projectNeedsEmpty: '还没有归在它下面的需求卡。',
-        projectTasks: '任务卡',
-        projectTasksHint: '为这个项目做的事，点开可跟进。',
-        projectTasksEmpty: '还没有归在它下面的任务卡。',
         tasksSub: 'Bot 们接手的工作。每个任务在自己的会话里进行，几件事可以同时推进。',
         tasksNeeds: '需要你处理',
         tasksNeedsEmpty: '现在没有需要你处理的。',

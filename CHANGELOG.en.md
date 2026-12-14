@@ -7,6 +7,14 @@ version is out ([Updates](README.en.md#updates)).
 
 ## Unreleased
 
+- **The project view is now two tabs — Cards / PRs — with no task cards.** Pick a project: its fields sit in a compact
+  block on top, then a **Cards** tab lists the requests filed under it and a **PRs** tab lists the open pull requests of
+  its GitHub repo. PRs are read through the token of a configured GitHub Issues app for the repo on the project
+  (github.com or Enterprise), filtered by **All / Approved / Awaiting review**: a PR is approved when each person's
+  latest review approves with no outstanding change request, else it is awaiting review. The number beside **Projects**
+  in the rail now counts PRs awaiting review instead of queued / under-way cards. A missing repo or connection says so
+  plainly instead of showing a misleading empty list. Restart Harness after updating.
+
 - **Export a bot with its memory — and import it back — from the panel.** Moving or backing up a bot used to mean
   hand-picking rows from `bots.json`, `memory\notes.json` and `memory\journal.jsonl` under
   `D:\LinkBot\data\cache\bots`. Settings now has **Export / import**: pick a bot, download one versioned JSON package
