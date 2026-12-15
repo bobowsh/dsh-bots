@@ -802,3 +802,37 @@ test('changing a bot model back to default preserves explicitly chosen session m
 
   assert.deepEqual(manual.selected, { provider: 'magpie', model: 'model-manual' }, 'explicitly chosen model survives a switch back to default');
 });
+
+// issue #63: an ended-but-resumable task (failed / stopped) still has an unfinished conversation —
+// it will be retried/resumed and must follow the bot's new model. Only truly final tasks
+// (done / canceled) should be left on the old model. The old `open: true` filter excluded all ended
+// tasks, so failed and stopped sessions kept the stale model and reproduced the bug.
+test('changing a bot model follows failed and stopped task sessions but not done or canceled', async () => {
+  const bot = api.store.save({ name: 'Model Ended Tasks Bot', model: { provider: 'magpie', model: 'model-old' } });
+
+  const makeTaskSession = (key, outcome) => {
+    const t = api.tickets.create({ botId: bot.id, title: key, requester: { kind: 'user' } });
+    api.tickets.patch(t.id, { sessionId: `session-${key}` });
+    if (outcome) api.tickets.end(t.id, { by: outcome === 'stopped' ? 'user' : 'system', outcome });
+    else api.tickets.patch(t.id, { startedAt: Date.now() }); // keep it open (running)
+    const agent = h.makeAgent(`session-${key}`);
+    agent.model.select({ provider: 'magpie', model: 'model-old' });
+    h.agentsById.set(`session-${key}`, agent);
+    return agent;
+  };
+
+  const failed = makeTaskSession('failed', 'failed');
+  const stopped = makeTaskSession('stopped', 'stopped');
+  const done = makeTaskSession('done', 'done');
+  const canceled = makeTaskSession('canceled', 'canceled');
+  const running = makeTaskSession('running', null);
+
+  route('save', { bot: { id: bot.id, model: { provider: 'magpie', model: 'model-new' } } });
+  await wait();
+
+  assert.deepEqual(failed.selected, { provider: 'magpie', model: 'model-new' }, 'failed task (retryable) session follows the new model');
+  assert.deepEqual(stopped.selected, { provider: 'magpie', model: 'model-new' }, 'stopped task (resumable) session follows the new model');
+  assert.deepEqual(running.selected, { provider: 'magpie', model: 'model-new' }, 'open/running task session still follows');
+  assert.deepEqual(done.selected, { provider: 'magpie', model: 'model-old' }, 'done task session is left on the old model');
+  assert.deepEqual(canceled.selected, { provider: 'magpie', model: 'model-old' }, 'canceled task session is left on the old model');
+});
