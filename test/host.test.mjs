@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ABILITIES } from '../lib/abilities.mjs';
 
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-home-'));
-const { apply, mcpConfigOf, templates } = await import('../index.js');
+const { apply, ensureAppPaths, mcpConfigOf, templates } = await import('../index.js');
 const { timingFrom, personaText, describeTiming } = await import('../lib/prompt.mjs');
 
 /** A Harness stand-in: tools, events, agents, sessions, schedule, prompt sections. */
@@ -308,6 +308,27 @@ test('catalog apps fill keys, paths and headers from values', async () => {
   const zhLocale = JSON.parse(readFileSync(new URL('../locale/zh.json', import.meta.url), 'utf8'));
   assert.equal(enLocale.apps.keenable.description, keenEntry.description.en);
   assert.equal(zhLocale.apps.keenable.description, keenEntry.description.zh);
+});
+
+test('a value persisted into values still expands the {bot} placeholder', () => {
+  // Regression: apps.json can persist a template default literally, with {bot} left unexpanded.
+  const mem = mcpConfigOf(
+    { template: 'memory', serverName: 'memory', values: { MEMORY_FILE_PATH: 'D:\\bots\\memory\\{bot}.jsonl' } },
+    { handle: 'atlas' },
+  );
+  assert.equal(mem.env.MEMORY_FILE_PATH, 'D:\\bots\\memory\\atlas.jsonl');
+});
+
+test('memory app config prepares the parent directory of the memory file', () => {
+  const base = mkdtempSync(join(tmpdir(), 'bots-memory-'));
+  const file = join(base, 'nested', 'atlas.jsonl');
+  const config = mcpConfigOf(
+    { template: 'memory', serverName: 'memory', values: { MEMORY_FILE_PATH: file } },
+    { handle: 'atlas' },
+  );
+  assert.equal(existsSync(join(base, 'nested')), false, 'directory does not exist before mount');
+  ensureAppPaths(config);
+  assert.equal(existsSync(join(base, 'nested')), true, 'mount creates the parent directory');
 });
 
 test('the Images plugin is featured beside Open Computer Use: the catalog says whether Harness has it, and one call installs it or switches it on', async () => {

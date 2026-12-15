@@ -255,6 +255,19 @@ export function mcpConfigOf(app, bot) {
   return mcpConfigFor(app, templates(), { bot: bot?.handle ?? 'bot' });
 }
 
+/**
+ * Ensure local files an MCP app writes have their parent directory in place.
+ * @modelcontextprotocol/server-memory creates its memory file but not the
+ * folders above it, so MEMORY_FILE_PATH's parent must exist before it starts.
+ */
+export function ensureAppPaths(config) {
+  // Some MCP servers (notably @modelcontextprotocol/server-memory) create the
+  // data file but not the directories above it. Prepare those parents here so
+  // the app can actually persist on first use.
+  const file = config?.env?.MEMORY_FILE_PATH;
+  if (file) mkdirSync(dirname(file), { recursive: true });
+}
+
 const OCU_REPO = 'kadaliao/open-computer-use';
 
 /**
@@ -615,7 +628,9 @@ export function apply(ctx, config, deps = {}) {
     if (apps.length > 0 && mcpClient && typeof actx.plugin === 'function') {
       for (const app of apps) {
         try {
-          const fiber = actx.plugin(mcpClient, mcpConfigOf(app, bot));
+          const config = mcpConfigOf(app, bot);
+          ensureAppPaths(config);
+          const fiber = actx.plugin(mcpClient, config);
           appNames.push(app.serverName);
           disposers.push(() => fiber?.dispose?.());
           Promise.resolve(fiber).catch((error) => ctx.logger?.warn?.(`bots: app ${app.serverName} for @${bot.handle}: ${error?.message ?? error}`));
