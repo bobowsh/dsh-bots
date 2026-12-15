@@ -3404,18 +3404,44 @@ test('board filters: by the day a card was filed, by words in its number, title 
   assert.deepEqual(await ids(`q=quote&project=${opc.id}&from=${day(2026, 11, 1)}&to=${day(2026, 12, 1)}`), [nov1.id]);
   assert.deepEqual(await ids('q=quote&project=none'), [nov27.id]);
   assert.deepEqual(await ids('q=quote&status=working'), [], 'and the status, as before');
-  // More cards than a page holds: the old one is past the first page, and a search finds it all the same.
+  // More cards than a page holds: the lowest number leads, unfiled cards follow by age, and a search finds them all.
   for (let i = 0; i < 301; i += 1) await file(day(2026, 11, 28) + i, { title: `Filler ${i}` });
   const first = await api.request('GET', '/needs?limit=300');
   assert.deepEqual([first.items.length, first.next_offset], [300, 300]);
-  assert.ok(!first.items.some((r) => r.id === oct.id));
+  assert.ok(first.items.some((r) => r.id === oct.id), 'OPC-1 is on the first page by number');
   const rest = await api.request('GET', '/needs?limit=300&offset=300');
   assert.deepEqual([rest.items.length, rest.next_offset], [5, null]);
-  assert.ok(rest.items.some((r) => r.id === oct.id));
+  assert.ok(!rest.items.some((r) => r.id === oct.id));
   assert.deepEqual(await ids('limit=300&q=berlin'), [oct.id]);
   const page = await api.request('GET', '/needs?limit=100&q=filler');
   assert.deepEqual([page.items.length, page.next_offset], [100, 100], 'what matches is paged too');
   env.dispose();
+});
+
+test('board order: needs are listed by card number, stable across refreshes and filters, not by last change', async (t) => {
+  const env = boardBoot();
+  t.after(env.dispose);
+  const { api } = env;
+  const { project: opc } = await api.request('POST', '/projects/save', { project: { name: 'One-person company', key: 'OPC' } });
+  const { project: web } = await api.request('POST', '/projects/save', { project: { name: 'Web studio', key: 'WEB' } });
+  const create = (title, projectId) => api.request('POST', '/needs/create', { start: false, title, ...(projectId ? { projectId } : {}) });
+  // Created out of number order: a higher number is a more recent change than a lower one.
+  const web1 = await create('W1', web.id);
+  const opc1 = await create('O1', opc.id);
+  const web2 = await create('W2', web.id);
+  const opc2 = await create('O2', opc.id);
+  const loose1 = await create('Loose one');
+  const opc3 = await create('O3', opc.id);
+  const loose2 = await create('Loose two');
+  assert.deepEqual([web1.ref, opc1.ref, web2.ref, opc2.ref, opc3.ref], ['WEB-1', 'OPC-1', 'WEB-2', 'OPC-2', 'OPC-3']);
+  const refs = async (query = '') => (await api.request('GET', `/needs?limit=300${query}`)).items.map((r) => r.ref ?? null);
+  const expected = ['OPC-1', 'OPC-2', 'OPC-3', 'WEB-1', 'WEB-2', null, null];
+  assert.deepEqual(await refs(), expected, 'by number, not by when each card last changed');
+  // Touch the lowest number last: it still leads, so a reload after any task report is the same order.
+  await api.request('POST', `/needs/${opc1.id}/rename`, { title: 'O1 renamed' });
+  assert.deepEqual(await refs(), expected, 'a later change does not move a card');
+  assert.deepEqual(await refs(), await refs(), 'a refresh shows the same order');
+  assert.deepEqual(await refs(`&project=${opc.id}`), ['OPC-1', 'OPC-2', 'OPC-3'], 'so does a filter change');
 });
 
 test('board archive: a card that is done or dropped is put away and restored; Archived is searched like the board; work on a card brings it back', async () => {

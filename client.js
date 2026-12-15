@@ -4418,6 +4418,27 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const needGroupOf = (r) => (r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? 'done' : r?.status === 'stopped' || r?.status === 'canceled' || r?.status === 'paused' ? 'stopped' : 'working');
     const needIcon = (status) => (status === 'waiting' ? Icon.question(14) : status === 'failed' ? Icon.alert(14) : status === 'done' ? Icon.check(14) : status === 'paused' ? Icon.pause(12) : status === 'stopped' || status === 'canceled' ? Icon.stop(12) : status === 'todo' ? Icon.clock(14) : Icon.target(14));
     const needRows = (data) => (Array.isArray(data?.items) ? data.items : []).filter((r) => r && typeof r.id === 'string' && typeof r.status === 'string');
+    /** The project key and number of a card reference (`OPC-12`), or null for a need not filed under a project. */
+    const cardNumber = (r) => {
+      const m = /^([A-Z][A-Z0-9]{1,5})-([1-9][0-9]{0,6})$/.exec(str(r?.ref).toUpperCase());
+      return m ? { key: m[1], number: Number(m[2]) } : null;
+    };
+    /** Stable board order: by card number, then unfiled cards by when they were filed. A task's later report does not move a card. */
+    const byCardNumber = (a, b) => {
+      const ca = cardNumber(a);
+      const cb = cardNumber(b);
+      if (ca && cb) {
+        if (ca.key !== cb.key) return ca.key < cb.key ? -1 : 1;
+        return ca.number - cb.number;
+      }
+      if (ca !== cb) return ca ? -1 : 1;
+      const da = toMs(a.createdAt) || 0;
+      const db = toMs(b.createdAt) || 0;
+      if (da !== db) return da - db;
+      const ia = str(a.id);
+      const ib = str(b.id);
+      return ia < ib ? -1 : ia > ib ? 1 : 0;
+    };
     const projectRows = (data) => (Array.isArray(data?.items) ? data.items : []).filter((p) => p && typeof p.id === 'string' && typeof p.key === 'string');
     /** A need's status as a badge; one in progress with several tasks says how many are done. */
     function NeedChip({ t, row }) {
@@ -5071,7 +5092,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const { data: ndata } = useJson(`needs?project=${encodeURIComponent(project.id)}&limit=300&archived=all`, STATE_POLL_MS);
       const { data: tdata } = useJson(`tickets?project=${encodeURIComponent(project.id)}&limit=200`, STATE_POLL_MS);
       // Defensive: keep only this project's cards (the Host filters, but an older answer must not leak another's).
-      const needs = needRows(ndata).filter((n) => n.projectId === project.id);
+      const needs = needRows(ndata).filter((n) => n.projectId === project.id).sort(byCardNumber);
       const tasks = (Array.isArray(tdata?.items) ? tdata.items : []).filter((r) => r && typeof r.id === 'string');
       const fact = (label, value) =>
         h(
@@ -5190,17 +5211,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .catch(() => toast(t('actionFailed'), 'error'));
       const unfiled = all.filter((r) => !r.ref).length;
       const items = all.filter((r) => !filter || (filter === 'none' ? !r.ref : r.projectId === filter));
-      const byNewest = (a, b) => (toMs(b.updatedAt) || 0) - (toMs(a.updatedAt) || 0);
-      // Done and dropped cards: the last one to finish first (a change after that, such as its tasks archived, does not move it).
-      const finished = (r) => toMs(r.finishedAt || r.endedAt || r.updatedAt) || 0;
-      const byFinished = (a, b) => finished(b) - finished(a);
       const columns = [
         { id: 'todo', status: 'todo', title: t('boardTodo'), empty: t('boardTodoEmpty') },
         { id: 'working', status: 'working', title: t('needsWorking'), empty: t('needsWorkingEmpty') },
         { id: 'needs', status: 'waiting', title: t('needsYou'), empty: t('needsYouEmpty') },
         { id: 'done', status: 'done', title: t('needsDone'), empty: t('needsDoneEmpty') },
-      ].map((g) => ({ ...g, rows: items.filter((r) => needGroupOf(r) === g.id).sort(g.id === 'done' ? byFinished : byNewest) }));
-      const stopped = items.filter((r) => needGroupOf(r) === 'stopped').sort(byFinished);
+      ].map((g) => ({ ...g, rows: items.filter((r) => needGroupOf(r) === g.id).sort(byCardNumber) }));
+      const stopped = items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
       const done = columns[3];
       const doneCount = done.rows.length;
       done.rows = done.rows.slice(0, doneShown);
@@ -5288,11 +5305,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 )
               : null,
           view.archived
-            ? // Put away by the person: one list, the last one to finish first; Restore puts a card back on the board.
+            ? // Put away by the person: one list, by card number; Restore puts a card back on the board.
               h(
                 'div',
                 { 'data-dsh-bots-board-archive': items.length, style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 8 } },
-                [...items].sort(byFinished).map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, action: h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-need-restore': r.id, onClick: () => void act(r, 'unarchive'), style: { fontSize: TINY } }, t('cardRestore')) })),
+                [...items].sort(byCardNumber).map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, action: h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-need-restore': r.id, onClick: () => void act(r, 'unarchive'), style: { fontSize: TINY } }, t('cardRestore')) })),
               )
             : [
                 h(
