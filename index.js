@@ -2951,6 +2951,31 @@ export function apply(ctx, config, deps = {}) {
     // And the cards the message names (Bots 0.13).
     return [openNeedsLine(bot), cardsNamedLine(body)].filter(Boolean).map((text) => ({ type: 'text', text }));
   };
+  /** The project key and number of a card reference (`OPC-12`), or null for a need not filed under a project. */
+  const cardNumber = (row) => {
+    const m = CARD_REF_RE.exec(String(row?.ref ?? '').toUpperCase());
+    return m ? { key: m[1], number: Number(m[2]) } : null;
+  };
+  /**
+   * A stable order for the board: by card number (`OPC-1`, `OPC-2`… then `WEB-1`…), then unfiled
+   * cards by when they were filed. Unlike `updatedAt`, a later report on a task cannot move a card,
+   * so a reload or a filter change shows the same order.
+   */
+  function byCardNumber(a, b) {
+    const ca = cardNumber(a);
+    const cb = cardNumber(b);
+    if (ca && cb) {
+      if (ca.key !== cb.key) return ca.key < cb.key ? -1 : 1;
+      return ca.number - cb.number;
+    }
+    if (ca !== cb) return ca ? -1 : 1; // a filed card before an unfiled one
+    const da = Number(a.createdAt) || 0;
+    const db = Number(b.createdAt) || 0;
+    if (da !== db) return da - db;
+    const ia = String(a.id ?? '');
+    const ib = String(b.id ?? '');
+    return ia < ib ? -1 : ia > ib ? 1 : 0;
+  }
   /** One need as the panel's board lists it. */
   function needRow(n) {
     const s = needStatusOf(n);
@@ -5074,7 +5099,15 @@ export function apply(ctx, config, deps = {}) {
     const old = prev?.model ? selectionOf(prev.model) : prev ? defaultSelection() : next;
     if (!next) return;
     const live = agents();
-    const ids = [bot.sessionId, ...discussions.list({ botId: bot.id, archived: false }).map((d) => d.sessionId), ...tickets.list({ botId: bot.id, open: true }).map((t) => t.sessionId)].filter(Boolean);
+    // A Session persists its own model choice, so re-apply to every conversation of this bot that
+    // may still be used. Besides open tasks, an ended-but-resumable task — `failed` (retryable) or
+    // `stopped` (paused) — has an unfinished conversation and must follow the new model; otherwise
+    // retrying/resuming it would run on the stale model (issue #63). Truly final tasks (`done`,
+    // `canceled`) and archived ones are left on their old model.
+    const taskSessions = tickets.list({ botId: bot.id })
+      .filter((t) => !t.archivedAt && (!t.ended || ['failed', 'stopped'].includes(t.ended.outcome)))
+      .map((t) => t.sessionId);
+    const ids = [...new Set([bot.sessionId, ...discussions.list({ botId: bot.id, archived: false }).map((d) => d.sessionId), ...taskSessions])].filter(Boolean);
     for (const id of ids) {
       const agent = live?.get?.(id);
       if (agent) followModel(agent, old, next);
@@ -8167,7 +8200,7 @@ export function apply(ctx, config, deps = {}) {
     return t;
   };
   /**
-   * GET /needs: the person's requests, newest first (`status` filters: waiting,working,…; `project`: a project's id, or `none`).
+   * GET /needs: the person's requests, in card-number order (`status` filters: waiting,working,…; `project`: a project's id, or `none`).
    * Every filter applies before the page is cut, so a match is found however old it is: `q` (words that must all be in
    * the card's reference, title or description, any case), `from` and `to` (filed at or after `from` and before `to`,
    * in ms: the panel sends the days of the person's own calendar) and `archived` (`1`: the archived cards only, `all`:
@@ -8199,7 +8232,7 @@ export function apply(ctx, config, deps = {}) {
       .filter((n) => shelved(n) && inProject(n) && filed(n) && says(n))
       .map(needRow)
       .filter((r) => !want.length || want.includes(r.status))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+      .sort(byCardNumber);
     return { items: rows.slice(offset, offset + limit), next_offset: offset + limit < rows.length ? offset + limit : null };
   }
   /**

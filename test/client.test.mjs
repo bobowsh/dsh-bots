@@ -1379,8 +1379,8 @@ test('0.23: the Apps view lists the team\'s apps once, with who uses each, above
   const [another] = findAll(v.tree, (n) => n.props['data-dsh-bots-add-app'] === 'tavily');
   assert.equal(another.props.disabled, false);
   assert.match(collect(another).join(' '), /Add another/);
-  // The rail tile reads how many there are.
-  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-apps-entry'])[0].props.title, 'Apps · 2 added');
+  // The rail tile reads how many there are, under its new name (issue #65).
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-apps-entry'])[0].props.title, 'Connectors · 2 added');
   v.hooks.runCleanups();
 });
 
@@ -1895,8 +1895,9 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
     assert.equal(pinned.props.style.gridTemplateColumns, 'repeat(2, minmax(0, 1fr))');
     const tiles = findAll(pinned, (n) => n.type === 'button');
     // The four pinned views in the fixed order the person asked for (issue #27):
-    // Projects → Requests → Tasks → Apps. Projects is now real (issue #26 landed).
-    assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Projects', 'Requests', 'Tasks', 'Apps']);
+    // Projects → Requests → Tasks → Connectors (the Apps tile was renamed in issue #65).
+    // Projects is now real (issue #26 landed).
+    assert.deepEqual(tiles.map((n) => collect(n).join(' ').split(' ')[0]), ['Projects', 'Requests', 'Tasks', 'Connectors']);
     // Under way, not waiting for you: the green count badge, no red badge, nothing in To do.
     const requests = tiles[1];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-needs-badge'] !== undefined).length, 0);
@@ -1911,6 +1912,37 @@ test('0.16.1: the rail\'s views are one-line tiles, two to a line, with their wo
     assert.deepEqual(findAll(rest, (n) => n.type === 'button').map((n) => collect(n).join(' ').split(' ')[0]), ['Activity', 'Usage', 'Memory', 'Hire']);
     v.hooks.runCleanups();
   });
+});
+
+test('issue #65: the bottom-left rail tile is 连接器/Connectors; the view it opens keeps its apps content', async () => {
+  // zh: the host's own Chinese dictionary, as the person's panel runs it.
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const zh = (key, vars) => (seen.locale?.dict?.zh ?? {})[key]?.replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k] ?? `{${k}}`)) ?? key;
+  assert.equal(zh('navConnectors'), '连接器');
+  assert.equal(seen.locale.dict.en.navConnectors, 'Connectors');
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const props = { t: zh };
+  let tree = await renderSettled(panel, props, hooks);
+  const tile = findAll(tree, (n) => n.props['data-dsh-bots-apps-entry'])[0];
+  assert.equal(collect(tile).join(' ').split(' ')[0], '连接器');
+  assert.equal(tile.props.title, '连接器 · 已添加 2 个');
+  // The tile still opens the same view: 应用 header and the app library stay untouched.
+  tile.props.onClick();
+  for (let i = 0; i < 3; i += 1) {
+    hooks.rewind();
+    tree = panel(props);
+    await flush();
+  }
+  hooks.rewind();
+  tree = panel(props);
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-apps-view']).length, 1);
+  const text = collect(tree).join(' ');
+  assert.match(text, /应用库/);
+  assert.match(text, /已添加（2）/);
+  hooks.runCleanups();
 });
 
 test('0.16.1: the Requests tile counts the board, To do cards included, and splits To do from under way (issue #38)', async () => {
@@ -1942,6 +1974,25 @@ test('0.16.1: the Requests tile shows To do and under way side by side with thei
     assert.match(workingChip.props.style.background, /state-success-primary/);
     assert.notEqual(todoChip.props.style.background, workingChip.props.style.background);
     assert.equal(entry.props.title, 'Requests · 3 to do · 2 in progress · 6 cards');
+    v.hooks.runCleanups();
+  });
+});
+
+test('DBOTS-61: every rail tile leads with its running badge, Requests included (issue #72)', async () => {
+  await withTaskState({ state: { attention: [], needs: { waiting: 0, todo: 3, working: 2, total: 5 } }, ...TASK_COUNTS }, async () => {
+    const v = await mountPanel();
+    // findAll walks the tree in document order, so the chip order here is the badge order on screen.
+    const orderOf = (entryAttr, runningAttr, queuedAttr) => {
+      const entry = findAll(v.tree, (n) => n.props[entryAttr] !== undefined)[0];
+      assert.ok(entry, `${entryAttr} exists`);
+      const chips = findAll(entry, (n) => n.props[runningAttr] !== undefined || n.props[queuedAttr] !== undefined);
+      return chips.map((c) => (c.props[runningAttr] !== undefined ? 'running' : 'queued'));
+    };
+    // Tasks sets the convention: the in-flight badge comes first. (The Projects tile no longer uses
+    // needs count badges — issue #69 replaced them with the 待审核 PR badge, covered by its own tests.)
+    assert.deepEqual(orderOf('data-dsh-bots-tasks-entry', 'data-dsh-bots-task-running-count', 'data-dsh-bots-task-queued-count'), ['running', 'queued']);
+    // Requests must match: 正在开发 before 待办, in both languages (the order is language-independent).
+    assert.deepEqual(orderOf('data-dsh-bots-needs-entry', 'data-dsh-bots-need-working-count', 'data-dsh-bots-need-todo-count'), ['running', 'queued'], 'the Requests tile leads with the running badge, like Projects and Tasks');
     v.hooks.runCleanups();
   });
 });
@@ -4559,6 +4610,78 @@ test('board filters: a period is whole days of your calendar, days picked by han
   }
 });
 
+test('board status filter: one column at a time, combined with the words, and the count matches the list', async () => {
+  const { v, asked } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs') return null;
+    let items = NEEDS;
+    const want = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
+    if (want.length) items = items.filter((r) => want.includes(r.status));
+    const q = (url.searchParams.get('q') ?? '').toLowerCase();
+    if (q) items = items.filter((r) => `${r.ref ?? ''} ${r.title}`.toLowerCase().includes(q));
+    return { items, next_offset: null };
+  });
+  const chip = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-board-status'] === id)[0];
+  const groups = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need-group']).map((n) => n.props['data-dsh-bots-need-group']);
+  const matchCount = () => findAll(v.tree, (n) => n.props['data-dsh-bots-board-matches'] !== undefined)[0].props['data-dsh-bots-board-matches'];
+  assert.equal(chip('all').props['data-active'], true, 'no status picked at first');
+  assert.deepEqual(groups(), ['todo', 'working', 'needs', 'done', 'stopped']);
+  // Pick In progress: the host narrows to working, only that column is shown, and the number equals the cards there.
+  click(v.tree, 'data-dsh-bots-board-status', 'working');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', status: 'working' });
+  assert.deepEqual(groups(), ['working']);
+  assert.equal(matchCount(), 1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need'] === 'nworking1').length, 1);
+  // Words combine with the status: both reach the host together.
+  findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'pricing' } });
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'working' });
+  assert.equal(matchCount(), 1);
+  // Waiting for you maps to the host's waiting + failed cards.
+  click(v.tree, 'data-dsh-bots-board-status', 'needs');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'waiting,failed' });
+  // Paused, canceled and dropped share the folded group.
+  click(v.tree, 'data-dsh-bots-board-status', 'stopped');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'stopped,canceled,paused' });
+  // Clear drops the status and the words together.
+  click(v.tree, 'data-dsh-bots-board-clear');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300' });
+  assert.equal(chip('all').props['data-active'], true);
+  v.hooks.runCleanups();
+});
+
+test('board count: the number beside the filters follows the cards actually listed through search and status', async () => {
+  const { v, asked } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs') return null;
+    let items = NEEDS;
+    const want = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
+    if (want.length) items = items.filter((r) => want.includes(r.status));
+    const q = (url.searchParams.get('q') ?? '').toLowerCase();
+    if (q) items = items.filter((r) => `${r.ref ?? ''} ${r.title}`.toLowerCase().includes(q));
+    return { items, next_offset: null };
+  });
+  const count = () => findAll(v.tree, (n) => n.props['data-dsh-bots-board-count'] !== undefined)[0].props['data-dsh-bots-board-count'];
+  const shown = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need'] !== undefined).length;
+  assert.equal(count(), NEEDS.length, 'every card counts with no filter');
+  // The one paused card is folded away, so four sit on the columns; the total still counts it.
+  assert.equal(shown(), NEEDS.length - 1);
+  // Words narrow both the list and the number.
+  findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'pricing' } });
+  await v.rerender();
+  assert.equal(count(), 2, 'two cards have pricing in the title');
+  assert.equal(shown(), count(), 'the number equals the cards actually listed');
+  // A status combines, and the number follows again.
+  click(v.tree, 'data-dsh-bots-board-status', 'working');
+  await v.rerender();
+  assert.equal(count(), 1);
+  assert.equal(shown(), count());
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'working' });
+  v.hooks.runCleanups();
+});
+
 test('board archive: Archived lists the cards put away, page by page, searched like the board; Restore and the card\'s page post to their routes', async () => {
   const card = (id, title, over = {}) => ({ id, title, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: Date.now() - 40 * 24 * 60 * MIN, updatedAt: Date.now() - 30 * 24 * 60 * MIN, archivedAt: Date.now() - 20 * 24 * 60 * MIN, ...over });
   const shelf = [card('narchive01', 'Quote for Berlin'), card('narchive02', 'Old logo', { status: 'stopped' }), card('narchive03', 'Spring newsletter')];
@@ -4621,19 +4744,23 @@ test('board archive: Archived lists the cards put away, page by page, searched l
   v.hooks.runCleanups();
 });
 
-test('board order: Done, the dropped cards and Archived go by when a card finished, not by its last change; the other columns by their last change', async () => {
+test('board order: every column and Archived list cards by number, then by when they were filed', async () => {
   const ago = (min) => Date.now() - min * MIN;
-  const card = (id, status, changed, over = {}) => ({ id, title: `Card ${id}`, status, done: 0, total: 1, bots: ['bot-b'], createdAt: ago(600), updatedAt: ago(changed), ...over });
+  const card = (id, status, number, over = {}) => ({
+    id, title: `Card ${id}`,
+    ...(number ? { ref: `OPC-${number}`, number, projectId: 'pjopc00001' } : {}),
+    status, done: 0, total: 1, bots: ['bot-b'],
+    createdAt: ago(600 - (number ?? 0)), updatedAt: ago(number ?? 0),
+    ...over,
+  });
   const board = [
-    // Done long ago, its tasks archived since: the latest change of all, and still the last to show.
-    card('ndoneold1', 'done', 1, { endedAt: ago(300), finishedAt: ago(300) }),
-    card('ndonenew1', 'done', 30, { endedAt: ago(30), finishedAt: ago(30) }),
-    // Answered by the dispatcher itself, no task: when it was marked done; renamed after.
+    card('ndoneold1', 'done', 3, { endedAt: ago(300), finishedAt: ago(300) }),
+    card('ndonenew1', 'done', 1, { endedAt: ago(30), finishedAt: ago(30) }),
     card('ndonetold', 'done', 2, { closed: { at: ago(100), by: 'dispatcher', outcome: 'done' }, finishedAt: ago(100) }),
-    card('nstopold1', 'stopped', 1, { closed: { at: ago(200), by: 'user' }, finishedAt: ago(200) }),
-    card('nstopnew1', 'stopped', 50, { closed: { at: ago(50), by: 'user' }, finishedAt: ago(50) }),
-    card('nworkold1', 'working', 40),
-    card('nworknew1', 'working', 3),
+    card('nstopold1', 'stopped', 2, { closed: { at: ago(200), by: 'user' }, finishedAt: ago(200) }),
+    card('nstopnew1', 'stopped', 1, { closed: { at: ago(50), by: 'user' }, finishedAt: ago(50) }),
+    card('nworkold1', 'working', 2),
+    card('nworknew1', 'working', 1),
   ];
   const { v } = await openBoard((url) => (url.pathname === '/__dsh_bots/needs' ? { items: url.searchParams.get('archived') ? board.filter((r) => r.status !== 'working') : board, next_offset: null } : null));
   // Read again (the words narrow nothing here).
@@ -4641,21 +4768,28 @@ test('board order: Done, the dropped cards and Archived go by when a card finish
   await v.rerender();
   const cards = (root) => findAll(root, (n) => n.props['data-dsh-bots-need']).map((n) => n.props['data-dsh-bots-need']);
   const group = (id) => cards(findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === id)[0]);
-  assert.deepEqual(group('done'), ['ndonenew1', 'ndonetold', 'ndoneold1']);
-  assert.deepEqual(group('working'), ['nworknew1', 'nworkold1']);
+  assert.deepEqual(group('done'), ['ndonenew1', 'ndonetold', 'ndoneold1'], 'done cards go by number 1, 2, 3');
+  assert.deepEqual(group('working'), ['nworknew1', 'nworkold1'], 'so do the live ones');
   click(v.tree, 'data-dsh-bots-needs-stopped');
   await v.rerender();
-  assert.deepEqual(group('stopped'), ['nstopnew1', 'nstopold1']);
-  // An older host gives no `finishedAt`: when its tasks ended, else its last change.
-  board.splice(0, board.length, card('nolddone1', 'done', 1, { endedAt: ago(300) }), card('nolddone2', 'done', 30, { endedAt: ago(30) }), card('nolddone3', 'done', 10));
+  assert.deepEqual(group('stopped'), ['nstopnew1', 'nstopold1'], 'and the dropped ones');
+  // Cards with no number go by when they were filed, not by their last change.
+  board.splice(0, board.length,
+    card('nolddone1', 'done', null, { createdAt: ago(300), updatedAt: ago(1), endedAt: ago(300), finishedAt: ago(300) }),
+    card('nolddone2', 'done', null, { createdAt: ago(200), updatedAt: ago(30), endedAt: ago(30), finishedAt: ago(30) }),
+    card('nolddone3', 'done', null, { createdAt: ago(100), updatedAt: ago(10) }),
+  );
   findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'cards' } });
   await v.rerender();
-  assert.deepEqual(group('done'), ['nolddone3', 'nolddone2', 'nolddone1']);
-  // Archived: the same order.
-  board.splice(0, board.length, card('narchold1', 'done', 1, { finishedAt: ago(300), archivedAt: ago(5) }), card('narchnew1', 'stopped', 20, { finishedAt: ago(20), archivedAt: ago(10) }));
+  assert.deepEqual(group('done'), ['nolddone1', 'nolddone2', 'nolddone3'], 'filed first, first shown');
+  // Archived: the same order, by number.
+  board.splice(0, board.length,
+    card('narchold1', 'done', 2, { finishedAt: ago(300), archivedAt: ago(5) }),
+    card('narchnew1', 'stopped', 1, { finishedAt: ago(20), archivedAt: ago(10) }),
+  );
   click(v.tree, 'data-dsh-bots-board-archived', 'off');
   await v.rerender();
-  assert.deepEqual(cards(findAll(v.tree, (n) => n.props['data-dsh-bots-board-archive'] !== undefined)[0]), ['narchnew1', 'narchold1']);
+  assert.deepEqual(cards(findAll(v.tree, (n) => n.props['data-dsh-bots-board-archive'] !== undefined)[0]), ['narchnew1', 'narchold1'], 'OPC-1 before OPC-2');
   v.hooks.runCleanups();
 });
 
@@ -6395,6 +6529,86 @@ test('need detail: a PR awaiting the dispatcher’s review has no 通过审核 b
   });
 });
 
+/** Like openView, but the GET /needs list returns `items`, so rendered card order can be asserted. */
+async function openViewWithNeeds(attr, items) {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    const isList = path.startsWith('/__dsh_bots/needs') && !/^\/__dsh_bots\/needs\/[^/?]+/.test(path);
+    if (isList && init?.method !== 'POST') return { ok: true, json: async () => ({ items, next_offset: null }) };
+    return base(url, init);
+  };
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  findAll(tree, (n) => n.props[attr])[0].props.onClick();
+  await rerender();
+  return { hooks, seen, get tree() { return tree; }, rerender, restore: () => { globalThis.fetch = base; } };
+}
+
+test('projects view: its need list is ordered by card number, not by last change', async () => {
+  const one = { ...NEEDS.find((n) => n.id === 'ntodo0001'), updatedAt: Date.now() };
+  const two = { ...NEEDS.find((n) => n.id === 'nworking1'), updatedAt: Date.now() - 100000 };
+  const v = await openViewWithNeeds('data-dsh-bots-projects-entry', [one, two]);
+  const order = findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']);
+  assert.deepEqual(order, ['nworking1', 'ntodo0001'], 'OPC-1 leads even though OPC-2 was changed last');
+  v.restore();
+  v.hooks.runCleanups();
+});
+
+test('requests: a board column lists cards by number, not by last change', async () => {
+  const t = Date.now();
+  const card = (id, number, updatedAt) => ({ id, title: id, ref: `OPC-${number}`, number, projectId: 'pjopc00001', status: 'todo', done: 0, total: 0, bots: [], createdAt: 1, updatedAt });
+  const items = [card('n3', 3, t - 1000), card('n1', 1, t), card('n2', 2, t - 2000)];
+  const v = await openViewWithNeeds('data-dsh-bots-needs-entry', items);
+  const todo = findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'todo')[0];
+  const order = findAll(todo, (n) => n.props['data-dsh-bots-need']).map((n) => n.props['data-dsh-bots-need']);
+  assert.deepEqual(order, ['n1', 'n2', 'n3'], '1, 2, 3 even though 1 was changed last');
+  v.restore();
+  v.hooks.runCleanups();
+});
+
+test('projects view: 「New need」 in a project files a card under it through the board form', async () => {
+  const v = await openView('data-dsh-bots-projects-entry');
+  const button = findAll(v.tree, (n) => n.props['data-dsh-bots-project-new-need'] === 'pjopc00001');
+  assert.equal(button.length, 1, 'the project panel has a new-need button');
+  assert.match(collect(button[0]).join(' '), /New need/, 'English wording');
+  assert.match(source, /projectNewNeed: '新建需求'/, 'Chinese wording');
+  // Clicking it opens the board's card form, already filed under the project on screen.
+  click(v.tree, 'data-dsh-bots-project-new-need', 'pjopc00001');
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-card-project'])[0].props.value, 'pjopc00001');
+  findAll(v.tree, (n) => n.props['data-dsh-bots-card-title'])[0].props.onChange({ target: { value: 'From the project panel' } });
+  await v.rerender(1);
+  // The mock GET now reports the newly filed card: the panel must re-read it after the form closes.
+  const filed = { id: 'nnew00001', title: 'From the project panel', ref: 'OPC-3', projectId: 'pjopc00001', number: 3, status: 'todo', done: 0, total: 0, bots: [], via: 'board', createdAt: Date.now(), updatedAt: Date.now() };
+  NEEDS.push(filed);
+  try {
+    click(v.tree, 'data-dsh-bots-card-later');
+    await v.rerender();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/needs/create')).body, { title: 'From the project panel', description: '', projectId: 'pjopc00001', assignee: '', start: false });
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-card-title']).length, 0, 'the form closed');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-new-need'] === 'pjopc00001').length, 1, 'the project panel is back');
+    assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need'] === 'nnew00001').length, 'the filed card shows in the project');
+  } finally {
+    NEEDS.splice(NEEDS.indexOf(filed), 1);
+  }
+  v.hooks.runCleanups();
+});
+
 test('projects view: a project is created, changed and removed from the view; removal only unfiles its cards', async () => {
   const v = await openView('data-dsh-bots-projects-entry');
   const field = (attr) => findAll(v.tree, (n) => n.props[attr])[0];
@@ -6985,5 +7199,277 @@ test('profile Optimize: Regenerate asks again, and a model error shows a toast i
   } finally {
     globalThis.fetch = base;
     v.restore();
+  }
+});
+
+// --- view-switch performance (issue #71): a cached response must survive unmount/remount --------
+
+test('perf: switching away and back to Tasks keeps the list on the first frame without refetching', async () => {
+  const v = await openView('data-dsh-bots-tasks-entry');
+  const base = globalThis.fetch;
+  const gets = [];
+  globalThis.fetch = (url, init) => {
+    if (init?.method !== 'POST') gets.push(String(url));
+    return base(url, init);
+  };
+  assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-task']).length > 0, 'the task list is shown before switching');
+
+  click(v.tree, 'data-dsh-bots-projects-entry');
+  await v.rerender(2);
+  const beforeBack = gets.length;
+
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  v.hooks.rewind();
+  const firstFrame = v.panel({});
+  const instant = findAll(firstFrame, (n) => n.props['data-dsh-bots-task']).length > 0;
+  await v.rerender(2);
+  const added = gets.slice(beforeBack);
+
+  console.log('[perf baseline][Tasks switch-back] extra GETs:', added.length, added, '| list on first frame:', instant);
+  assert.equal(instant, true, 'the task list is present on the first frame after switching back');
+  assert.equal(added.length, 0, 'switching back must not re-fetch the ticket list');
+  v.hooks.runCleanups();
+});
+
+test('perf: reopening a project reuses its needs/tasks responses instead of re-pulling them', async () => {
+  const v = await openView('data-dsh-bots-projects-entry');
+  const base = globalThis.fetch;
+  const gets = [];
+  globalThis.fetch = (url, init) => {
+    if (init?.method !== 'POST') gets.push(String(url));
+    return base(url, init);
+  };
+
+  click(v.tree, 'data-dsh-bots-project', 'pjopc00001');
+  await v.rerender(2);
+  // Leave via the rail (the other view's own fetches are not counted), then come back.
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender(2);
+  const before = gets.length;
+  click(v.tree, 'data-dsh-bots-projects-entry');
+  await v.rerender(2);
+  const added = gets.slice(before);
+
+  console.log('[perf baseline][project reopen] extra GETs:', added.length, added);
+  assert.equal(added.length, 0, 'reopening a project must not re-fetch its cards and tasks');
+  v.hooks.runCleanups();
+});
+
+test('perf: switching away and back to Chat keeps messages on the first frame without refetching', async () => {
+  const v = await openTab('chat', 'bot-b');
+  const base = globalThis.fetch;
+  const gets = [];
+  globalThis.fetch = (url, init) => {
+    if (init?.method !== 'POST') gets.push(String(url));
+    return base(url, init);
+  };
+  const countMsgs = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-msg']).length;
+  assert.ok(countMsgs(v.tree) > 0, 'messages are shown before switching');
+
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender(2);
+  const beforeBack = gets.length;
+
+  click(v.tree, 'data-dsh-bots-row', 'bot-b');
+  await v.rerender(1);
+  v.hooks.rewind();
+  const firstFrame = v.panel({});
+  const instant = countMsgs(firstFrame) > 0;
+  await v.rerender(2);
+  const added = gets.slice(beforeBack);
+
+  console.log('[perf][Chat switch-back] extra GETs:', added.length, added, '| messages on first frame:', instant);
+  assert.equal(instant, true, 'messages are present on the first frame after switching back');
+  assert.equal(added.length, 0, 'switching back must not re-fetch the message list');
+  v.hooks.runCleanups();
+});
+
+// ==== independent verification of issue #71 by @tester, merged in ================================
+// The three perf tests above cover the speed goal; these cover what they do not: fresh data on a
+// user-driven query change, cache refresh after a write, and TTL expiry (a too-sticky cache would
+// pass the perf tests while serving stale data).
+
+test('VERIFY #71-A: a user-driven search change refetches and shows fresh data, not the cached list', async () => {
+  const { v, gets, asked } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs') return null;
+    const q = url.searchParams.get('q');
+    return { items: q === 'zzz-no-match' ? [] : NEEDS, next_offset: null };
+  });
+  const cardCount = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need'] !== undefined).length;
+  assert.ok(cardCount() > 0, 'the initial list is shown');
+  const before = gets.filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+
+  findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0]
+    .props.onChange({ target: { value: 'zzz-no-match' } });
+  await v.rerender(2);
+
+  const after = gets.filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+  assert.ok(after > before, 'changing the search must issue a new GET (never serve cached data for a new query)');
+  assert.equal(asked().q, 'zzz-no-match');
+  const matches = findAll(v.tree, (n) => n.props['data-dsh-bots-board-matches'] !== undefined)[0];
+  assert.equal(matches.props['data-dsh-bots-board-matches'], 0, 'the fresh (empty) result is shown, not the cached cards');
+  v.hooks.runCleanups();
+});
+
+test('VERIFY #71-B: a write (restore) refreshes the cache; switch-back first frame shows the post-write data', async () => {
+  const mk = (id) => ({ id, title: `Card ${id}`, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: Date.now() - 40 * MIN, updatedAt: Date.now() - 30 * MIN, archivedAt: Date.now() - 20 * MIN });
+  let shelf = [mk('nx1'), mk('nx2')];
+  let serverSide = 'postwrite';
+  const { v, gets } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs' || url.searchParams.get('archived') !== '1') return null;
+    // 'newer' is a server change the cache has NOT seen: switch-back must show the cached post-write
+    // answer on its first frame, proving the write refreshed the cache (not left it stale).
+    return { items: serverSide === 'newer' ? [...shelf, mk('nx3')] : shelf, next_offset: null };
+  });
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === 'POST' && String(url).includes('/unarchive')) shelf = shelf.filter((x) => x.id !== 'nx2');
+    return base(url, init);
+  };
+  click(v.tree, 'data-dsh-bots-board-archived', 'off');
+  await v.rerender(2);
+  const ids = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need']).map((n) => n.props['data-dsh-bots-need']).filter((x) => x.startsWith('nx'));
+  assert.deepEqual(ids(), ['nx1', 'nx2'], 'both archived cards shown before the write');
+
+  const before = gets.filter((u) => u.includes('archived=1')).length;
+  click(v.tree, 'data-dsh-bots-need-restore', 'nx2');
+  await v.rerender(2);
+  const after = gets.filter((u) => u.includes('archived=1')).length;
+  assert.ok(after > before, 'the write triggers a reload GET');
+  assert.deepEqual(ids(), ['nx1'], 'the restored card disappears at once (no stale data)');
+
+  serverSide = 'newer';
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender(2);
+  click(v.tree, 'data-dsh-bots-needs-entry');
+  await v.rerender(2);
+  v.hooks.rewind();
+  const first = v.panel({});
+  const firstIds = findAll(first, (n) => n.props['data-dsh-bots-need']).map((n) => n.props['data-dsh-bots-need']).filter((x) => x.startsWith('nx'));
+  assert.deepEqual(firstIds, ['nx1'], 'first frame shows the post-write cached list, not the pre-write list or an un-seen newer answer');
+  v.hooks.runCleanups();
+});
+
+test('VERIFY #71-C: the 8s list cache expires and a remount refetches', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const { v, gets } = await openBoard((url) => {
+      if (url.pathname !== '/__dsh_bots/needs') return null;
+      return { items: [{ id: 'nr', title: 'Round', status: 'todo', createdAt: clock, updatedAt: clock }], next_offset: null };
+    });
+    const needGets = () => gets.filter((u) => u.startsWith('/__dsh_bots/needs?'));
+    const n0 = needGets().length;
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-needs-entry');
+    await v.rerender(2);
+    assert.equal(needGets().length, n0, 'within TTL the switch-back uses the cache (0 new GET)');
+    clock += 9_000;
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-needs-entry');
+    await v.rerender(2);
+    assert.ok(needGets().length > n0, 'after the 8s TTL expires the switch-back refetches');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('VERIFY #71-D: the chat cache expires at 8s like the list cache and a remount refetches', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const v = await openTab('chat', 'bot-b');
+    const base = globalThis.fetch;
+    const gets = [];
+    globalThis.fetch = (url, init) => { if (init?.method !== 'POST') gets.push(String(url)); return base(url, init); };
+    const mGets = () => gets.filter((u) => u.includes('/messages'));
+    const n0 = mGets().length;
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    await v.rerender(2);
+    assert.equal(mGets().length, n0, 'within 8s the chat switch-back reuses the cache (0 new GET)');
+    clock += 9_000;
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    await v.rerender(2);
+    assert.ok(mGets().length > n0, 'after 8s the chat switch-back refetches messages');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+// ==== issue #82: the "intermittent" lag is the 8s cache expiring while a view is unmounted ==========
+// A view switch unmounts/remounts the component, so `changed` is always false on the way back. When
+// the TTL has lapsed, the cache hit is null and the first frame is blank until the network answers —
+// that is the intermittent wait. The stale answer must still paint the first frame while a GET runs.
+test('VERIFY #82-A: an expired list cache still paints cards on the first frame of a switch-back', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const { v, gets } = await openBoard((url) => {
+      if (url.pathname !== '/__dsh_bots/needs') return null;
+      return { items: [{ id: 'nr', title: 'Round', status: 'todo', createdAt: clock, updatedAt: clock }], next_offset: null };
+    });
+    const cards = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-need'] !== undefined).length;
+    const needGets = () => gets.filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+    assert.ok(cards(v.tree) > 0, 'cards are shown before switching away');
+
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    clock += 9_000; // the 8s TTL lapses while Needs is unmounted
+    const before = needGets();
+    click(v.tree, 'data-dsh-bots-needs-entry');
+    v.hooks.rewind();
+    const firstFrame = v.panel({});
+    const firstCards = cards(firstFrame);
+    await v.rerender(2);
+    const refetched = needGets() > before;
+    console.log('[perf #82][expired cache switch-back] first-frame cards:', firstCards, '| refetch:', refetched);
+    assert.ok(firstCards > 0, 'the stale cached cards must paint the first frame instead of a blank loading state');
+    assert.ok(refetched, 'the expired cache must still be refreshed in the background');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('VERIFY #82-B: an expired chat cache still paints messages on the first frame of a switch-back', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const v = await openTab('chat', 'bot-b');
+    const base = globalThis.fetch;
+    const gets = [];
+    globalThis.fetch = (url, init) => { if (init?.method !== 'POST') gets.push(String(url)); return base(url, init); };
+    const countMsgs = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-msg']).length;
+    const mGets = () => gets.filter((u) => u.includes('/messages')).length;
+    assert.ok(countMsgs(v.tree) > 0, 'messages shown before switching away');
+
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    clock += 9_000; // the 8s TTL lapses while Chat is unmounted
+    const before = mGets();
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    v.hooks.rewind();
+    const firstFrame = v.panel({});
+    const firstMsgs = countMsgs(firstFrame);
+    await v.rerender(2);
+    const refetched = mGets() > before;
+    console.log('[perf #82][expired chat cache switch-back] first-frame messages:', firstMsgs, '| refetch:', refetched);
+    assert.ok(firstMsgs > 0, 'the stale cached messages must paint the first frame instead of a blank loading state');
+    assert.ok(refetched, 'the expired chat cache must still be refreshed in the background');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
   }
 });
