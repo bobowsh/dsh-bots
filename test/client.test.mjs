@@ -7042,3 +7042,207 @@ test('profile Optimize: Regenerate asks again, and a model error shows a toast i
     v.restore();
   }
 });
+
+// --- view-switch performance (issue #71): a cached response must survive unmount/remount --------
+
+test('perf: switching away and back to Tasks keeps the list on the first frame without refetching', async () => {
+  const v = await openView('data-dsh-bots-tasks-entry');
+  const base = globalThis.fetch;
+  const gets = [];
+  globalThis.fetch = (url, init) => {
+    if (init?.method !== 'POST') gets.push(String(url));
+    return base(url, init);
+  };
+  assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-task']).length > 0, 'the task list is shown before switching');
+
+  click(v.tree, 'data-dsh-bots-projects-entry');
+  await v.rerender(2);
+  const beforeBack = gets.length;
+
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  v.hooks.rewind();
+  const firstFrame = v.panel({});
+  const instant = findAll(firstFrame, (n) => n.props['data-dsh-bots-task']).length > 0;
+  await v.rerender(2);
+  const added = gets.slice(beforeBack);
+
+  console.log('[perf baseline][Tasks switch-back] extra GETs:', added.length, added, '| list on first frame:', instant);
+  assert.equal(instant, true, 'the task list is present on the first frame after switching back');
+  assert.equal(added.length, 0, 'switching back must not re-fetch the ticket list');
+  v.hooks.runCleanups();
+});
+
+test('perf: reopening a project reuses its needs/tasks responses instead of re-pulling them', async () => {
+  const v = await openView('data-dsh-bots-projects-entry');
+  const base = globalThis.fetch;
+  const gets = [];
+  globalThis.fetch = (url, init) => {
+    if (init?.method !== 'POST') gets.push(String(url));
+    return base(url, init);
+  };
+
+  click(v.tree, 'data-dsh-bots-project', 'pjopc00001');
+  await v.rerender(2);
+  // Leave via the rail (the other view's own fetches are not counted), then come back.
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender(2);
+  const before = gets.length;
+  click(v.tree, 'data-dsh-bots-projects-entry');
+  await v.rerender(2);
+  const added = gets.slice(before);
+
+  console.log('[perf baseline][project reopen] extra GETs:', added.length, added);
+  assert.equal(added.length, 0, 'reopening a project must not re-fetch its cards and tasks');
+  v.hooks.runCleanups();
+});
+
+test('perf: switching away and back to Chat keeps messages on the first frame without refetching', async () => {
+  const v = await openTab('chat', 'bot-b');
+  const base = globalThis.fetch;
+  const gets = [];
+  globalThis.fetch = (url, init) => {
+    if (init?.method !== 'POST') gets.push(String(url));
+    return base(url, init);
+  };
+  const countMsgs = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-msg']).length;
+  assert.ok(countMsgs(v.tree) > 0, 'messages are shown before switching');
+
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender(2);
+  const beforeBack = gets.length;
+
+  click(v.tree, 'data-dsh-bots-row', 'bot-b');
+  await v.rerender(1);
+  v.hooks.rewind();
+  const firstFrame = v.panel({});
+  const instant = countMsgs(firstFrame) > 0;
+  await v.rerender(2);
+  const added = gets.slice(beforeBack);
+
+  console.log('[perf][Chat switch-back] extra GETs:', added.length, added, '| messages on first frame:', instant);
+  assert.equal(instant, true, 'messages are present on the first frame after switching back');
+  assert.equal(added.length, 0, 'switching back must not re-fetch the message list');
+  v.hooks.runCleanups();
+});
+
+// ==== independent verification of issue #71 by @tester, merged in ================================
+// The three perf tests above cover the speed goal; these cover what they do not: fresh data on a
+// user-driven query change, cache refresh after a write, and TTL expiry (a too-sticky cache would
+// pass the perf tests while serving stale data).
+
+test('VERIFY #71-A: a user-driven search change refetches and shows fresh data, not the cached list', async () => {
+  const { v, gets, asked } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs') return null;
+    const q = url.searchParams.get('q');
+    return { items: q === 'zzz-no-match' ? [] : NEEDS, next_offset: null };
+  });
+  const cardCount = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need'] !== undefined).length;
+  assert.ok(cardCount() > 0, 'the initial list is shown');
+  const before = gets.filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+
+  findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0]
+    .props.onChange({ target: { value: 'zzz-no-match' } });
+  await v.rerender(2);
+
+  const after = gets.filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+  assert.ok(after > before, 'changing the search must issue a new GET (never serve cached data for a new query)');
+  assert.equal(asked().q, 'zzz-no-match');
+  const matches = findAll(v.tree, (n) => n.props['data-dsh-bots-board-matches'] !== undefined)[0];
+  assert.equal(matches.props['data-dsh-bots-board-matches'], 0, 'the fresh (empty) result is shown, not the cached cards');
+  v.hooks.runCleanups();
+});
+
+test('VERIFY #71-B: a write (restore) refreshes the cache; switch-back first frame shows the post-write data', async () => {
+  const mk = (id) => ({ id, title: `Card ${id}`, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: Date.now() - 40 * MIN, updatedAt: Date.now() - 30 * MIN, archivedAt: Date.now() - 20 * MIN });
+  let shelf = [mk('nx1'), mk('nx2')];
+  let serverSide = 'postwrite';
+  const { v, gets } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs' || url.searchParams.get('archived') !== '1') return null;
+    // 'newer' is a server change the cache has NOT seen: switch-back must show the cached post-write
+    // answer on its first frame, proving the write refreshed the cache (not left it stale).
+    return { items: serverSide === 'newer' ? [...shelf, mk('nx3')] : shelf, next_offset: null };
+  });
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    if (init?.method === 'POST' && String(url).includes('/unarchive')) shelf = shelf.filter((x) => x.id !== 'nx2');
+    return base(url, init);
+  };
+  click(v.tree, 'data-dsh-bots-board-archived', 'off');
+  await v.rerender(2);
+  const ids = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need']).map((n) => n.props['data-dsh-bots-need']).filter((x) => x.startsWith('nx'));
+  assert.deepEqual(ids(), ['nx1', 'nx2'], 'both archived cards shown before the write');
+
+  const before = gets.filter((u) => u.includes('archived=1')).length;
+  click(v.tree, 'data-dsh-bots-need-restore', 'nx2');
+  await v.rerender(2);
+  const after = gets.filter((u) => u.includes('archived=1')).length;
+  assert.ok(after > before, 'the write triggers a reload GET');
+  assert.deepEqual(ids(), ['nx1'], 'the restored card disappears at once (no stale data)');
+
+  serverSide = 'newer';
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender(2);
+  click(v.tree, 'data-dsh-bots-needs-entry');
+  await v.rerender(2);
+  v.hooks.rewind();
+  const first = v.panel({});
+  const firstIds = findAll(first, (n) => n.props['data-dsh-bots-need']).map((n) => n.props['data-dsh-bots-need']).filter((x) => x.startsWith('nx'));
+  assert.deepEqual(firstIds, ['nx1'], 'first frame shows the post-write cached list, not the pre-write list or an un-seen newer answer');
+  v.hooks.runCleanups();
+});
+
+test('VERIFY #71-C: the 8s list cache expires and a remount refetches', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const { v, gets } = await openBoard((url) => {
+      if (url.pathname !== '/__dsh_bots/needs') return null;
+      return { items: [{ id: 'nr', title: 'Round', status: 'todo', createdAt: clock, updatedAt: clock }], next_offset: null };
+    });
+    const needGets = () => gets.filter((u) => u.startsWith('/__dsh_bots/needs?'));
+    const n0 = needGets().length;
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-needs-entry');
+    await v.rerender(2);
+    assert.equal(needGets().length, n0, 'within TTL the switch-back uses the cache (0 new GET)');
+    clock += 9_000;
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-needs-entry');
+    await v.rerender(2);
+    assert.ok(needGets().length > n0, 'after the 8s TTL expires the switch-back refetches');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('VERIFY #71-D: the chat cache expires at 8s like the list cache and a remount refetches', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const v = await openTab('chat', 'bot-b');
+    const base = globalThis.fetch;
+    const gets = [];
+    globalThis.fetch = (url, init) => { if (init?.method !== 'POST') gets.push(String(url)); return base(url, init); };
+    const mGets = () => gets.filter((u) => u.includes('/messages'));
+    const n0 = mGets().length;
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    await v.rerender(2);
+    assert.equal(mGets().length, n0, 'within 8s the chat switch-back reuses the cache (0 new GET)');
+    clock += 9_000;
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    await v.rerender(2);
+    assert.ok(mGets().length > n0, 'after 8s the chat switch-back refetches messages');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});

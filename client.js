@@ -183,6 +183,38 @@ window.__ModuleLoader__.load({
       liveTimer: null,
       liveInflight: null,
     };
+    // Issue #71: switching views unmounts and remounts list components. Keep each GET by its path for a
+    // short while so a fresh answer shows on the first frame and the mount-time fetch can be skipped.
+    // The normal poll still refreshes in the background; reload() always goes to the Host.
+    const responseCache = new Map(); // path -> { value, at }
+    const requestSerial = new Map(); // path -> newest request id, so a late old response cannot win
+    const CACHE_MS = 8_000; // a little over the 5s state poll, so quick switching around is free
+    const CACHE_LIMIT = 128;
+    function cachedResponse(path, maxAge = CACHE_MS) {
+      const hit = responseCache.get(path);
+      return hit && Date.now() - hit.at < maxAge ? hit.value : null;
+    }
+    function dropCached(path) {
+      responseCache.delete(path);
+      requestSerial.delete(path);
+    }
+    function rememberResponse(path, value) {
+      const now = Date.now();
+      // Paths with dynamic ids are unbounded over a session: drop stale entries, then the oldest ones.
+      if (responseCache.size > CACHE_LIMIT) {
+        for (const [k, v] of responseCache) if (now - v.at >= CACHE_MS) dropCached(k);
+        while (responseCache.size > CACHE_LIMIT) dropCached(responseCache.keys().next().value);
+      }
+      responseCache.set(path, { value, at: now });
+    }
+    function nextRequest(path) {
+      const n = (requestSerial.get(path) ?? 0) + 1;
+      requestSerial.set(path, n);
+      return n;
+    }
+    function isLatest(path, n) {
+      return requestSerial.get(path) === n;
+    }
     const notify = () => {
       for (const fn of [...store.subs]) {
         try {
@@ -1280,14 +1312,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       };
       return [toast, show];
     }
-    /** Run fn on an interval while mounted and visible; fn also runs at once. */
-    function usePoll(fn, ms, deps) {
+    /** Run fn on an interval while mounted and visible; fn also runs at once unless `immediate` is false (a cache hit). */
+    function usePoll(fn, ms, deps, immediate = true) {
       const ref = useRef(fn);
       ref.current = fn;
       useEffect(() => {
         let id = null;
         try {
-          void ref.current();
+          if (immediate) void ref.current();
           id = setInterval(() => {
             if (visible()) void ref.current();
           }, ms);
@@ -2787,35 +2819,53 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * and, per message with a thread, `threads[rootId]`, its summary (PLAN-0.10 §7.2). With `topic`, one
      * thread: its root and its replies.
      */
+    /** A message response as the view keeps it, with a signature that skips identical re-renders. */
+    function messagesData(r) {
+      // A Host of 0.9 called them topics.
+      const threads = r.threads && typeof r.threads === 'object' ? r.threads : r.topics && typeof r.topics === 'object' ? r.topics : {};
+      // Same messages in the same states and the same threads: keep what is shown (no re-render).
+      const sig = `${r.items.map((m) => `${m?.id}${m?.pending ? '~' : ''}${m?.movedTo ? `>${m.movedTo}` : ''}`).join(',')}|${JSON.stringify(threads)}`;
+      return { items: r.items, threads, sig };
+    }
     function useMessages(botId, active = true, topic = '') {
-      const [data, setData] = useState(null);
+      const path = `messages?limit=${topic ? 500 : 200}${botId ? `&bot=${encodeURIComponent(botId)}` : ''}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`;
+      const hit = cachedResponse(path);
+      const [data, setData] = useState(() => (hit && Array.isArray(hit.items) ? messagesData(hit) : null));
       const [failed, setFailed] = useState(false);
       const alive = useRef(true);
+      const shown = useRef(path);
+      const changed = shown.current !== path;
       useEffect(() => {
         alive.current = true;
-        setData(null);
+        if (shown.current !== path) {
+          // Another conversation: show its cached answer, if any, instead of the previous one's.
+          shown.current = path;
+          const cached = cachedResponse(path);
+          setData(cached && Array.isArray(cached.items) ? messagesData(cached) : null);
+        }
         return () => {
           alive.current = false;
         };
       }, [botId, topic]);
-      const load = () =>
-        Promise.resolve()
-          .then(() => getJson(`messages?limit=${topic ? 500 : 200}${botId ? `&bot=${encodeURIComponent(botId)}` : ''}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`))
+      const load = () => {
+        const mine = nextRequest(path);
+        return Promise.resolve()
+          .then(() => getJson(path))
           .then((r) => {
+            if (!isLatest(path, mine)) return;
+            if (r && Array.isArray(r.items) && shown.current === path) rememberResponse(path, r);
             if (!alive.current) return;
             if (r && Array.isArray(r.items)) {
               setFailed(false);
-              // A Host of 0.9 called them topics.
-              const threads = r.threads && typeof r.threads === 'object' ? r.threads : r.topics && typeof r.topics === 'object' ? r.topics : {};
-              // Same messages in the same states and the same threads: keep what is shown (no re-render).
-              const sig = `${r.items.map((m) => `${m?.id}${m?.pending ? '~' : ''}${m?.movedTo ? `>${m.movedTo}` : ''}`).join(',')}|${JSON.stringify(threads)}`;
-              setData((prev) => (prev && prev.sig === sig ? prev : { items: r.items, threads, sig }));
+              const next = messagesData(r);
+              setData((prev) => (prev && prev.sig === next.sig ? prev : next));
             } else setFailed(true);
           })
           .catch(() => {
-            if (alive.current) setFailed(true);
+            if (isLatest(path, mine) && alive.current) setFailed(true);
           });
-      usePoll(() => (active ? load() : undefined), CHAT_POLL_MS, [botId, active, topic]);
+      };
+      usePoll(() => (active ? load() : undefined), CHAT_POLL_MS, [botId, active, topic], !hit || changed);
       return { items: data ? data.items : null, threads: data ? data.threads : {}, failed, reload: load };
     }
 
@@ -10011,22 +10061,30 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     };
     /** A GET loaded now and every `ms` while shown (`ms` 0 = once). */
     function useJson(path, ms = 0) {
-      const [data, setData] = useState(null);
+      const hit = cachedResponse(path);
+      const [data, setData] = useState(() => hit);
       const [failed, setFailed] = useState(false);
       const alive = useRef(true);
       // The path asked for now: an answer to an earlier one (a search still being typed) is dropped.
       const current = useRef(path);
       current.current = path;
+      // A user-driven query change always asks the Host; only a remount onto the same path uses the cache.
+      const previous = useRef(path);
+      const changed = previous.current !== path;
+      previous.current = path;
       useEffect(() => {
         alive.current = true;
         return () => {
           alive.current = false;
         };
       }, []);
-      const load = () =>
-        Promise.resolve()
+      const load = () => {
+        const mine = nextRequest(path);
+        return Promise.resolve()
           .then(() => getJson(path))
           .then((r) => {
+            if (!isLatest(path, mine)) return; // a newer request for this path superseded this answer
+            if (r && r.ok !== false && current.current === path) rememberResponse(path, r);
             if (!alive.current || current.current !== path) return;
             if (r && r.ok !== false) {
               setData(r);
@@ -10034,9 +10092,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             } else setFailed(true);
           })
           .catch(() => {
-            if (alive.current) setFailed(true);
+            if (isLatest(path, mine) && alive.current) setFailed(true);
           });
-      usePoll(load, ms || 3_600_000, [path]);
+      };
+      usePoll(load, ms || 3_600_000, [path], !hit || changed);
       return { data, failed, reload: load };
     }
     /** A bot's colour for charts: its avatar colour. */
