@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPrSource, reviewDecision, prRow, PR_TTL_MS } from '../lib/prs.mjs';
+import { createPrSource, reviewDecision, prRow, closedIssueRefs, sameIssue, PR_TTL_MS } from '../lib/prs.mjs';
 
 const review = (login, state, at = '2026-12-10T00:00:00Z') => ({ state, submitted_at: at, user: { login } });
 const pr = (number, over = {}) => ({
@@ -45,6 +45,7 @@ test('prRow keeps the fields the panel needs, with a safe default decision', () 
     createdAt: '2026-12-01T00:00:00Z',
     updatedAt: '2026-12-10T00:00:00Z',
     comments: 2,
+    closes: [],
   });
 });
 
@@ -120,4 +121,93 @@ test('createPrSource.view: caches within the TTL, refreshes after it, and does n
   fail = false;
   await source.view(args);
   assert.equal(lists, 4, 'a failed answer is not cached, so the next poll retries');
+});
+
+// --- Issue #69 rewrite: a need is reviewed by merging the PR that closes its issue -----------------
+
+test('closedIssueRefs: reads only the issues a PR body actually closes', () => {
+  assert.deepEqual(closedIssueRefs('closes #69\nfixes bobowsh/dsh-bots#70 and resolves #71'), ['#69', 'bobowsh/dsh-bots#70', '#71']);
+  assert.deepEqual(closedIssueRefs('mentions #99 but never says it closes it'), []);
+  assert.deepEqual(closedIssueRefs(''), []);
+});
+
+test('sameIssue: a bare #N matches a need of any repo; a qualified ref must match the repo', () => {
+  assert.equal(sameIssue('bobowsh/dsh-bots#69', '#69'), true);
+  assert.equal(sameIssue('bobowsh/dsh-bots#69', 'BOBOWSH/DSH-BOTS#69'), true);
+  assert.equal(sameIssue('bobowsh/dsh-bots#69', 'other/repo#69'), false);
+  assert.equal(sameIssue('bobowsh/dsh-bots#69', '#70'), false);
+  assert.equal(sameIssue('', '#69'), false);
+});
+
+test('prRow keeps the issue refs its body closes, so the panel can match a need to its PR', () => {
+  assert.deepEqual(prRow(pr(9, { body: 'closes #69' })).closes, ['#69']);
+});
+
+test('createPrSource.merge: verifies the PR closes the need issue, then merges and closes the issue with the bound token', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init = {}) => {
+    seen.push({ url, method: init.method ?? 'GET', headers: init.headers, body: init.body });
+    if (/\/pulls\/81$/.test(url)) return json(pr(81, { body: 'closes #69', state: 'open', merged: false }));
+    if (/\/pulls\/81\/merge$/.test(url)) return json({ merged: true, sha: 'abc', message: 'Merged' });
+    if (/\/issues\/69$/.test(url)) return json({ number: 69, state: 'closed' });
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const source = createPrSource({ fetchImpl });
+  const result = await source.merge({ repo: 'acme/site', token: 'tok', apiBase: 'https://api.github.test/', number: 81, issueRefs: ['acme/site#69'] });
+  assert.equal(result.merged, true);
+  assert.equal(result.issue, 69);
+  assert.deepEqual(seen.map((s) => [s.method, s.url.replace('https://api.github.test/', '')]), [
+    ['GET', 'repos/acme/site/pulls/81'],
+    ['PUT', 'repos/acme/site/pulls/81/merge'],
+    ['PATCH', 'repos/acme/site/issues/69'],
+  ]);
+  assert.equal(seen[1].headers.authorization, 'Bearer tok', 'the merge uses the app token, never a client one');
+  assert.match(seen[1].body, /merge_method/);
+});
+
+test('createPrSource.merge: refuses a PR that does not close the need issue, before any write', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init = {}) => {
+    seen.push({ url, method: init.method ?? 'GET' });
+    if (/\/pulls\/81$/.test(url)) return json(pr(81, { body: 'closes #42' }));
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const source = createPrSource({ fetchImpl });
+  await assert.rejects(() => source.merge({ repo: 'acme/site', token: 'tok', number: 81, issueRefs: ['acme/site#69'] }), /does not close/);
+  assert.equal(seen.some((s) => s.method !== 'GET'), false, 'nothing was written on a mismatch');
+});
+
+test('createPrSource.merge: refuses a PR that is already merged or closed', async () => {
+  for (const over of [{ merged: true }, { state: 'closed' }]) {
+    const fetchImpl = async (url) => {
+      if (/\/pulls\/81$/.test(url)) return json(pr(81, { body: 'closes #69', ...over }));
+      throw new Error(`unexpected URL ${url}`);
+    };
+    const source = createPrSource({ fetchImpl });
+    await assert.rejects(() => source.merge({ repo: 'acme/site', token: 'tok', number: 81, issueRefs: ['#69'] }), /not open/);
+  }
+});
+
+test('createPrSource.merge: refuses an invalid PR number without any network call', async () => {
+  let calls = 0;
+  const source = createPrSource({ fetchImpl: async () => { calls += 1; throw new Error('should not be called'); } });
+  for (const number of [0, -1, 1.5, 'x', '']) await assert.rejects(() => source.merge({ repo: 'acme/site', token: 'tok', number, issueRefs: ['#69'] }), /PR number/);
+  assert.equal(calls, 0);
+});
+
+test('createPrSource: merge clears the cached PR list so the next poll drops the merged PR', async () => {
+  let lists = 0;
+  const fetchImpl = async (url) => {
+    if (/\?state=open/.test(String(url))) { lists += 1; return json([pr(81, { body: 'closes #69' })]); }
+    if (/\/pulls\/81\/reviews/.test(url)) return json([]);
+    if (/\/pulls\/81$/.test(url)) return json(pr(81, { body: 'closes #69', state: 'open' }));
+    if (/\/pulls\/81\/merge$/.test(url)) return json({ merged: true });
+    if (/\/issues\/69$/.test(url)) return json({ state: 'closed' });
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const source = createPrSource({ fetchImpl });
+  await source.view({ repo: 'acme/site', token: 'tok' });
+  await source.merge({ repo: 'acme/site', token: 'tok', number: 81, issueRefs: ['#69'] });
+  await source.view({ repo: 'acme/site', token: 'tok' });
+  assert.equal(lists, 2, 'the second poll refetches after a merge');
 });

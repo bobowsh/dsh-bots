@@ -402,9 +402,9 @@ const NEEDS = [
 // The projects cards are filed under (Bots 0.12), as GET /projects lists them.
 const PROJECTS = [{ id: 'pjopc00001', key: 'OPC', name: 'One-person company', brief: 'Ship weekly.', dir: '/Users/me/opc', branch: 'main', next: 3, counts: { todo: 1, working: 1, waiting: 0, done: 0, stopped: 0 } }];
 const PRS = [
-  { number: 41, title: 'Add the pricing page', url: 'https://github.com/acme/site/pull/41', author: 'forge', branch: 'feat/pricing', draft: false, merged: false, review: 'approved', createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z', comments: 3 },
-  { number: 42, title: 'Fix the login bug', url: 'https://github.com/acme/site/pull/42', author: 'scout', branch: 'fix/login', draft: false, merged: false, review: 'pending', createdAt: '2026-12-02T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z', comments: 1 },
-  { number: 43, title: 'Tidy the README', url: 'https://github.com/acme/site/pull/43', author: 'forge', branch: 'docs/readme', draft: true, merged: false, review: 'changes-requested', createdAt: '2026-12-03T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z', comments: 5 },
+  { number: 41, title: 'Add the pricing page', url: 'https://github.com/acme/site/pull/41', author: 'forge', branch: 'feat/pricing', draft: false, merged: false, review: 'approved', closes: ['acme/site#41'], atlasApproved: true, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z', comments: 3 },
+  { number: 42, title: 'Fix the login bug', url: 'https://github.com/acme/site/pull/42', author: 'scout', branch: 'fix/login', draft: false, merged: false, review: 'pending', closes: ['#42'], atlasApproved: false, createdAt: '2026-12-02T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z', comments: 1 },
+  { number: 43, title: 'Tidy the README', url: 'https://github.com/acme/site/pull/43', author: 'forge', branch: 'docs/readme', draft: true, merged: false, review: 'changes-requested', closes: ['#43'], atlasApproved: true, createdAt: '2026-12-03T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z', comments: 5 },
 ];
 const NEED_DETAIL = {
   nwaiting1: {
@@ -415,10 +415,20 @@ const NEED_DETAIL = {
     tickets: [{ ...TICKETS[1], sessionId: 'ticket-tquestion' }],
   },
   ndone0001: { asks: [{ at: Date.now() - 200 * MIN, text: 'How did we do this week?' }], results: [{ at: Date.now() - 60 * MIN, botId: 'bot-b', ticket: 'tdone0001', text: 'Revenue up **12%**.' }], tickets: [TICKETS[5]] },
+  nworking1: {
+    asks: [{ at: Date.now() - 90 * MIN, text: 'Compare Q3 pricing' }],
+    results: [],
+    // 开发 / 测试 / 审查 各轮汇报（issue #69）.
+    reports: [
+      { at: Date.now() - 80 * MIN, botId: 'bot-b', ticket: 'tworking1', status: 'progress', text: '开发：初版抓取脚本已经写好。' },
+      { at: Date.now() - 70 * MIN, botId: 'bot-c', ticket: 'tworking1', status: 'done', text: '测试：12 项全部通过。' },
+    ],
+    tickets: [TICKETS[0]],
+  },
   ntodo0001: { description: 'Three tiers, yearly toggle.', asks: [{ at: Date.now() - 9 * 24 * 60 * MIN, text: 'Pricing page\n\nThree tiers, yearly toggle.', via: 'board' }], results: [], tickets: [] },
 };
 const needView = (id) => {
-  const row = NEEDS.find((r) => r.id === id);
+  const row = (STATE.needRows ?? NEEDS).find((r) => r.id === id);
   return row ? { asks: [], results: [], tickets: [], ...row, ...(NEED_DETAIL[id] ?? {}) } : null;
 };
 // Everything said about a request, oldest first (GET needs/<ref>/history).
@@ -477,7 +487,7 @@ function mockFetch(posts = []) {
       const view = needView(decodeURIComponent(path.slice('/__dsh_bots/needs/'.length).split('?')[0]));
       return view ? { ok: true, json: async () => view } : { ok: false, status: 404, json: async () => null };
     }
-    if (path.startsWith('/__dsh_bots/needs')) return { ok: true, json: async () => ({ items: NEEDS, next_offset: null }) };
+    if (path.startsWith('/__dsh_bots/needs')) return { ok: true, json: async () => ({ items: STATE.needRows ?? NEEDS, next_offset: null }) };
     if (path.startsWith('/__dsh_bots/projects')) return { ok: true, json: async () => ({ items: PROJECTS }) };
     // Issue #69: the projects panel's PR tab and the rail's 待审批 count. Tests can override via STATE.
     if (path.startsWith('/__dsh_bots/prs/pending')) return { ok: true, json: async () => ({ pending: STATE.prPending ?? 0, approved: STATE.prApproved ?? 0 }) };
@@ -6328,8 +6338,8 @@ test('projects view: the rail opens it; a project shows compact fields and its n
   assert.match(text, /OPC/);
   // Compact fields: name/value share a line, not one row per field.
   assert.ok(findAll(detail, (n) => n.props['data-dsh-bots-project-fact']).length >= 5, 'facts are shown inline');
-  // Two tabs, no task tab; needs are under 需求 by default, and no task cards are shown anywhere.
-  assert.deepEqual(findAll(detail, (n) => n.props['data-dsh-bots-project-tab']).map((n) => n.props['data-dsh-bots-project-tab']), ['needs', 'prs']);
+  // Issue #69 rewrite: no PR tab any more; needs are the one list, tasks stay out.
+  assert.equal(findAll(detail, (n) => n.props['data-dsh-bots-project-tab']).length, 0, 'there is no PR tab');
   assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task']).length, 0, 'no task cards in the projects view');
   assert.deepEqual(findAll(detail, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']).sort(), ['nworking1', 'ntodo0001'].sort());
   // A card opens its page.
@@ -6339,56 +6349,48 @@ test('projects view: the rail opens it; a project shows compact fields and its n
   v.hooks.runCleanups();
 });
 
-test('projects view: the PR tab lists the project’s PRs and filters by 已审批 / 待审批', async () => {
-  const v = await openView('data-dsh-bots-projects-entry');
-  const detail = () => findAll(v.tree, (n) => n.props['data-dsh-bots-project-detail'] === 'pjopc00001')[0];
-  // No PRs on the 需求 tab.
-  assert.equal(findAll(detail(), (n) => n.props['data-dsh-bots-pr']).length, 0);
-  click(v.tree, 'data-dsh-bots-project-tab', 'prs');
-  await v.rerender();
-  // All three PRs, in order, with their review bucket.
-  assert.deepEqual(findAll(detail(), (n) => n.props['data-dsh-bots-pr']).map((n) => n.props['data-dsh-bots-pr']), [41, 42, 43]);
-  assert.deepEqual(findAll(detail(), (n) => n.props['data-dsh-bots-pr-review']).map((n) => n.props['data-dsh-bots-pr-review']), ['approved', 'pending', 'changes-requested']);
-  assert.equal(findAll(detail(), (n) => n.props['data-dsh-bots-pr-link'] === 41)[0].props.href, 'https://github.com/acme/site/pull/41');
-  // Filter chips with counts, defaulting to All.
-  const bucket = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-pr-filter-bucket'] === id)[0];
-  assert.deepEqual(['all', 'approved', 'pending'].map((id) => collect(bucket(id)).join('')), ['All3', 'Approved1', 'Awaiting review2']);
-  assert.equal(bucket('all').props['data-active'], true);
-  // 已审批: only the approved one.
-  bucket('approved').props.onClick();
-  await v.rerender(1);
-  assert.deepEqual(findAll(detail(), (n) => n.props['data-dsh-bots-pr']).map((n) => n.props['data-dsh-bots-pr']), [41]);
-  // 待审批: the pending and changes-requested ones (anything not approved).
-  bucket('pending').props.onClick();
-  await v.rerender(1);
-  assert.deepEqual(findAll(detail(), (n) => n.props['data-dsh-bots-pr']).map((n) => n.props['data-dsh-bots-pr']), [42, 43]);
-  v.hooks.runCleanups();
-});
-
-test('projects view: a PR with a non-http url is never linked as javascript: or data:', async () => {
-  await withTaskState({ state: { prs: [
-    { ...PRS[0], url: 'javascript:alert(1)' },
-    { ...PRS[1], url: 'data:text/html,<script>alert(1)</script>' },
-    { ...PRS[2], url: 'https://github.com/acme/site/pull/43' },
+test('projects view: 待审核 shows only on a need whose issue is closed by a dispatcher-approved PR', async () => {
+  await withTaskState({ state: { needRows: [
+    { ...NEEDS[1], links: [{ kind: 'github', ref: 'acme/site#41' }] },
+    { ...NEEDS[4], links: [{ kind: 'github', ref: 'acme/site#42' }] },
   ] } }, async () => {
     const v = await openView('data-dsh-bots-projects-entry');
-    click(v.tree, 'data-dsh-bots-project-tab', 'prs');
-    await v.rerender();
-    const hrefs = findAll(v.tree, (n) => n.props['data-dsh-bots-pr-link']).map((n) => n.props.href);
-    assert.deepEqual(hrefs, ['https://github.com/acme/site/pull/43'], 'only the http(s) PR links; javascript:/data: rows are not links at all');
-    // All three titles still render as text, just without a dangerous href.
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-pr']).length, 3);
+    const badges = findAll(v.tree, (n) => n.props['data-dsh-bots-need-pending-review']);
+    assert.deepEqual(badges.map((n) => n.props['data-dsh-bots-need-pending-review']), ['nworking1'], 'only the approved PR’s need is 待审核');
+    assert.match(collect(badges[0]).join(''), /Awaiting approval/);
     v.hooks.runCleanups();
   });
 });
 
-test('projects view: an unconfigured project explains why its PR tab is empty instead of showing tasks', async () => {
-  await withTaskState({ state: { prs: [], prPending: 0 } }, async () => {
+test('need detail: shows every report round and 通过审核 posts to the server merge route', async () => {
+  await withTaskState({ state: { needRows: [{ ...NEEDS[1], links: [{ kind: 'github', ref: 'acme/site#41' }] }] } }, async () => {
     const v = await openView('data-dsh-bots-projects-entry');
-    click(v.tree, 'data-dsh-bots-project-tab', 'prs');
+    click(v.tree, 'data-dsh-bots-project-need', 'nworking1');
+    await v.rerender(5);
+    const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1')[0];
+    assert.ok(detail, 'the card opened');
+    const reports = findAll(detail, (n) => n.props['data-dsh-bots-need-report']);
+    assert.equal(reports.length, 2, 'both report rounds are shown');
+    const text = collect(detail).join(' ');
+    assert.match(text, /初版抓取脚本/);
+    assert.match(text, /12 项全部通过/);
+    const approve = findAll(detail, (n) => n.props['data-dsh-bots-need-approve'])[0];
+    assert.ok(approve, 'the 通过审核 button is shown for an approved PR');
+    approve.props.onClick();
+    await v.rerender(2);
+    const merge = v.posts.find((p) => p.path.endsWith('/prs/merge'));
+    assert.deepEqual(merge?.body, { need: 'nworking1', pr: 41 }, 'the browser only calls the local merge route, never GitHub');
+    v.hooks.runCleanups();
+  });
+});
+
+test('need detail: a PR awaiting the dispatcher’s review has no 通过审核 button', async () => {
+  await withTaskState({ state: { needRows: [{ ...NEEDS[4], links: [{ kind: 'github', ref: 'acme/site#42' }] }] } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    click(v.tree, 'data-dsh-bots-project-need', 'ntodo0001');
     await v.rerender();
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-pr-empty']).length, 1, 'an empty PR list says so');
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task']).length, 0, 'no task cards replace it');
+    const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'ntodo0001')[0];
+    assert.equal(findAll(detail, (n) => n.props['data-dsh-bots-need-approve']).length, 0);
     v.hooks.runCleanups();
   });
 });
@@ -6462,11 +6464,11 @@ test('projects view: the rail tile carries how many PRs await review, as a colou
     assert.ok(pending, 'the PR-pending chip is shown');
     assert.equal(pending.props['data-dsh-bots-projects-pr-pending'], 3);
     assert.equal(collect(pending).join(''), '3', 'a colour bubble draws only the number, no emoji');
-    assert.match(pending.props.title, /3 PRs awaiting review/);
+    assert.match(pending.props.title, /3 PRs awaiting approval/);
     assert.match(pending.props.style.background, /state-warn-primary/, 'awaiting review is amber');
     const names = findAll(tile, (n) => n.type === 'span' && n.props.style?.whiteSpace === 'nowrap');
     assert.ok(names.length, 'the tile name never wraps');
-    assert.match(tile.props.title, /3 PRs awaiting review$/);
+    assert.match(tile.props.title, /3 PRs awaiting approval$/);
     v.hooks.runCleanups();
   });
 });

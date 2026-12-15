@@ -4441,6 +4441,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const repoUrl = (repo) => (str(repo).split('/').length === 3 ? `https://${str(repo)}` : `https://github.com/${str(repo)}`);
     /** Where a card lives outside Bots (Bots 0.14): its GitHub issue, as a link. */
     const issueLinks = (row) => (Array.isArray(row?.links) ? row.links : []).filter((l) => l && l.kind === 'github' && typeof l.ref === 'string');
+    /** Two GitHub issue refs that point at the same issue; a bare `#n` means "this repo". */
+    const sameIssueRef = (a, b) => {
+      const x = String(a ?? '').trim().toLowerCase();
+      const y = String(b ?? '').trim().toLowerCase();
+      if (!x || !y) return false;
+      if (x === y) return true;
+      const nx = /#(\d+)$/.exec(x)?.[1];
+      const ny = /#(\d+)$/.exec(y)?.[1];
+      return Boolean(nx && nx === ny && (!x.includes('/') || !y.includes('/')));
+    };
+    /** The project's PR that closes one of a need's linked issues (issue #69: review lives on the need). */
+    const needPr = (row, prs) => {
+      const refs = issueLinks(row).map((l) => l.ref);
+      return (Array.isArray(prs) ? prs : []).find((p) => p && (Array.isArray(p.closes) ? p.closes : []).some((c) => refs.some((r) => sameIssueRef(r, c)))) ?? null;
+    };
     const IssueLink = ({ link }) =>
       link.url
         ? h(ExtLink, { href: link.url, 'data-dsh-bots-need-issue': link.ref, style: { fontSize: TINY } }, link.ref)
@@ -5065,20 +5080,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
     /**
-     * One project as the Projects view shows it (issue #69): compact fields on top, then two tabs —
-     * the cards filed under it, and the pull requests of its GitHub repo. Tasks are no longer shown.
+     * One project as the Projects view shows it (issue #69): compact fields on top, then its need cards. Each card
+     * carries the 待审核 flag when the dispatcher approved the PR that closes its issue; there is no PR tab.
      */
     function ProjectPanel({ t, project, env, toast, onEdit, onRemove, onReturnMain, onOpenNeed }) {
-      const [tab, setTab] = useState('needs');
-      const [prFilter, setPrFilter] = useState('all');
       const { data: ndata } = useJson(`needs?project=${encodeURIComponent(project.id)}&limit=300&archived=all`, STATE_POLL_MS);
-      const { data: prdata, failed: prFailed } = useJson(`prs?project=${encodeURIComponent(project.id)}`, STATE_POLL_MS);
+      const { data: prdata } = useJson(`prs?project=${encodeURIComponent(project.id)}`, STATE_POLL_MS);
       // Defensive: keep only this project's cards (the Host filters, but an older answer must not leak another's).
       const needs = needRows(ndata).filter((n) => n.projectId === project.id);
+      // Issue #69: PRs are only read to mark the needs whose issue they close as 待审核 — no PR tab.
       const prs = (Array.isArray(prdata?.items) ? prdata.items : []).filter((r) => r && Number(r.number) > 0);
-      const prCounts = { all: prs.length, approved: 0, pending: 0 };
-      for (const r of prs) prCounts[r.review === 'approved' ? 'approved' : 'pending'] += 1;
-      const shownPrs = prFilter === 'all' ? prs : prs.filter((r) => (prFilter === 'approved' ? r.review === 'approved' : r.review !== 'approved'));
       // Compact: label and value share a line, wrapping only when there is no room, instead of one row per field.
       const fact = (label, value, key) =>
         h(
@@ -5086,42 +5097,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           { 'data-dsh-bots-project-fact': key ?? true, style: { display: 'inline-flex', gap: 5, alignItems: 'baseline', minWidth: 0 } },
           h('span', { style: { color: C.muted, flex: 'none' } }, label),
           h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, value),
-        );
-      const prHref = (u) => {
-        // PR urls come from an external API: only ever link to http(s), never javascript: or data:.
-        try {
-          const parsed = new URL(String(u ?? ''));
-          return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : '';
-        } catch {
-          return '';
-        }
-      };
-      const tabs = [
-        { id: 'needs', label: t('projectTabNeeds'), count: needs.length },
-        { id: 'prs', label: t('projectTabPrs'), count: prCounts.all },
-      ];
-      let prBody;
-      if (prdata?.reason === 'no-repo') prBody = h('div', { 'data-dsh-bots-pr-hint': 'no-repo', style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectPrNoRepo'));
-      else if (prdata?.reason === 'no-token') prBody = h('div', { 'data-dsh-bots-pr-hint': 'no-token', style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectPrNoToken'));
-      else if (!prdata && prFailed) prBody = h('div', { 'data-dsh-bots-pr-error': true, style: { fontSize: SMALL, color: C.error, padding: '12px 2px' } }, t('projectPrError', { error: '' }));
-      else if (prdata?.error) prBody = h('div', { 'data-dsh-bots-pr-error': true, style: { fontSize: SMALL, color: C.error, padding: '12px 2px' } }, t('projectPrError', { error: prdata.error }));
-      else if (!prdata) prBody = h('div', { 'data-dsh-bots-pr-loading': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('loading'));
-      else if (prs.length === 0) prBody = h('div', { 'data-dsh-bots-pr-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectPrEmpty'));
-      else if (shownPrs.length === 0) prBody = h('div', { 'data-dsh-bots-pr-empty-filter': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectPrEmptyFilter'));
-      else
-        prBody = h(
-          'div',
-          { 'data-dsh-bots-prs': prs.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
-          shownPrs.map((r) =>
-            h(
-              'div',
-              { key: r.number, 'data-dsh-bots-pr': r.number, className: 'dshb-row', style: { alignItems: 'center', padding: '8px 10px', gap: 8, minWidth: 0 } },
-              h(CardRef, { text: `#${r.number}` }),
-              h(ExtLink, { href: prHref(r.url), 'data-dsh-bots-pr-link': r.number, style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, r.title),
-              h('span', { 'data-dsh-bots-pr-review': r.review, title: t(`prReview_${r.review}`), style: { flex: 'none', fontSize: TINY, fontWeight: 600, color: r.review === 'approved' ? C.ok : r.review === 'changes-requested' ? C.error : C.warn } }, t(`prReview_${r.review}`)),
-              r.author ? h('span', { style: { flex: 'none', fontSize: TINY, color: C.faint } }, `@${r.author}`) : null,
-            ),
-          ),
         );
       return h(
         'div',
@@ -5156,53 +5131,29 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           project.brief ? fact(t('projectBrief'), h('span', { style: { whiteSpace: 'pre-wrap' } }, project.brief), 'brief') : null,
         ),
         h(
-          'nav',
-          { role: 'tablist', style: { display: 'flex', gap: 4, borderBottom: `1px solid ${C.border1}` } },
-          tabs.map((x) =>
-            h(
-              'button',
-              { key: x.id, type: 'button', role: 'tab', className: 'dshb-tab', 'data-active': tab === x.id, 'aria-selected': tab === x.id, 'data-dsh-bots-project-tab': x.id, onClick: () => setTab(x.id) },
-              x.label,
-              h('span', { style: { marginLeft: 5, fontSize: TINY, color: C.faint, fontWeight: 500 } }, x.count),
-            ),
-          ),
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: SMALL, color: C.muted, padding: '0 2px' } },
+          h('span', { style: { fontWeight: 600 } }, t('projectTabNeeds')),
+          h('span', { style: { color: C.faint } }, needs.length),
         ),
-        tab === 'needs'
-          ? needs.length
-            ? h(
-                'div',
-                { 'data-dsh-bots-project-needs': needs.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
-                needs.map((n) =>
-                  h(
-                    'button',
-                    { key: n.id, type: 'button', className: 'dshb-row', 'data-dsh-bots-project-need': n.id, onClick: () => onOpenNeed?.(n.id), style: { alignItems: 'center', padding: '8px 10px' } },
-                    h(CardRef, { text: n.ref }),
-                    h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, n.title),
-                    h(NeedChip, { t, row: n }),
-                    h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
-                  ),
-                ),
-              )
-            : h('div', { 'data-dsh-bots-project-needs-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectNeedsEmpty'))
-          : h(
+        needs.length
+          ? h(
               'div',
-              { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-              prs.length
-                ? h(
-                    'div',
-                    { 'data-dsh-bots-pr-filter': prCounts.all, role: 'group', 'aria-label': t('projectPrFilterLabel'), style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-                    ['all', 'approved', 'pending'].map((id) =>
-                      h(
-                        'button',
-                        { key: id, type: 'button', className: 'dshb-chip', 'data-dsh-bots-pr-filter-bucket': id, 'data-active': prFilter === id, onClick: () => setPrFilter(id), style: { flex: 'none' } },
-                        t(`projectPrFilter_${id}`),
-                        h('span', { style: { color: C.faint } }, prCounts[id]),
-                      ),
-                    ),
-                  )
-                : null,
-              prBody,
-            ),
+              { 'data-dsh-bots-project-needs': needs.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
+              needs.map((n) => {
+                const pr = needPr(n, prs);
+                return h(
+                  'button',
+                  { key: n.id, type: 'button', className: 'dshb-row', 'data-dsh-bots-project-need': n.id, onClick: () => onOpenNeed?.(n.id), style: { alignItems: 'center', padding: '8px 10px' } },
+                  h(CardRef, { text: n.ref }),
+                  h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, n.title),
+                  pr?.atlasApproved ? h(Badge, { color: C.warn, 'data-dsh-bots-need-pending-review': n.id, title: t('needPendingReviewHint') }, t('needPendingReview')) : null,
+                  h(NeedChip, { t, row: n }),
+                  h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
+                );
+              }),
+            )
+          : h('div', { 'data-dsh-bots-project-needs-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectNeedsEmpty')),
       );
     }
     /**
@@ -5426,6 +5377,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const { data: pdata } = useJson('projects', STATE_POLL_MS * 6);
       // The other cards, for what this one may wait for (Bots 0.13).
       const { data: ndata } = useJson('needs?limit=300', STATE_POLL_MS * 6);
+      // Issue #69: the PR that closes this need's issue, to show the 通过审核 button once it is approved.
+      const { data: prdata } = useJson(`prs?project=${encodeURIComponent(data?.projectId ?? '')}`, STATE_POLL_MS);
       const [confirm, setConfirm] = useState(false);
       const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState(false);
@@ -5495,6 +5448,23 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const shownFiles = (Array.isArray(v.files) ? v.files : []).filter((f) => f && typeof f.path === 'string');
       const dropFile = (path) => void post('save', { files: shownFiles.filter((f) => f.path !== path).map((f) => f.path) }, t('cardSaved'));
       const dropImage = (id) => void post('save', { images: shownImages.filter((i) => i.id !== id).map((i) => i.id) }, t('cardSaved'));
+      // The PR of this need's issue, and whether the dispatcher has approved it for the person to merge.
+      const needPrRow = needPr(v, prdata?.items);
+      const canApprove = Boolean(needPrRow?.atlasApproved);
+      const approve = () => {
+        if (busy || !canApprove) return;
+        setBusy(true);
+        // The browser only ever calls this server route: the GitHub token stays on the server.
+        postJson('prs/merge', { need: v.id, pr: needPrRow.number })
+          .then((r) => {
+            if (r && r.ok !== false) {
+              toast(t('needApproved'));
+              void reload();
+              void refreshState();
+            } else toast(r?.reason || t('actionFailed'), 'error');
+          })
+          .finally(() => setBusy(false));
+      };
       // A message about it: to its one task at work, else to the dispatcher (the Host decides); the draft stays until it went.
       const send = (body, imgs, files, clear) => {
         setSending(true);
@@ -5574,6 +5544,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               'div',
               { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
               h(Btn, { icon: Icon.clock(13), title: t('needHistoryHint'), 'aria-pressed': history ? 'true' : 'false', onClick: () => setHistory((x) => !x), 'data-dsh-bots-need-history-toggle': v.id }, t('needHistory')),
+              canApprove
+                ? h(Btn, { kind: 'primary', icon: Icon.check(13), disabled: busy, title: t('needPendingReviewHint'), onClick: approve, 'data-dsh-bots-need-approve': v.id }, t('needApprove'))
+                : null,
               // In To do (or dropped): who takes it, and Start.
               startable && mates.length
                 ? h(
@@ -5721,6 +5694,24 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                             { key: `${a.at}-${i}`, style: { display: 'flex', flexDirection: 'column', gap: 4 } },
                             h('span', { style: { fontSize: TINY, color: C.faint }, title: fmtDate(toMs(a.at)) }, fmtAgo(t, a.at)),
                             h('div', { style: { padding: '8px 12px', borderRadius: '14px 4px 14px 14px', background: tint(C.label, 8), border: `1px solid ${C.border1}`, fontSize: FONT, alignSelf: 'flex-start', maxWidth: '100%' } }, h(Clamp, { t, text: str(a.text), lines: 6 })),
+                          ),
+                        ),
+                      ),
+                ),
+                h(
+                  Section,
+                  { title: t('needReports') },
+                  !Array.isArray(v.reports) || v.reports.length === 0
+                    ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('needNoReports'))
+                    : h(
+                        'div',
+                        { 'data-dsh-bots-need-reports': v.reports.length, style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+                        v.reports.map((r, i) =>
+                          h(
+                            'div',
+                            { key: `${r.at}-${i}`, 'data-dsh-bots-need-report': r.ticket ?? i, style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+                            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.faint, flexWrap: 'wrap' } }, h(BotFace, { id: r.botId, size: 16 }), h('span', { style: { fontWeight: 600, color: C.muted } }, botName(t, r.botId)), h('span', { style: { color: C.muted } }, t(`report_${r.status ?? 'progress'}`)), h('span', { title: fmtDate(toMs(r.at)) }, fmtAgo(t, r.at))),
+                            h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { t, text: str(r.text), lines: 10 })),
                           ),
                         ),
                       ),
@@ -13365,6 +13356,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needAutoHint: 'Titled with your own words: the Product Manager did not restate it.',
         needResults: 'What was delivered',
         needNoResults: 'Nothing delivered yet.',
+        needPendingReview: 'Awaiting approval',
+        needPendingReviewHint: 'Reviewed by the dispatcher; press 通过审核 to merge the pull request.',
+        needApprove: 'Approve & merge',
+        needApproved: 'Pull request merged; the request is complete.',
+        needReports: 'Reports',
+        needNoReports: 'No report yet.',
         needTasks: 'The tasks behind it ({n})',
         needQuestion: '{name} asks:',
         needAnswer: 'Answer',
@@ -13510,20 +13507,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectBranchDetached: '{id} (detached HEAD)',
         projectSelectOne: 'Pick a project to see its cards and pull requests.',
         projectTabNeeds: 'Cards',
-        projectTabPrs: 'PRs',
-        projectPrFilterLabel: 'Filter pull requests by review status',
-        projectPrFilter_all: 'All',
-        projectPrFilter_approved: 'Approved',
-        projectPrFilter_pending: 'Awaiting review',
-        projectPrEmpty: 'No pull requests are open on this repo.',
-        projectPrEmptyFilter: 'No pull requests in this status.',
-        projectPrNoRepo: 'This project has no GitHub repo. Edit it and add one (owner/repo) to see its pull requests.',
-        projectPrNoToken: 'No GitHub connection is set up. Add GitHub Issues with a token that can read this repo.',
-        projectPrError: 'Could not read pull requests. {error}',
-        prReview_approved: 'Approved',
-        prReview_pending: 'Awaiting review',
-        'prReview_changes-requested': 'Changes requested',
-        projectsPrPendingHint: '{n} PRs awaiting review',
+        projectsPrPendingHint: '{n} PRs awaiting approval',
         projectNeeds: 'Cards',
         projectNeedsHint: 'Requests filed under this project.',
         projectNeedsEmpty: 'No cards are filed under it yet.',
@@ -14764,6 +14748,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needAutoHint: '标题取自你的原话，产品经理没有另外转述。',
         needResults: '交付的结果',
         needNoResults: '还没有交付。',
+        needPendingReview: '待审核',
+        needPendingReviewHint: '小明已审核通过该 PR，点「通过审核」即可合并。',
+        needApprove: '通过审核',
+        needApproved: 'PR 已合并，需求已完成。',
+        needReports: '汇报',
+        needNoReports: '还没有汇报。',
         needTasks: '背后的任务（{n}）',
         needQuestion: '{name} 在问：',
         needAnswer: '去回答',
@@ -14909,20 +14899,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectBranchDetached: '{id}（游离 HEAD）',
         projectSelectOne: '选一个项目，查看归在它下面的需求卡和 PR。',
         projectTabNeeds: '需求卡',
-        projectTabPrs: 'PR',
-        projectPrFilterLabel: '按审批状态筛选 PR',
-        projectPrFilter_all: '全部',
-        projectPrFilter_approved: '已审批',
-        projectPrFilter_pending: '待审批',
-        projectPrEmpty: '这个仓库还没有打开的 PR。',
-        projectPrEmptyFilter: '这个状态下没有 PR。',
-        projectPrNoRepo: '这个项目还没填 GitHub 仓库。编辑项目填上 owner/repo 就能看它的 PR。',
-        projectPrNoToken: '还没有配置 GitHub 连接。添加一个能读这个仓库的 GitHub Issues 应用和令牌。',
-        projectPrError: '没能读取 PR。{error}',
-        prReview_approved: '已审批',
-        prReview_pending: '待审批',
-        'prReview_changes-requested': '有修改意见',
-        projectsPrPendingHint: '{n} 个 PR 待审批',
+        projectsPrPendingHint: '{n} 个 PR 待审核',
         projectNeeds: '需求卡',
         projectNeedsHint: '归在这个项目下的需求卡。',
         projectNeedsEmpty: '还没有归在它下面的需求卡。',
