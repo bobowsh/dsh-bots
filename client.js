@@ -4995,11 +4995,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * filed under it. A project is added, changed and removed here; removing one only unfiles its
      * cards and tasks (they stay, under no project), never deletes them.
      */
-    function ProjectsView({ t, bots, env, toast, onOpenNeed, onOpenTask, onChanged }) {
+    function ProjectsView({ t, bots, primaryId, env, toast, onOpenNeed, onOpenTask, onChanged }) {
       const { data, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       const projects = projectRows(data);
       const [selectedId, setSelectedId] = useState(null);
       const [editing, setEditing] = useState(null); // null, {} for a new one, or the project being changed
+      const [newNeedFor, setNewNeedFor] = useState(null); // the project id whose new-need form is open (issue #66)
+      const [needVersion, setNeedVersion] = useState(0); // bumped after filing, to refresh the project's cards
       const [form, setForm] = useState({ name: '', key: '', dir: '', repo: '', brief: '' });
       const [error, setError] = useState('');
       const [busy, setBusy] = useState(false);
@@ -5115,6 +5117,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     'data-dsh-bots-project': p.id,
                     onClick: () => {
                       setEditing(null);
+                      if (p.id !== selected?.id) setNewNeedFor(null);
                       setSelectedId(p.id);
                     },
                     style: { alignItems: 'flex-start', padding: '9px 10px', textAlign: 'left' },
@@ -5133,7 +5136,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const detail = editing
         ? formPane
         : selected
-          ? h(ProjectPanel, { key: `${selected.id}:${selected.updatedAt ?? ''}`, t, project: selected, env, toast, onEdit: () => edit(selected), onRemove: () => setRemoving(selected), onReturnMain: () => returnMain(selected), onOpenNeed, onOpenTask })
+          ? h(ProjectPanel, { key: `${selected.id}:${selected.updatedAt ?? ''}:${needVersion}`, t, project: selected, env, toast, onEdit: () => edit(selected), onRemove: () => setRemoving(selected), onReturnMain: () => returnMain(selected), onOpenNeed, onOpenTask, onNewNeed: (id) => setNewNeedFor(id) })
           : h('div', { 'data-dsh-bots-project-none': true, style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.faint, fontSize: SMALL, padding: 24, textAlign: 'center' } }, data ? t('projectSelectOne') : t('loading'));
       return h(
         'div',
@@ -5155,10 +5158,28 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               onConfirm: () => remove(removing),
             })
           : null,
+        // The project's "New need" reuses the board's card form, already filed under this project.
+        newNeedFor
+          ? h(CardForm, {
+              t,
+              bots,
+              primaryId,
+              projects,
+              project: newNeedFor,
+              env,
+              toast,
+              onClose: () => setNewNeedFor(null),
+              onCreated: () => {
+                setNewNeedFor(null);
+                setNeedVersion((v) => v + 1);
+                onChanged?.();
+              },
+            })
+          : null,
       );
     }
     /** One project as the Projects view shows it: its fields, and the cards and tasks filed under it. */
-    function ProjectPanel({ t, project, env, toast, onEdit, onRemove, onReturnMain, onOpenNeed, onOpenTask }) {
+    function ProjectPanel({ t, project, env, toast, onEdit, onRemove, onReturnMain, onOpenNeed, onOpenTask, onNewNeed }) {
       const { data: ndata } = useJson(`needs?project=${encodeURIComponent(project.id)}&limit=300&archived=all`, STATE_POLL_MS);
       const { data: tdata } = useJson(`tickets?project=${encodeURIComponent(project.id)}&limit=200`, STATE_POLL_MS);
       // Defensive: keep only this project's cards (the Host filters, but an older answer must not leak another's).
@@ -5180,6 +5201,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h(CardRef, { text: project.key }),
           h('span', { style: { fontWeight: 700, fontSize: 17, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, project.name),
           h('span', { style: { flex: 1 } }),
+          h(Btn, { size: 'sm', kind: 'primary', icon: Icon.plus(12), onClick: () => onNewNeed?.(project.id), 'data-dsh-bots-project-new-need': project.id }, t('projectNewNeed')),
           h(Btn, { size: 'sm', kind: 'ghost', title: t('projectReturnMain'), onClick: onReturnMain, 'data-dsh-bots-project-return-main': project.id }, t('projectReturnMain')),
           h(Btn, { size: 'sm', icon: Icon.edit(12), onClick: onEdit, 'data-dsh-bots-project-edit': project.id }, t('edit')),
           h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.trash(12), title: t('projectRemove'), onClick: onRemove, 'data-dsh-bots-project-remove': project.id }),
@@ -12160,6 +12182,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           key: 'projects',
           t,
           bots,
+          primaryId,
           env: env2,
           toast: showToast,
           onOpenNeed: (id) => {
@@ -13539,6 +13562,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectsIntro: 'File cards under a project to number them (OPC-12), and to give their tasks a folder to work in and a brief to read.',
         projectsEmpty: 'No projects yet.',
         projectNew: 'New project',
+        projectNewNeed: 'New need',
         projectEditTitle: 'Edit {key}',
         projectName: 'Name',
         projectKey: 'Key',
@@ -14935,6 +14959,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectsIntro: '把卡片归到项目下，卡片就按项目编号（如 OPC-12），它的任务也会在项目目录里工作，并读到项目简介。',
         projectsEmpty: '还没有项目。',
         projectNew: '新建项目',
+        projectNewNeed: '新建需求',
         projectEditTitle: '编辑 {key}',
         projectName: '名称',
         projectKey: '编号前缀',
