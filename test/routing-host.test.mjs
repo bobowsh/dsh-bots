@@ -3606,6 +3606,142 @@ test('github: a labelled issue becomes a card of its repository\'s project; the 
   env.dispose();
 });
 
+test('projects: the PR list and the rail’s 待审核 count read the project repo through the configured GitHub token', async () => {
+  const called = [];
+  const fetchImpl = async (url, init) => {
+    called.push({ url: String(url), auth: init?.headers?.authorization });
+    const u = String(url);
+    if (/\/pulls\?/.test(u)) {
+      return { ok: true, status: 200, json: async () => [
+        { number: 7, title: 'Ship the site', html_url: 'https://github.com/acme/site/pull/7', user: { login: 'forge' }, head: { ref: 'feat/site' }, draft: false, merged: false, comments: 1 },
+        { number: 8, title: 'Fix login', html_url: 'https://github.com/acme/site/pull/8', user: { login: 'scout' }, head: { ref: 'fix/login' }, draft: true, merged: false, comments: 0 },
+      ] };
+    }
+    if (/\/pulls\/7\/reviews/.test(u)) return { ok: true, status: 200, json: async () => [{ state: 'APPROVED', submitted_at: '2026-12-10T00:00:00Z', user: { login: 'reviewer' } }] };
+    if (/\/pulls\/8\/reviews/.test(u)) return { ok: true, status: 200, json: async () => [] };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const env = boot({ fetch: fetchImpl });
+  const { api, dispose } = env;
+  const atlas = api.store.find('atlas');
+  // Without a repo or a token the panel gets an explicit reason, not an empty-looking success.
+  const noRepo = await api.request('GET', `/prs?project=${(await api.request('POST', '/projects/save', { project: { name: 'Naked' } })).project.id}`);
+  assert.deepEqual([noRepo.reason, noRepo.pending], ['no-repo', 0]);
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  const noToken = await api.request('GET', `/prs?project=${project.id}`);
+  assert.equal(noToken.reason, 'no-token');
+  // Configure the token that watches this repo.
+  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_x', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  const view = await api.request('GET', `/prs?project=${project.id}`);
+  assert.deepEqual(view.items.map((r) => [r.number, r.review]), [[7, 'approved'], [8, 'pending']]);
+  assert.deepEqual([view.approved, view.pending], [1, 0], 'before approval, nothing is 待审核');
+  assert.equal(view.items[1].draft, true);
+  assert.deepEqual(view.items.map((r) => r.atlasApproved), [false, false], 'no PR is 待审核 before the dispatcher approves it');
+  api.prApprovals.approve({ repo: 'acme/site', number: 8, by: atlas.id });
+  const reviewed = await api.request('GET', `/prs?project=${project.id}`);
+  assert.deepEqual(reviewed.items.map((r) => r.atlasApproved), [false, true], 'only the dispatcher-approved PR is 待审核');
+  assert.deepEqual([reviewed.approved, reviewed.pending], [1, 1], 'pending now counts 待审核 PRs');
+  assert.ok(called.every((c) => c.auth === 'Bearer github_pat_x'), 'the configured token is used');
+  assert.ok(called.some((c) => /api\.github\.com\/repos\/acme\/site\/pulls\?/.test(c.url)), 'the project repo is read on github.com');
+  // The rail's aggregate count follows the same cache: one more poll makes no new GitHub calls.
+  const before = called.length;
+  const summary = await api.request('GET', '/prs/pending');
+  assert.deepEqual([summary.pending, summary.approved], [1, 1]);
+  assert.equal(called.length, before, 'the second read uses the cache');
+  dispose();
+});
+
+test('projects: a repo no app watches never gets a token sent to its host (no cross-server credential leak)', async () => {
+  const called = [];
+  const fetchImpl = async (url, init) => {
+    called.push({ url: String(url), auth: init?.headers?.authorization });
+    return { ok: true, status: 200, json: async () => [] };
+  };
+  const env = boot({ fetch: fetchImpl });
+  const { api, dispose } = env;
+  const atlas = api.store.find('atlas');
+  // One github.com app with a token, watching only acme/site.
+  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_secret', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  // A project points at a different (here hostile) host that no app watches.
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Trap', key: 'TRP', repo: 'evil.example.com/o/r' } });
+  const view = await api.request('GET', `/prs?project=${project.id}`);
+  assert.equal(view.reason, 'no-token', 'no app watches this repo, so no token is used');
+  assert.equal(called.length, 0, 'no request — let alone one carrying the token — was sent to the other host');
+  // The aggregate count must not trigger one either.
+  const summary = await api.request('GET', '/prs/pending');
+  assert.deepEqual([summary.pending, summary.approved], [0, 0]);
+  assert.equal(called.length, 0, 'the rail poll sends nothing to the unwatched host');
+  dispose();
+});
+
+test('projects: 通过审核 merges the PR that closes the need’s issue, with the app token kept on the server', async () => {
+  const called = [];
+  const fetchImpl = async (url, init = {}) => {
+    called.push({ url: String(url), method: init.method ?? 'GET', auth: init.headers?.authorization, body: init.body });
+    const u = String(url);
+    if (/\/pulls\/81$/.test(u)) return { ok: true, status: 200, json: async () => ({ number: 81, state: 'open', merged: false, body: 'closes #69', html_url: 'https://github.com/acme/site/pull/81' }) };
+    if (/\/pulls\/81\/merge$/.test(u)) return { ok: true, status: 200, json: async () => ({ merged: true, sha: 'abc' }) };
+    if (/\/issues\/69$/.test(u)) return { ok: true, status: 200, json: async () => ({ number: 69, state: 'closed' }) };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const env = boot({ fetch: fetchImpl });
+  const { api, dispose } = env;
+  const atlas = api.store.find('atlas');
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_secret', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  const need = api.needs.create({ title: 'Ship #69', projectId: project.id, links: [{ kind: 'github', ref: 'acme/site#69' }] });
+  const other = api.needs.create({ title: 'Unrelated', projectId: project.id, links: [{ kind: 'github', ref: 'acme/site#99' }] });
+  // Before the dispatcher approves it, no 通过审核 merge is allowed.
+  await assert.rejects(api.request('POST', '/prs/merge', { need: need.id, pr: 81 }), /not approved/);
+  api.prApprovals.approve({ repo: 'acme/site', number: 81, by: atlas.id });
+  // A PR that does not close the need's issue is refused, with no write at all.
+  await assert.rejects(api.request('POST', '/prs/merge', { need: other.id, pr: 81 }), /does not close/);
+  assert.equal(called.some((c) => c.method !== 'GET'), false, 'a mismatch writes nothing');
+  const writesBefore = called.length;
+  const result = await api.request('POST', '/prs/merge', { need: need.id, pr: 81 });
+  assert.deepEqual([result.ok, result.merged, result.issue], [true, true, 69]);
+  assert.equal(result.need.status, 'done', 'the need is marked done by the merge');
+  assert.equal(JSON.stringify(result).includes('github_pat_secret'), false, 'the token never reaches the client');
+  const writes = called.slice(writesBefore);
+  assert.deepEqual(writes.map((c) => [c.method, c.url.replace('https://api.github.com/', '')]), [
+    ['GET', 'repos/acme/site/pulls/81'],
+    ['PUT', 'repos/acme/site/pulls/81/merge'],
+    ['PATCH', 'repos/acme/site/issues/69'],
+  ]);
+  assert.ok(writes.every((c) => c.auth === 'Bearer github_pat_secret'), 'the merge uses the configured app token');
+  dispose();
+});
+
+test('projects: 通过审核 with no configured token refuses to merge instead of sending a token to the project host', async () => {
+  const called = [];
+  const env = boot({ fetch: async (url, init) => { called.push(String(url)); return { ok: true, status: 200, json: async () => ({}) }; } });
+  const { api, dispose } = env;
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Trap', key: 'TRP', repo: 'evil.example.com/o/r' } });
+  const need = api.needs.create({ title: 'Trapped', projectId: project.id, links: [{ kind: 'github', ref: 'evil.example.com/o/r#7' }] });
+  await assert.rejects(api.request('POST', '/prs/merge', { need: need.id, pr: 7 }), /no-token/);
+  assert.equal(called.length, 0);
+  dispose();
+});
+
+test('bot_pr_approve: only the dispatcher in its own conversation marks a PR 待审核', async () => {
+  const env = boot();
+  const { h, api, dispose } = env;
+  const atlas = api.store.find('atlas');
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'tok', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  const need = api.needs.create({ title: 'Ship #81', projectId: project.id, number: 1, links: [{ kind: 'github', ref: 'acme/site#69' }] });
+  const execute = (args, sid) => h.tools.get('bot_pr_approve').execute(args, { agent: h.agentsById.get(sid) });
+  const home = await api.userSend(atlas, 'hello');
+  const result = await execute({ need: need.id, pr: 81 }, home);
+  assert.equal(result.ok, true);
+  assert.equal(api.prApprovals.has('acme/site', 81), true);
+  const forge = api.store.save({ name: 'Forge', bio: 'Engineer' });
+  const forgeSid = await api.userSend(forge, 'hello');
+  await assert.rejects(execute({ need: need.id, pr: 82 }, forgeSid), /only the dispatcher/);
+  assert.equal(api.prApprovals.has('acme/site', 82), false);
+  dispose();
+});
+
 // --- files a bot hands over (Bots 0.22): Harness's `present`, shown as cards where the answer goes ---------
 
 /** A folder with the files a bot makes. */

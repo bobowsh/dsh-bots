@@ -1111,6 +1111,31 @@ initials of a Chinese name (`内容工作室` → `NRGZS`), the first three lett
 | POST | `projects/save` | `{ project: { id?, name, key?, brief?, dir?, repo? } }` (no id = create; only the fields given change) | `{ ok, project: ProjectView }`; errors: `a project needs a name`, `the key OPC is taken by another project`, `a project key is 2–6 capital letters…`, `there is no folder …`, `… is a file, not a folder`, `the folder must be a full path …`, `acme/site belongs to project WEB already` |
 | POST | `projects/delete` | `{ id }` | `{ ok, cards }`: its cards are filed under none (number dropped); its memory is dropped; tasks with a Session keep it, tasks not started yet lose `projectId` |
 
+The panel's project detail (issue #69) lists the cards filed under it and, on each card, marks the pull request that
+closes the card's linked GitHub issue. There is no PR tab: review and merge happen on the need itself. The PRs are read
+through the token of a `github-issues` app that watches the project's repo (github.com or a GitHub Enterprise server),
+at most 40 open PRs, cached for a minute. A PR's GitHub review is **已审批** (approved) when its latest non-comment
+review from each person has an approval and no outstanding change request; that is a different thing from **待审核**
+below, which is the dispatcher's own approval recorded locally. One PR's reviews failing leaves it pending without
+hiding the others, and a missing repo or token is reported as a `reason`, not an empty success.
+
+```
+PrRow = { number, title, url, author, branch, draft, merged,
+          review: 'approved' | 'pending' | 'changes-requested',
+          closes: ['#69' | 'owner/repo#69'], atlasApproved: boolean,
+          comments, createdAt, updatedAt }
+```
+
+| Method | Path | Body | Answer |
+|---|---|---|---|
+| GET | `prs` | `?project=<project id>` | `{ items: PrRow[], approved, pending }` for that project's repo; `pending` counts the dispatcher-approved PRs (待审核). `{}` with `reason: 'no-project' \| 'no-repo' \| 'no-token'`, or `error` when GitHub cannot be read |
+| GET | `prs/pending` | – | `{ pending, approved }`: the 待审核 PR count across every project with a repo and a configured token (used by the 项目 rail tile) |
+| POST | `prs/merge` | `{ need, pr }` | The need's 通过审核: only after the dispatcher's approval, the server re-reads the open PR, checks it closes an issue linked to that need, then merges it (GitHub closes the issue), marks the need done and clears the approval. `{ ok, merged, issue, need }`. Refuses with `no such need`, `no-token`, `no-repo`, `bad PR number`, `PR is not approved by the dispatcher yet`, `PR does not close the issue linked to this need`, or `PR is not open`. The GitHub token never leaves the server. |
+
+The dispatcher approves a PR with the `bot_pr_approve` tool (`{ pr, need? , repo? }`, one of `need`/`repo` required, only
+from its own conversation). The approval is kept in `pr-approvals.json` under DSH home, survives a restart and can be
+redone with a later time. Only approved PRs show the 待审核 flag and the 通过审核 button on their need.
+
 A ticket the router opens is counted toward its need before it starts, so it gets the need's project then; a sub-task
 takes its parent's. The assignment adds `It is for card OPC-12 ("…") of project OPC (…).` after its origin line. A
 router dispatcher's persona adds `## Projects` (each `- KEY — name: the brief's first line`, and when to pass

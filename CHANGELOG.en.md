@@ -7,6 +7,16 @@ version is out ([Updates](README.en.md#updates)).
 
 ## Unreleased
 
+- **The project view lists only need cards; review and merge now live on the need, with no PR tab.** Pick a project:
+  its fields still sit in a compact block, then the requests filed under it. When a PR whose body closes the GitHub
+  issue linked to a card is approved by the dispatcher (@atlas), that card shows **待审核** and the number beside
+  **Projects** in the rail becomes the count of such PRs. Open the card to read the development / test / review rounds
+  on it, then press **通过审核**: the browser only calls this plugin's server route. The server re-reads the open PR
+  with the configured GitHub Issues app token, checks it really closes the need's linked issue, merges it (GitHub closes
+  the issue), marks the need done and forgets the approval. The token stays on the server; the browser never talks to
+  GitHub and never sees the token. Approval is recorded locally by `bot_pr_approve` in `pr-approvals.json` (kept across
+  restarts); unreviewed PRs show no flag and cannot be merged. Restart Harness after updating.
+
 - **Export a bot with its memory — and import it back — from the panel.** Moving or backing up a bot used to mean
   hand-picking rows from `bots.json`, `memory\notes.json` and `memory\journal.jsonl` under
   `D:\LinkBot\data\cache\bots`. Settings now has **Export / import**: pick a bot, download one versioned JSON package

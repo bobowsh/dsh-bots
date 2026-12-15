@@ -401,6 +401,11 @@ const NEEDS = [
 ];
 // The projects cards are filed under (Bots 0.12), as GET /projects lists them.
 const PROJECTS = [{ id: 'pjopc00001', key: 'OPC', name: 'One-person company', brief: 'Ship weekly.', dir: '/Users/me/opc', branch: 'main', next: 3, counts: { todo: 1, working: 1, waiting: 0, done: 0, stopped: 0 } }];
+const PRS = [
+  { number: 41, title: 'Add the pricing page', url: 'https://github.com/acme/site/pull/41', author: 'forge', branch: 'feat/pricing', draft: false, merged: false, review: 'approved', closes: ['acme/site#41'], atlasApproved: true, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z', comments: 3 },
+  { number: 42, title: 'Fix the login bug', url: 'https://github.com/acme/site/pull/42', author: 'scout', branch: 'fix/login', draft: false, merged: false, review: 'pending', closes: ['#42'], atlasApproved: false, createdAt: '2026-12-02T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z', comments: 1 },
+  { number: 43, title: 'Tidy the README', url: 'https://github.com/acme/site/pull/43', author: 'forge', branch: 'docs/readme', draft: true, merged: false, review: 'changes-requested', closes: ['#43'], atlasApproved: true, createdAt: '2026-12-03T00:00:00Z', updatedAt: '2026-12-12T00:00:00Z', comments: 5 },
+];
 const NEED_DETAIL = {
   nwaiting1: {
     auto: true,
@@ -410,10 +415,20 @@ const NEED_DETAIL = {
     tickets: [{ ...TICKETS[1], sessionId: 'ticket-tquestion' }],
   },
   ndone0001: { asks: [{ at: Date.now() - 200 * MIN, text: 'How did we do this week?' }], results: [{ at: Date.now() - 60 * MIN, botId: 'bot-b', ticket: 'tdone0001', text: 'Revenue up **12%**.' }], tickets: [TICKETS[5]] },
+  nworking1: {
+    asks: [{ at: Date.now() - 90 * MIN, text: 'Compare Q3 pricing' }],
+    results: [],
+    // 开发 / 测试 / 审查 各轮汇报（issue #69）.
+    reports: [
+      { at: Date.now() - 80 * MIN, botId: 'bot-b', ticket: 'tworking1', status: 'progress', text: '开发：初版抓取脚本已经写好。' },
+      { at: Date.now() - 70 * MIN, botId: 'bot-c', ticket: 'tworking1', status: 'done', text: '测试：12 项全部通过。' },
+    ],
+    tickets: [TICKETS[0]],
+  },
   ntodo0001: { description: 'Three tiers, yearly toggle.', asks: [{ at: Date.now() - 9 * 24 * 60 * MIN, text: 'Pricing page\n\nThree tiers, yearly toggle.', via: 'board' }], results: [], tickets: [] },
 };
 const needView = (id) => {
-  const row = NEEDS.find((r) => r.id === id);
+  const row = (STATE.needRows ?? NEEDS).find((r) => r.id === id);
   return row ? { asks: [], results: [], tickets: [], ...row, ...(NEED_DETAIL[id] ?? {}) } : null;
 };
 // Everything said about a request, oldest first (GET needs/<ref>/history).
@@ -472,8 +487,16 @@ function mockFetch(posts = []) {
       const view = needView(decodeURIComponent(path.slice('/__dsh_bots/needs/'.length).split('?')[0]));
       return view ? { ok: true, json: async () => view } : { ok: false, status: 404, json: async () => null };
     }
-    if (path.startsWith('/__dsh_bots/needs')) return { ok: true, json: async () => ({ items: NEEDS, next_offset: null }) };
+    if (path.startsWith('/__dsh_bots/needs')) return { ok: true, json: async () => ({ items: STATE.needRows ?? NEEDS, next_offset: null }) };
     if (path.startsWith('/__dsh_bots/projects')) return { ok: true, json: async () => ({ items: PROJECTS }) };
+    // Issue #69: the projects panel's PR tab and the rail's 待审批 count. Tests can override via STATE.
+    if (path.startsWith('/__dsh_bots/prs/pending')) return { ok: true, json: async () => ({ pending: STATE.prPending ?? 0, approved: STATE.prApproved ?? 0 }) };
+    if (path.startsWith('/__dsh_bots/prs')) {
+      const q = new URL(path, 'http://x').searchParams;
+      if (q.get('project') !== 'pjopc00001') return { ok: true, json: async () => ({ items: [], approved: 0, pending: 0, reason: 'no-project' }) };
+      const items = STATE.prs ?? PRS;
+      return { ok: true, json: async () => ({ items, approved: items.filter((r) => r.review === 'approved').length, pending: items.filter((r) => r.review !== 'approved').length }) };
+    }
     if (path.startsWith('/__dsh_bots/tickets/')) {
       const proc = /^\/__dsh_bots\/tickets\/([^/]+)\/process$/.exec(path);
       if (proc) return { ok: true, json: async () => TICKET_PROCESS[decodeURIComponent(proc[1])] ?? { ok: true, items: [], count: 0 } };
@@ -1965,8 +1988,8 @@ test('DBOTS-61: every rail tile leads with its running badge, Requests included 
       const chips = findAll(entry, (n) => n.props[runningAttr] !== undefined || n.props[queuedAttr] !== undefined);
       return chips.map((c) => (c.props[runningAttr] !== undefined ? 'running' : 'queued'));
     };
-    // Projects and Tasks already set the convention: the in-flight badge comes first.
-    assert.deepEqual(orderOf('data-dsh-bots-projects-entry', 'data-dsh-bots-projects-working', 'data-dsh-bots-projects-todo'), ['running', 'queued']);
+    // Tasks sets the convention: the in-flight badge comes first. (The Projects tile no longer uses
+    // needs count badges — issue #69 replaced them with the 待审核 PR badge, covered by its own tests.)
     assert.deepEqual(orderOf('data-dsh-bots-tasks-entry', 'data-dsh-bots-task-running-count', 'data-dsh-bots-task-queued-count'), ['running', 'queued']);
     // Requests must match: 正在开发 before 待办, in both languages (the order is language-independent).
     assert.deepEqual(orderOf('data-dsh-bots-needs-entry', 'data-dsh-bots-need-working-count', 'data-dsh-bots-need-todo-count'), ['running', 'queued'], 'the Requests tile leads with the running badge, like Projects and Tasks');
@@ -6435,7 +6458,7 @@ test('board: projects are added, changed and removed from the board', async () =
   v.hooks.runCleanups();
 });
 
-test('projects view: the rail opens it; a project shows its fields and the cards and tasks filed under it, each opening its page', async () => {
+test('projects view: the rail opens it; a project shows compact fields and its needs cards in the 需求 tab, each opening its page', async () => {
   const v = await openView('data-dsh-bots-projects-entry');
   assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-projects-view']).length, 1, 'the projects view is open');
   // The list, and the first project on the right.
@@ -6447,20 +6470,63 @@ test('projects view: the rail opens it; a project shows its fields and the cards
   assert.match(text, /Ship weekly/);
   assert.match(text, /\/Users\/me\/opc/);
   assert.match(text, /OPC/);
-  // Its cards (with their board references) and its tasks.
-  assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']).sort(), ['nworking1', 'ntodo0001'].sort());
-  assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-task']).map((n) => n.props['data-dsh-bots-task']).sort(), ['tdone0001', 'tworking1']);
+  // Compact fields: name/value share a line, not one row per field.
+  assert.ok(findAll(detail, (n) => n.props['data-dsh-bots-project-fact']).length >= 5, 'facts are shown inline');
+  // Issue #69 rewrite: no PR tab any more; needs are the one list, tasks stay out.
+  assert.equal(findAll(detail, (n) => n.props['data-dsh-bots-project-tab']).length, 0, 'there is no PR tab');
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-task']).length, 0, 'no task cards in the projects view');
+  assert.deepEqual(findAll(detail, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']).sort(), ['nworking1', 'ntodo0001'].sort());
   // A card opens its page.
   click(v.tree, 'data-dsh-bots-project-need', 'nworking1');
   await v.rerender();
   assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1').length, 1, 'the card opened');
-  // Back to projects: a task opens its page.
-  click(v.tree, 'data-dsh-bots-projects-entry');
-  await v.rerender();
-  click(v.tree, 'data-dsh-bots-task', 'tworking1');
-  await v.rerender();
-  assert.match(collect(v.tree).join(' '), /Fix it\./, 'the task page opened');
   v.hooks.runCleanups();
+});
+
+test('projects view: 待审核 shows only on a need whose issue is closed by a dispatcher-approved PR', async () => {
+  await withTaskState({ state: { needRows: [
+    { ...NEEDS[1], links: [{ kind: 'github', ref: 'acme/site#41' }] },
+    { ...NEEDS[4], links: [{ kind: 'github', ref: 'acme/site#42' }] },
+  ] } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const badges = findAll(v.tree, (n) => n.props['data-dsh-bots-need-pending-review']);
+    assert.deepEqual(badges.map((n) => n.props['data-dsh-bots-need-pending-review']), ['nworking1'], 'only the approved PR’s need is 待审核');
+    assert.match(collect(badges[0]).join(''), /Awaiting approval/);
+    v.hooks.runCleanups();
+  });
+});
+
+test('need detail: shows every report round and 通过审核 posts to the server merge route', async () => {
+  await withTaskState({ state: { needRows: [{ ...NEEDS[1], links: [{ kind: 'github', ref: 'acme/site#41' }] }] } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    click(v.tree, 'data-dsh-bots-project-need', 'nworking1');
+    await v.rerender(5);
+    const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1')[0];
+    assert.ok(detail, 'the card opened');
+    const reports = findAll(detail, (n) => n.props['data-dsh-bots-need-report']);
+    assert.equal(reports.length, 2, 'both report rounds are shown');
+    const text = collect(detail).join(' ');
+    assert.match(text, /初版抓取脚本/);
+    assert.match(text, /12 项全部通过/);
+    const approve = findAll(detail, (n) => n.props['data-dsh-bots-need-approve'])[0];
+    assert.ok(approve, 'the 通过审核 button is shown for an approved PR');
+    approve.props.onClick();
+    await v.rerender(2);
+    const merge = v.posts.find((p) => p.path.endsWith('/prs/merge'));
+    assert.deepEqual(merge?.body, { need: 'nworking1', pr: 41 }, 'the browser only calls the local merge route, never GitHub');
+    v.hooks.runCleanups();
+  });
+});
+
+test('need detail: a PR awaiting the dispatcher’s review has no 通过审核 button', async () => {
+  await withTaskState({ state: { needRows: [{ ...NEEDS[4], links: [{ kind: 'github', ref: 'acme/site#42' }] }] } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    click(v.tree, 'data-dsh-bots-project-need', 'ntodo0001');
+    await v.rerender();
+    const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'ntodo0001')[0];
+    assert.equal(findAll(detail, (n) => n.props['data-dsh-bots-need-approve']).length, 0);
+    v.hooks.runCleanups();
+  });
 });
 
 /** Like openView, but the GET /needs list returns `items`, so rendered card order can be asserted. */
@@ -6601,38 +6667,31 @@ test('projects view: the project shows the branch its folder has checked out, or
   v.hooks.runCleanups();
 });
 
-test('projects view: the rail tile carries what the projects hold queued and under way, as colour-coded badges, and never wraps', async () => {
-  await withTaskState({ state: { needs: { waiting: 0, working: 2, todo: 3, total: 5 } } }, async () => {
+test('projects view: the rail tile carries how many PRs await review, as a colour-coded badge, never wrapping', async () => {
+  await withTaskState({ state: { prPending: 3, prApproved: 2 } }, async () => {
     const v = await openView('data-dsh-bots-projects-entry');
     const tile = findAll(v.tree, (n) => n.props['data-dsh-bots-projects-entry'])[0];
-    // Both counts sit beside the name as the same colour-coded bubbles as the requests/tasks tiles: amber
-    // for queued (To do), green for under way; each with its own Chinese-only tooltip and no glyph.
-    const todo = findAll(tile, (n) => n.props['data-dsh-bots-projects-todo'] !== undefined)[0];
-    const working = findAll(tile, (n) => n.props['data-dsh-bots-projects-working'] !== undefined)[0];
-    assert.equal(todo.props['data-dsh-bots-projects-todo'], 3);
-    assert.equal(todo.props.title, '3 个排队');
-    assert.equal(collect(todo).join(''), '3', 'a colour bubble draws only the number, no emoji');
-    assert.equal(working.props['data-dsh-bots-projects-working'], 2);
-    assert.equal(working.props.title, '2 个正在开发');
-    assert.equal(collect(working).join(''), '2');
-    assert.match(todo.props.style.background, /state-warn-primary/, 'queued is amber');
-    assert.match(working.props.style.background, /state-success-primary/, 'under way is green');
-    assert.notEqual(todo.props.style.background, working.props.style.background);
-    // The name and the counts are one line: nothing wraps, the name gives way instead.
+    // Beside 项目 is the 待审批 PR count (issue #69), not the needs counts; one amber bubble, number only.
+    assert.equal(findAll(tile, (n) => n.props['data-dsh-bots-projects-todo'] !== undefined).length, 0);
+    assert.equal(findAll(tile, (n) => n.props['data-dsh-bots-projects-working'] !== undefined).length, 0);
+    const pending = findAll(tile, (n) => n.props['data-dsh-bots-projects-pr-pending'] !== undefined)[0];
+    assert.ok(pending, 'the PR-pending chip is shown');
+    assert.equal(pending.props['data-dsh-bots-projects-pr-pending'], 3);
+    assert.equal(collect(pending).join(''), '3', 'a colour bubble draws only the number, no emoji');
+    assert.match(pending.props.title, /3 PRs awaiting approval/);
+    assert.match(pending.props.style.background, /state-warn-primary/, 'awaiting review is amber');
     const names = findAll(tile, (n) => n.type === 'span' && n.props.style?.whiteSpace === 'nowrap');
     assert.ok(names.length, 'the tile name never wraps');
-    // The tile's own tooltip keeps both languages and says what the counts are.
-    assert.match(tile.props.title, /^Projects · 3 waiting to start · 2 under way$/);
+    assert.match(tile.props.title, /3 PRs awaiting approval$/);
     v.hooks.runCleanups();
   });
 });
 
-test('projects view: with nothing queued or under way the tile shows no counts, as the badges do', async () => {
-  await withTaskState({ state: { needs: { waiting: 0, working: 0, todo: 0 } } }, async () => {
+test('projects view: with no PR awaiting review the tile shows no count, as the badges do', async () => {
+  await withTaskState({ state: { prPending: 0 } }, async () => {
     const v = await openView('data-dsh-bots-projects-entry');
     const tile = findAll(v.tree, (n) => n.props['data-dsh-bots-projects-entry'])[0];
-    assert.equal(findAll(tile, (n) => n.props['data-dsh-bots-projects-todo'] !== undefined).length, 0);
-    assert.equal(findAll(tile, (n) => n.props['data-dsh-bots-projects-working'] !== undefined).length, 0);
+    assert.equal(findAll(tile, (n) => n.props['data-dsh-bots-projects-pr-pending'] !== undefined).length, 0);
     assert.equal(tile.props.title, 'Projects · Manage projects and what is filed under them');
     v.hooks.runCleanups();
   });

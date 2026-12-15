@@ -46,6 +46,9 @@ import { ADDED_LEADS, OLD_LEADS, TEAMS, namesBot, ownTeamView, teamIdFor, teamTi
 import { deskTasksOfLead, planLeadMigration, planTeamMigration } from './lib/team-migration.mjs';
 import { maskedApp, scanExternalMcp } from './lib/mcp-import.mjs';
 import { createUnfurler } from './lib/unfurl.mjs';
+import { apiBaseOf, repoParts, reposOf } from './lib/channels/github.mjs';
+import { createPrSource } from './lib/prs.mjs';
+import { createPrApprovals } from './lib/pr-approvals.mjs';
 import { isLogoName, withLogo } from './lib/logos.mjs';
 import { askNoticeText, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
 import { clipLine, createActivity, scrub, summarizeCall } from './lib/activity.mjs';
@@ -129,7 +132,7 @@ const AVATAR_ATTEMPTS = 3;
 /** Errors from a gateway or the network rather than from the request itself. */
 export const TRANSIENT = /\b(408|409|429|500|502|503|504|520|522|524)\b|connection (lost|reset|closed)|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|fetch failed|could not reach|did not answer within|overloaded|temporarily/i;
 
-export const TOOL_NAMES = ['bot_list', 'bot_create', 'bot_update', 'bot_delete', 'bot_send_message', 'bot_reply', 'bot_recall', 'bot_ticket', 'bot_need', 'bot_schedule', 'bots_memory_save', 'bots_memory_forget', 'bots_memory_search'];
+export const TOOL_NAMES = ['bot_list', 'bot_create', 'bot_update', 'bot_delete', 'bot_send_message', 'bot_reply', 'bot_recall', 'bot_ticket', 'bot_need', 'bot_pr_approve', 'bot_schedule', 'bots_memory_save', 'bots_memory_forget', 'bots_memory_search'];
 /** Message ids of the plugin's own deliveries start with this, so a retry can tell it already delivered one. */
 const MESSAGE_PREFIX = 'bots:';
 /** Where in the shared workspace the files people send in chat apps are saved (Bots 0.25.5). */
@@ -398,6 +401,40 @@ export function apply(ctx, config, deps = {}) {
   const workdir = typeof cfg.workdir === 'string' && cfg.workdir.trim() ? cfg.workdir.trim() : join(homeDir(), 'bots', 'workspace');
   // What work belongs to (Bots 0.12): a request filed under a project is numbered there, and its tasks work in its folder.
   const projects = createProjects(dir, { now: nowMs, home });
+  // Pull requests of a project's repo, read from the configured GitHub Issues app (issue #69). The source
+  // caches each repo for a minute, so the panel polling at its usual rate costs at most one API call a minute.
+  const prSource = createPrSource({ now: nowMs, ...(deps.fetch ? { fetchImpl: deps.fetch } : {}) });
+  // Issue #69 rewrite: the dispatcher's approvals decide which PRs show as 待审核 and may be merged from a need.
+  const prApprovals = createPrApprovals(dir, { now: nowMs });
+  /**
+   * The GitHub token and server to read a project's PRs with. A token belongs to exactly one GitHub server, so we
+   * only ever use a `github-issues` app that watches this exact repo: its token and its server's API base stay bound
+   * together. Never fall back to an arbitrary app's token — that could send it to the project repo's (possibly
+   * different, even hostile) host. `null` means "not connected", reported plainly rather than as an empty success.
+   */
+  function githubSourceFor(project) {
+    const repo = String(project?.repo ?? '').trim();
+    if (!repo) return null;
+    const watching = repo.toLowerCase();
+    const apps = library.list().filter((a) => a.template === 'github-issues' && a.enabled !== false);
+    const app = apps.find((a) => String(a.values?.token ?? '').trim() && reposOf(a.values?.repos).some((r) => r.toLowerCase() === watching));
+    if (!app) return null;
+    const token = String(app.values.token).trim();
+    // The API base comes from the repo the app watches, i.e. the same server this token authenticates against.
+    const { host } = repoParts(watching);
+    return { repo, token, apiBase: apiBaseOf(host) };
+  }
+  /** The PR view for one project: `{ items, approved, pending }`, or `reason` when it cannot be read. */
+  async function projectPrs(project) {
+    const source = githubSourceFor(project);
+    if (!source) return { items: [], approved: 0, pending: 0, reason: project?.repo ? 'no-token' : 'no-repo' };
+    const answer = await prSource.view(source);
+    const items = answer.items.map((r) => ({ ...r, atlasApproved: prApprovals.has(source.repo, r.number) }));
+    const approved = items.filter((r) => r.review === 'approved').length;
+    // 待审核: reviewed by the dispatcher, waiting for the person's 通过审核. Not a GitHub review state.
+    const pending = items.filter((r) => r.atlasApproved).length;
+    return { items, approved, pending, ...(answer.error ? { error: answer.error } : {}) };
+  }
   const zone = (() => {
     try {
       return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -731,8 +768,11 @@ export function apply(ctx, config, deps = {}) {
       store.onChange(() => reapply()),
     'bots: re-apply changed bots',
   );
-  // A changed app (a new key) changes every bot connected to it.
-  ctx.effect(() => library.onChange(() => reapply()), 'bots: re-apply bots of changed apps');
+  // A changed app (a new key) changes every bot connected to it, and invalidates cached PR answers (a token rotation).
+  ctx.effect(() => library.onChange(() => {
+    prSource.clear();
+    reapply();
+  }), 'bots: re-apply bots of changed apps');
   ctx.effect(() => () => {
     for (const id of [...installed.keys()]) uninstall(id);
     discussions.flush();
@@ -3010,6 +3050,10 @@ export function apply(ctx, config, deps = {}) {
   /** One need in full: the row, the person's words, its tasks and what they delivered. */
   function needView(n) {
     const list = needTasks(n);
+    // Issue #69: all report rounds live only on the detail view — the 5-second board poll must not carry them.
+    const reports = list
+      .flatMap((t) => t.reports.map((r) => ({ at: r.at, botId: t.botId, ticket: t.id, status: r.status, text: clip(String(r.text ?? ''), 4000).text })))
+      .sort((a, b) => a.at - b.at);
     const results = list
       .flatMap((t) => t.reports.filter((r) => r.status === 'done').map((r) => ({ at: r.at, botId: t.botId, ticket: t.id, text: clip(String(r.text ?? ''), 4000).text })))
       .sort((a, b) => a.at - b.at);
@@ -3021,6 +3065,7 @@ export function apply(ctx, config, deps = {}) {
       ...(n.files?.length ? { files: n.files } : {}),
       asks: n.asks,
       tickets: list.map(ticketRow),
+      reports,
       results,
     };
   }
@@ -6125,6 +6170,36 @@ export function apply(ctx, config, deps = {}) {
       },
     }),
     defineTool({
+      name: 'bot_pr_approve',
+      description: 'Record that you (the dispatcher) reviewed a GitHub pull request and approve it for the person to merge from its need page. Only the dispatcher in its own conversation may do this. The approval makes the PR show as 待审核 on its need and enables the 通过审核 button; the merge itself is done later by the server, not here.',
+      parameters: {
+        pr: { type: 'number', required: true, description: 'The PR number.' },
+        need: { type: 'string', description: 'The need card (id or OPC-12) whose linked issue this PR closes; its project repo is used.' },
+        repo: { type: 'string', description: 'owner/repo (or host/owner/repo) when no need is given. Must be a repo of a configured project watched by a github-issues app.' },
+      },
+      output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ approval: v.approval }) },
+      execute: async (args, exec) => {
+        const { sessionId, bot: sender } = actor(exec);
+        if (!sender) throw new Error('only the dispatcher reviews PRs');
+        const front = sender.role === 'primary' && isHomeOf(sender, sessionId) && !ticketOf(sessionId);
+        if (!front) throw new Error('only the dispatcher reviews PRs; report on your task instead');
+        let repo = String(args.repo ?? '').trim();
+        if (args.need) {
+          const n = needByRef(String(args.need ?? ''));
+          if (!n) throw new Error(`no need ${String(args.need).trim()}`);
+          const p = projects.get(String(n.projectId ?? ''));
+          if (!p?.repo) throw new Error('that need has no project repo');
+          repo = p.repo;
+        }
+        if (!repo) throw new Error('give `need` or `repo`');
+        // Never record an approval for a repo we cannot read with a token bound to its own server.
+        if (!githubSourceFor({ repo })) throw new Error('no github-issues app watches this repo');
+        const number = Number(args.pr);
+        const rec = prApprovals.approve({ repo, number, by: sender?.id ?? '' });
+        return { ok: true, text: `PR #${rec.number} of ${rec.repo} is 待审核: the person can press 通过审核 on its need.`, approval: rec };
+      },
+    }),
+    defineTool({
       name: 'bot_schedule',
       description:
         "Manage a bot's scheduled tasks: at each occurrence the prompt is delivered to that bot's conversation as a scheduled instruction. Actions: create, list, update, delete, pause, resume, run (now). Timing: kind=at (at: ISO date-time with offset), every (every_minutes), daily (time HH:MM), weekly (time + weekdays 1=Mon…7=Sun), cron (five fields). Times are in time_zone, default the user's zone.",
@@ -7457,6 +7532,47 @@ export function apply(ctx, config, deps = {}) {
     'mobile/push/test': { post: (body) => push.test(body) },
     // Projects (Bots 0.12): what the cards on the board are filed under.
     projects: { get: () => ({ items: projects.list().map(projectView) }) },
+    // Issue #69: the projects panel's PR tab and the rail's 待审批 count. A repo/token pair is read at most
+    // once a minute (prSource caches), so polling these costs no more than polling any other view.
+    prs: {
+      get: async (url) => {
+        const id = String(url.searchParams.get('project') ?? '');
+        const p = id ? projects.get(id) : null;
+        if (!p) return { items: [], approved: 0, pending: 0, reason: 'no-project' };
+        return projectPrs(p);
+      },
+    },
+    'prs/pending': {
+      get: async () => {
+        // Only projects with a repo and a configured token can have PRs; each repo is cached.
+        const rows = await Promise.all(projects.list().map((p) => (p.repo ? projectPrs(p) : null)));
+        const pending = rows.reduce((n, r) => n + (r?.pending ?? 0), 0);
+        const approved = rows.reduce((n, r) => n + (r?.approved ?? 0), 0);
+        return { pending, approved };
+      },
+    },
+    // Issue #69 rewrite: a need's 通过审核 merges the PR that closes its issue. The token stays here;
+    // the dispatcher's approval is checked again so a stale or crafted panel request cannot merge early.
+    'prs/merge': {
+      post: async (body) => {
+        const n = needByRef(String(body?.need ?? ''));
+        if (!n) throw new Error('no such need');
+        const issueRefs = (Array.isArray(n.links) ? n.links : []).filter((l) => l?.kind === 'github' && typeof l.ref === 'string').map((l) => l.ref);
+        if (!issueRefs.length) throw new Error('the need has no linked GitHub issue');
+        // A card filed before projects were numbered can still name its repo in its issue link.
+        const p = projects.get(String(n.projectId ?? body?.project ?? ''))
+          ?? projects.list().find((x) => x.repo && issueRefs.some((r) => String(r).toLowerCase().startsWith(`${x.repo.toLowerCase()}#`)));
+        const source = githubSourceFor(p);
+        if (!source) throw new Error(p?.repo ? 'no-token' : 'no-repo');
+        const number = Number(body?.pr);
+        if (!Number.isInteger(number) || number <= 0) throw new Error('bad PR number');
+        if (!prApprovals.has(source.repo, number)) throw new Error('PR is not approved by the dispatcher yet');
+        const merged = await prSource.merge({ ...source, number, issueRefs });
+        const done = finishNeed(n, 'reviewer');
+        prApprovals.revoke({ repo: source.repo, number });
+        return { ok: true, ...merged, need: needView(needs.get(done.id)) };
+      },
+    },
     'projects/save': {
       post: (body) => {
         const input = body?.project && typeof body.project === 'object' ? body.project : {};
@@ -8522,7 +8638,7 @@ export function apply(ctx, config, deps = {}) {
 
   /** For tests: which per-Session records this process still keeps for `sessionId`. */
   const tracked = (sessionId) => ({ trigger: trigger.has(sessionId), answered: answered.has(sessionId), turn: turnState.has(sessionId), delivered: deliveredIds.has(sessionId), history: historyRead.has(sessionId) });
-  return { mobile, store, discussions, library, state, deliver, install, reconcile, installed, routes, channels, memory, ledger, topics, settings, newTopic, dream, sweep, serveDelivered, serveReferenced, userSend: async (...a) => (await userSend(...a)).sessionId, panelSend: userSend, openTasks, codexSync, finishTask, tickets, slots, pump, botOfSession, request, ticketView, ticketUpkeep, watch, startup, recoverTickets, tracked, migrateTeams };
+  return { mobile, store, discussions, library, state, deliver, install, reconcile, installed, routes, needs, prApprovals, channels, memory, ledger, topics, settings, newTopic, dream, sweep, serveDelivered, serveReferenced, userSend: async (...a) => (await userSend(...a)).sessionId, panelSend: userSend, openTasks, codexSync, finishTask, tickets, slots, pump, botOfSession, request, ticketView, ticketUpkeep, watch, startup, recoverTickets, tracked, migrateTeams };
 }
 
 function serveAvatar(dir, req, res) {
