@@ -1712,7 +1712,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   ],
                 })
               : null,
-            onApps ? h(NavTile, { key: 'apps', icon: Icon.puzzle(15), label: t('navApps'), hint: appCount ? t('navAppsHint', { n: appCount }) : t('navAppsNone'), active: view === 'apps', attr: 'data-dsh-bots-apps-entry', onClick: onApps }) : null,
+            onApps ? h(NavTile, { key: 'apps', icon: Icon.puzzle(15), label: t('navConnectors'), hint: appCount ? t('navAppsHint', { n: appCount }) : t('navAppsNone'), active: view === 'apps', attr: 'data-dsh-bots-apps-entry', onClick: onApps }) : null,
           ].filter(Boolean);
           const rest = [
             h(NavTile, { key: 'activity', icon: Icon.activity(15), label: t('activity'), hint: t('activityHint', { n: messageCount ?? 0 }), active: view === 'activity', attr: 'data-dsh-bots-activity', onClick: onActivity }),
@@ -12946,6 +12946,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         addAppTitle: 'Add app',
         editAppTitle: 'Edit app',
         tab_connections: 'Connections',
+        navConnectors: 'Connectors',
         navApps: 'Apps',
         navAppsHint: '{n} added',
         navAppsNone: 'Added once, used by the team',
@@ -14335,6 +14336,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         addAppTitle: '添加应用',
         editAppTitle: '编辑应用',
         tab_connections: '连接',
+        navConnectors: '连接器',
         navApps: '应用',
         navAppsHint: '已添加 {n} 个',
         navAppsNone: '添加一次，全队共用',
