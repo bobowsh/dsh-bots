@@ -194,6 +194,14 @@ window.__ModuleLoader__.load({
       const hit = responseCache.get(path);
       return hit && Date.now() - hit.at < maxAge ? hit.value : null;
     }
+    // Issue #82: a view switch remounts the component, so it cannot know whether this is a fresh visit.
+    // Past the TTL the fresh hit is null, but the last answer is still on hand: paint it on the first
+    // frame (stale-while-revalidate) instead of a blank view that waits for the network. usePoll still
+    // issues a background GET because `hit` is null, so the stale frame is refreshed at once.
+    function staleResponse(path) {
+      const hit = responseCache.get(path);
+      return hit ? hit.value : null;
+    }
     function dropCached(path) {
       responseCache.delete(path);
       requestSerial.delete(path);
@@ -2947,7 +2955,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     function useMessages(botId, active = true, topic = '') {
       const path = `messages?limit=${topic ? 500 : 200}${botId ? `&bot=${encodeURIComponent(botId)}` : ''}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`;
       const hit = cachedResponse(path);
-      const [data, setData] = useState(() => (hit && Array.isArray(hit.items) ? messagesData(hit) : null));
+      // A remount past the TTL has no fresh hit: fall back to the last answer so the first frame is
+      // never blank. The usePoll below still fires a background GET because `hit` is null.
+      const stale = hit ?? staleResponse(path);
+      const [data, setData] = useState(() => (stale && Array.isArray(stale.items) ? messagesData(stale) : null));
       const [failed, setFailed] = useState(false);
       const alive = useRef(true);
       const shown = useRef(path);
@@ -4645,6 +4656,26 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** The periods the board filters by: when a card was filed, in days of the person's own calendar. */
     const BOARD_PERIODS = ['today', 'week', 'month', 'lastMonth', 'custom'];
     /**
+     * The board's status filters. `id` is the column it narrows the board to; `statuses` are the card
+     * statuses the host counts in it (a question or a failed task shares "waiting for you", and paused,
+     * canceled and dropped cards share the folded-away group). '' leaves every column on the board.
+     */
+    const BOARD_STATUS_FILTERS = [
+      { id: '', key: 'all' },
+      { id: 'todo', key: 'todo' },
+      { id: 'working', key: 'working' },
+      { id: 'needs', key: 'needs' },
+      { id: 'done', key: 'done' },
+      { id: 'stopped', key: 'stopped' },
+    ];
+    const NEED_STATUSES_OF_FILTER = {
+      todo: 'todo',
+      working: 'working',
+      needs: 'waiting,failed',
+      done: 'done',
+      stopped: 'stopped,canceled,paused',
+    };
+    /**
      * The days a period covers, as `{from, to}` in ms: `to` is the start of the day after the last one, so
      * the last day counts whole; 0 leaves that end open. A week starts on Monday. `custom` takes the two
      * days of a date input (`YYYY-MM-DD`, either may be empty; the wrong way round, they are swapped).
@@ -4671,7 +4702,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return { from: 0, to: 0 };
     }
     /** What the board was last filtered by. Kept while the page is open, so coming back from a card finds the same list. */
-    let boardFilters = { project: '', period: '', from: '', to: '', q: '', archived: false };
+    let boardFilters = { project: '', period: '', from: '', to: '', q: '', status: '', archived: false };
     /** One card on the board: its reference and title, how far it got, who works on it, the latest word. It can be dragged to another column. */
     function BoardCard({ t, row, onOpen, onDrag, onAction = null, action = null }) {
       const latest = row.latest && typeof row.latest === 'object' && str(row.latest.preview).trim() ? row.latest : null;
@@ -5092,11 +5123,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * filed under it. A project is added, changed and removed here; removing one only unfiles its
      * cards and tasks (they stay, under no project), never deletes them.
      */
-    function ProjectsView({ t, bots, env, toast, onOpenNeed, onOpenTask, onChanged }) {
+    function ProjectsView({ t, bots, primaryId, env, toast, onOpenNeed, onOpenTask, onChanged }) {
       const { data, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       const projects = projectRows(data);
       const [selectedId, setSelectedId] = useState(null);
       const [editing, setEditing] = useState(null); // null, {} for a new one, or the project being changed
+      const [newNeedFor, setNewNeedFor] = useState(null); // the project id whose new-need form is open (issue #66)
+      const [needVersion, setNeedVersion] = useState(0); // bumped after filing, to refresh the project's cards
       const [form, setForm] = useState({ name: '', key: '', dir: '', repo: '', brief: '' });
       const [error, setError] = useState('');
       const [busy, setBusy] = useState(false);
@@ -5212,6 +5245,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     'data-dsh-bots-project': p.id,
                     onClick: () => {
                       setEditing(null);
+                      if (p.id !== selected?.id) setNewNeedFor(null);
                       setSelectedId(p.id);
                     },
                     style: { alignItems: 'flex-start', padding: '9px 10px', textAlign: 'left' },
@@ -5230,7 +5264,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const detail = editing
         ? formPane
         : selected
-          ? h(ProjectPanel, { key: `${selected.id}:${selected.updatedAt ?? ''}`, t, project: selected, env, toast, onEdit: () => edit(selected), onRemove: () => setRemoving(selected), onReturnMain: () => returnMain(selected), onOpenNeed, onOpenTask })
+          ? h(ProjectPanel, { key: `${selected.id}:${selected.updatedAt ?? ''}:${needVersion}`, t, project: selected, env, toast, onEdit: () => edit(selected), onRemove: () => setRemoving(selected), onReturnMain: () => returnMain(selected), onOpenNeed, onOpenTask, onNewNeed: (id) => setNewNeedFor(id) })
           : h('div', { 'data-dsh-bots-project-none': true, style: { flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.faint, fontSize: SMALL, padding: 24, textAlign: 'center' } }, data ? t('projectSelectOne') : t('loading'));
       return h(
         'div',
@@ -5252,10 +5286,28 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               onConfirm: () => remove(removing),
             })
           : null,
+        // The project's "New need" reuses the board's card form, already filed under this project.
+        newNeedFor
+          ? h(CardForm, {
+              t,
+              bots,
+              primaryId,
+              projects,
+              project: newNeedFor,
+              env,
+              toast,
+              onClose: () => setNewNeedFor(null),
+              onCreated: () => {
+                setNewNeedFor(null);
+                setNeedVersion((v) => v + 1);
+                onChanged?.();
+              },
+            })
+          : null,
       );
     }
     /** One project as the Projects view shows it: its fields, and the cards and tasks filed under it. */
-    function ProjectPanel({ t, project, env, toast, onEdit, onRemove, onReturnMain, onOpenNeed, onOpenTask }) {
+    function ProjectPanel({ t, project, env, toast, onEdit, onRemove, onReturnMain, onOpenNeed, onOpenTask, onNewNeed }) {
       const { data: ndata } = useJson(`needs?project=${encodeURIComponent(project.id)}&limit=300&archived=all`, STATE_POLL_MS);
       const { data: tdata } = useJson(`tickets?project=${encodeURIComponent(project.id)}&limit=200`, STATE_POLL_MS);
       // Defensive: keep only this project's cards (the Host filters, but an older answer must not leak another's).
@@ -5277,6 +5329,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h(CardRef, { text: project.key }),
           h('span', { style: { fontWeight: 700, fontSize: 17, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, project.name),
           h('span', { style: { flex: 1 } }),
+          h(Btn, { size: 'sm', kind: 'primary', icon: Icon.plus(12), onClick: () => onNewNeed?.(project.id), 'data-dsh-bots-project-new-need': project.id }, t('projectNewNeed')),
           h(Btn, { size: 'sm', kind: 'ghost', title: t('projectReturnMain'), onClick: onReturnMain, 'data-dsh-bots-project-return-main': project.id }, t('projectReturnMain')),
           h(Btn, { size: 'sm', icon: Icon.edit(12), onClick: onEdit, 'data-dsh-bots-project-edit': project.id }, t('edit')),
           h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.trash(12), title: t('projectRemove'), onClick: onRemove, 'data-dsh-bots-project-remove': project.id }),
@@ -5343,9 +5396,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The words in the box; `view.q` is what is searched for (an input method's unfinished text is not).
       const [typed, setTyped] = useState(view.q);
       const range = periodRange(view.period, view);
-      const filtering = Boolean(range.from || range.to || view.q);
+      const filtering = Boolean(range.from || range.to || view.q || view.status);
       // The host filters, so a match is found however old it is; the project is picked among what came back.
-      const path = `needs?limit=300${range.from ? `&from=${range.from}` : ''}${range.to ? `&to=${range.to}` : ''}${view.q ? `&q=${encodeURIComponent(view.q)}` : ''}${view.archived ? '&archived=1' : ''}`;
+      // A status narrows to one group of card statuses; the host does it before the page is cut, so the
+      // number shown is the number that really matches, however many cards there are.
+      const statusQuery = NEED_STATUSES_OF_FILTER[view.status] ? `&status=${NEED_STATUSES_OF_FILTER[view.status]}` : '';
+      const path = `needs?limit=300${range.from ? `&from=${range.from}` : ''}${range.to ? `&to=${range.to}` : ''}${view.q ? `&q=${encodeURIComponent(view.q)}` : ''}${statusQuery}${view.archived ? '&archived=1' : ''}`;
       const { data, failed, reload: reloadFirst } = useJson(path, STATE_POLL_MS);
       const { data: pdata, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       // The pages after the first, loaded when asked for; they go when the list is another one, or is read again.
@@ -5378,14 +5434,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .catch(() => toast(t('actionFailed'), 'error'));
       const unfiled = all.filter((r) => !r.ref).length;
       const items = all.filter((r) => !filter || (filter === 'none' ? !r.ref : r.projectId === filter));
-      const columns = [
+      const allColumns = [
         { id: 'todo', status: 'todo', title: t('boardTodo'), empty: t('boardTodoEmpty') },
         { id: 'working', status: 'working', title: t('needsWorking'), empty: t('needsWorkingEmpty') },
         { id: 'needs', status: 'waiting', title: t('needsYou'), empty: t('needsYouEmpty') },
         { id: 'done', status: 'done', title: t('needsDone'), empty: t('needsDoneEmpty') },
       ].map((g) => ({ ...g, rows: items.filter((r) => needGroupOf(r) === g.id).sort(byCardNumber) }));
-      const stopped = items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
-      const done = columns[3];
+      // A status filter hides the other columns; the folded group stays hidden unless that is the one asked for.
+      const columns = allColumns.filter((g) => !view.status || g.id === view.status);
+      const stopped = view.status && view.status !== 'stopped' ? [] : items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
+      const done = allColumns[3];
       const doneCount = done.rows.length;
       done.rows = done.rows.slice(0, doneShown);
       // This week, as the person counts it: what they asked for since, and where it stands.
@@ -5416,6 +5474,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const periodChip = (id, label) => h('button', { key: id || 'any', type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-period': id || 'any', 'data-active': view.period === id, onClick: () => look({ period: id }), style: { flex: 'none' } }, label);
       const dateInput = (key, label) =>
         h(Input, { key, type: 'date', value: view[key], 'aria-label': label, title: label, 'data-dsh-bots-board-date': key, onChange: (e) => look({ [key]: str(e.target.value) }), style: { width: 'auto', height: 26, fontSize: SMALL, flex: 'none' } });
+      const statusChip = (id, label) =>
+        h('button', { key: id || 'all', type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-status': id || 'all', 'data-active': view.status === id, onClick: () => look({ status: id }), style: { flex: 'none' } }, label);
+      // By status: show only one column of the board; 'all' puts them back. The count follows what is shown.
+      const statusTools = h(
+        'div',
+        { 'data-dsh-bots-board-status-tools': true, style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+        h('span', { style: { fontSize: SMALL, color: C.muted, flex: 'none' } }, t('boardStatus')),
+        BOARD_STATUS_FILTERS.map((f) => statusChip(f.id, t(`boardStatus_${f.key}`))),
+        h('span', { 'data-dsh-bots-board-count': items.length, style: { fontSize: SMALL, color: C.muted, flex: 'none', marginLeft: 'auto' } }, t('boardCount', { n: items.length })),
+      );
       const search = (value) => look({ q: str(value).trim() });
       // When a card was filed, and the words in it: both narrow the board, and the archive.
       const tools = h(
@@ -5439,7 +5507,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           style: { flex: '1 1 180px', maxWidth: 280, width: 'auto', height: 26, fontSize: SMALL },
         }),
         filtering || filter
-          ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '' })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
+          ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '' })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
           : null,
       );
       const more = next !== null ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: SMALL, color: C.muted } }, t('boardShowing', { n: all.length }), h(Btn, { size: 'sm', onClick: () => void loadMore(), 'data-dsh-bots-board-more': next }, t('boardLoadMore'))) : null;
@@ -5460,6 +5528,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 unfiled ? chip('none', t('noProject'), unfiled) : null,
               )
             : null,
+          statusTools,
           tools,
           // Narrowed, or the archive: how many cards that leaves. Otherwise this week at a glance.
           filtering || view.archived
@@ -10179,7 +10248,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** A GET loaded now and every `ms` while shown (`ms` 0 = once). */
     function useJson(path, ms = 0) {
       const hit = cachedResponse(path);
-      const [data, setData] = useState(() => hit);
+      // Past the TTL a remount has no fresh hit: paint the last answer at once (stale-while-revalidate)
+      // while usePoll still issues a background GET because `hit` is null. No cache at all stays null.
+      const stale = hit ?? staleResponse(path);
+      const [data, setData] = useState(() => stale);
       const [failed, setFailed] = useState(false);
       const alive = useRef(true);
       // The path asked for now: an answer to an earlier one (a search still being typed) is dropped.
@@ -12241,6 +12313,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           key: 'projects',
           t,
           bots,
+          primaryId,
           env: env2,
           toast: showToast,
           onOpenNeed: (id) => {
@@ -13564,6 +13637,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         boardPeriod_custom: 'Custom',
         boardFrom: 'From this day',
         boardTo: 'To this day (included)',
+        boardStatus: 'Status',
+        boardStatus_all: 'All',
+        boardStatus_todo: 'To do',
+        boardStatus_working: 'In progress',
+        boardStatus_needs: 'Waiting for you',
+        boardStatus_done: 'Done',
+        boardStatus_stopped: 'Paused / canceled',
+        boardCount: '{n} cards',
         boardSearch: 'Search number, title or description',
         boardClear: 'Clear filters',
         boardMatches: 'Matching cards: {n}',
@@ -13614,6 +13695,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectsIntro: 'File cards under a project to number them (OPC-12), and to give their tasks a folder to work in and a brief to read.',
         projectsEmpty: 'No projects yet.',
         projectNew: 'New project',
+        projectNewNeed: 'New need',
         projectEditTitle: 'Edit {key}',
         projectName: 'Name',
         projectKey: 'Key',
@@ -14954,6 +15036,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         boardPeriod_custom: '自定义',
         boardFrom: '开始日期',
         boardTo: '结束日期（含当天）',
+        boardStatus: '状态',
+        boardStatus_all: '全部',
+        boardStatus_todo: '待办',
+        boardStatus_working: '进行中',
+        boardStatus_needs: '等你处理',
+        boardStatus_done: '已完成',
+        boardStatus_stopped: '暂停·取消',
+        boardCount: '共 {n} 张需求',
         boardSearch: '搜编号、标题或描述',
         boardClear: '清除筛选',
         boardMatches: '找到 {n} 张卡片',
@@ -15004,6 +15094,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         projectsIntro: '把卡片归到项目下，卡片就按项目编号（如 OPC-12），它的任务也会在项目目录里工作，并读到项目简介。',
         projectsEmpty: '还没有项目。',
         projectNew: '新建项目',
+        projectNewNeed: '新建需求',
         projectEditTitle: '编辑 {key}',
         projectName: '名称',
         projectKey: '编号前缀',

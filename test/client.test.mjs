@@ -4587,6 +4587,78 @@ test('board filters: a period is whole days of your calendar, days picked by han
   }
 });
 
+test('board status filter: one column at a time, combined with the words, and the count matches the list', async () => {
+  const { v, asked } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs') return null;
+    let items = NEEDS;
+    const want = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
+    if (want.length) items = items.filter((r) => want.includes(r.status));
+    const q = (url.searchParams.get('q') ?? '').toLowerCase();
+    if (q) items = items.filter((r) => `${r.ref ?? ''} ${r.title}`.toLowerCase().includes(q));
+    return { items, next_offset: null };
+  });
+  const chip = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-board-status'] === id)[0];
+  const groups = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need-group']).map((n) => n.props['data-dsh-bots-need-group']);
+  const matchCount = () => findAll(v.tree, (n) => n.props['data-dsh-bots-board-matches'] !== undefined)[0].props['data-dsh-bots-board-matches'];
+  assert.equal(chip('all').props['data-active'], true, 'no status picked at first');
+  assert.deepEqual(groups(), ['todo', 'working', 'needs', 'done', 'stopped']);
+  // Pick In progress: the host narrows to working, only that column is shown, and the number equals the cards there.
+  click(v.tree, 'data-dsh-bots-board-status', 'working');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', status: 'working' });
+  assert.deepEqual(groups(), ['working']);
+  assert.equal(matchCount(), 1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need'] === 'nworking1').length, 1);
+  // Words combine with the status: both reach the host together.
+  findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'pricing' } });
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'working' });
+  assert.equal(matchCount(), 1);
+  // Waiting for you maps to the host's waiting + failed cards.
+  click(v.tree, 'data-dsh-bots-board-status', 'needs');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'waiting,failed' });
+  // Paused, canceled and dropped share the folded group.
+  click(v.tree, 'data-dsh-bots-board-status', 'stopped');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'stopped,canceled,paused' });
+  // Clear drops the status and the words together.
+  click(v.tree, 'data-dsh-bots-board-clear');
+  await v.rerender();
+  assert.deepEqual(asked(), { limit: '300' });
+  assert.equal(chip('all').props['data-active'], true);
+  v.hooks.runCleanups();
+});
+
+test('board count: the number beside the filters follows the cards actually listed through search and status', async () => {
+  const { v, asked } = await openBoard((url) => {
+    if (url.pathname !== '/__dsh_bots/needs') return null;
+    let items = NEEDS;
+    const want = (url.searchParams.get('status') ?? '').split(',').filter(Boolean);
+    if (want.length) items = items.filter((r) => want.includes(r.status));
+    const q = (url.searchParams.get('q') ?? '').toLowerCase();
+    if (q) items = items.filter((r) => `${r.ref ?? ''} ${r.title}`.toLowerCase().includes(q));
+    return { items, next_offset: null };
+  });
+  const count = () => findAll(v.tree, (n) => n.props['data-dsh-bots-board-count'] !== undefined)[0].props['data-dsh-bots-board-count'];
+  const shown = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need'] !== undefined).length;
+  assert.equal(count(), NEEDS.length, 'every card counts with no filter');
+  // The one paused card is folded away, so four sit on the columns; the total still counts it.
+  assert.equal(shown(), NEEDS.length - 1);
+  // Words narrow both the list and the number.
+  findAll(v.tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'pricing' } });
+  await v.rerender();
+  assert.equal(count(), 2, 'two cards have pricing in the title');
+  assert.equal(shown(), count(), 'the number equals the cards actually listed');
+  // A status combines, and the number follows again.
+  click(v.tree, 'data-dsh-bots-board-status', 'working');
+  await v.rerender();
+  assert.equal(count(), 1);
+  assert.equal(shown(), count());
+  assert.deepEqual(asked(), { limit: '300', q: 'pricing', status: 'working' });
+  v.hooks.runCleanups();
+});
+
 test('board archive: Archived lists the cards put away, page by page, searched like the board; Restore and the card\'s page post to their routes', async () => {
   const card = (id, title, over = {}) => ({ id, title, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: Date.now() - 40 * 24 * 60 * MIN, updatedAt: Date.now() - 30 * 24 * 60 * MIN, archivedAt: Date.now() - 20 * 24 * 60 * MIN, ...over });
   const shelf = [card('narchive01', 'Quote for Berlin'), card('narchive02', 'Old logo', { status: 'stopped' }), card('narchive03', 'Spring newsletter')];
@@ -6552,6 +6624,34 @@ test('requests: a board column lists cards by number, not by last change', async
   v.hooks.runCleanups();
 });
 
+test('projects view: 「New need」 in a project files a card under it through the board form', async () => {
+  const v = await openView('data-dsh-bots-projects-entry');
+  const button = findAll(v.tree, (n) => n.props['data-dsh-bots-project-new-need'] === 'pjopc00001');
+  assert.equal(button.length, 1, 'the project panel has a new-need button');
+  assert.match(collect(button[0]).join(' '), /New need/, 'English wording');
+  assert.match(source, /projectNewNeed: '新建需求'/, 'Chinese wording');
+  // Clicking it opens the board's card form, already filed under the project on screen.
+  click(v.tree, 'data-dsh-bots-project-new-need', 'pjopc00001');
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-card-project'])[0].props.value, 'pjopc00001');
+  findAll(v.tree, (n) => n.props['data-dsh-bots-card-title'])[0].props.onChange({ target: { value: 'From the project panel' } });
+  await v.rerender(1);
+  // The mock GET now reports the newly filed card: the panel must re-read it after the form closes.
+  const filed = { id: 'nnew00001', title: 'From the project panel', ref: 'OPC-3', projectId: 'pjopc00001', number: 3, status: 'todo', done: 0, total: 0, bots: [], via: 'board', createdAt: Date.now(), updatedAt: Date.now() };
+  NEEDS.push(filed);
+  try {
+    click(v.tree, 'data-dsh-bots-card-later');
+    await v.rerender();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/needs/create')).body, { title: 'From the project panel', description: '', projectId: 'pjopc00001', assignee: '', start: false });
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-card-title']).length, 0, 'the form closed');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-new-need'] === 'pjopc00001').length, 1, 'the project panel is back');
+    assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need'] === 'nnew00001').length, 'the filed card shows in the project');
+  } finally {
+    NEEDS.splice(NEEDS.indexOf(filed), 1);
+  }
+  v.hooks.runCleanups();
+});
+
 test('projects view: a project is created, changed and removed from the view; removal only unfiles its cards', async () => {
   const v = await openView('data-dsh-bots-projects-entry');
   const field = (attr) => findAll(v.tree, (n) => n.props[attr])[0];
@@ -7350,6 +7450,74 @@ test('VERIFY #71-D: the chat cache expires at 8s like the list cache and a remou
     click(v.tree, 'data-dsh-bots-row', 'bot-b');
     await v.rerender(2);
     assert.ok(mGets().length > n0, 'after 8s the chat switch-back refetches messages');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+// ==== issue #82: the "intermittent" lag is the 8s cache expiring while a view is unmounted ==========
+// A view switch unmounts/remounts the component, so `changed` is always false on the way back. When
+// the TTL has lapsed, the cache hit is null and the first frame is blank until the network answers —
+// that is the intermittent wait. The stale answer must still paint the first frame while a GET runs.
+test('VERIFY #82-A: an expired list cache still paints cards on the first frame of a switch-back', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const { v, gets } = await openBoard((url) => {
+      if (url.pathname !== '/__dsh_bots/needs') return null;
+      return { items: [{ id: 'nr', title: 'Round', status: 'todo', createdAt: clock, updatedAt: clock }], next_offset: null };
+    });
+    const cards = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-need'] !== undefined).length;
+    const needGets = () => gets.filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+    assert.ok(cards(v.tree) > 0, 'cards are shown before switching away');
+
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    clock += 9_000; // the 8s TTL lapses while Needs is unmounted
+    const before = needGets();
+    click(v.tree, 'data-dsh-bots-needs-entry');
+    v.hooks.rewind();
+    const firstFrame = v.panel({});
+    const firstCards = cards(firstFrame);
+    await v.rerender(2);
+    const refetched = needGets() > before;
+    console.log('[perf #82][expired cache switch-back] first-frame cards:', firstCards, '| refetch:', refetched);
+    assert.ok(firstCards > 0, 'the stale cached cards must paint the first frame instead of a blank loading state');
+    assert.ok(refetched, 'the expired cache must still be refreshed in the background');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('VERIFY #82-B: an expired chat cache still paints messages on the first frame of a switch-back', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const v = await openTab('chat', 'bot-b');
+    const base = globalThis.fetch;
+    const gets = [];
+    globalThis.fetch = (url, init) => { if (init?.method !== 'POST') gets.push(String(url)); return base(url, init); };
+    const countMsgs = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-msg']).length;
+    const mGets = () => gets.filter((u) => u.includes('/messages')).length;
+    assert.ok(countMsgs(v.tree) > 0, 'messages shown before switching away');
+
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    clock += 9_000; // the 8s TTL lapses while Chat is unmounted
+    const before = mGets();
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    v.hooks.rewind();
+    const firstFrame = v.panel({});
+    const firstMsgs = countMsgs(firstFrame);
+    await v.rerender(2);
+    const refetched = mGets() > before;
+    console.log('[perf #82][expired chat cache switch-back] first-frame messages:', firstMsgs, '| refetch:', refetched);
+    assert.ok(firstMsgs > 0, 'the stale cached messages must paint the first frame instead of a blank loading state');
+    assert.ok(refetched, 'the expired chat cache must still be refreshed in the background');
     v.hooks.runCleanups();
   } finally {
     Date.now = realNow;
