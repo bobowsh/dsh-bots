@@ -7246,3 +7246,71 @@ test('VERIFY #71-D: the chat cache expires at 8s like the list cache and a remou
     Date.now = realNow;
   }
 });
+
+// ==== issue #82: the "intermittent" lag is the 8s cache expiring while a view is unmounted ==========
+// A view switch unmounts/remounts the component, so `changed` is always false on the way back. When
+// the TTL has lapsed, the cache hit is null and the first frame is blank until the network answers —
+// that is the intermittent wait. The stale answer must still paint the first frame while a GET runs.
+test('VERIFY #82-A: an expired list cache still paints cards on the first frame of a switch-back', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const { v, gets } = await openBoard((url) => {
+      if (url.pathname !== '/__dsh_bots/needs') return null;
+      return { items: [{ id: 'nr', title: 'Round', status: 'todo', createdAt: clock, updatedAt: clock }], next_offset: null };
+    });
+    const cards = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-need'] !== undefined).length;
+    const needGets = () => gets.filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+    assert.ok(cards(v.tree) > 0, 'cards are shown before switching away');
+
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    clock += 9_000; // the 8s TTL lapses while Needs is unmounted
+    const before = needGets();
+    click(v.tree, 'data-dsh-bots-needs-entry');
+    v.hooks.rewind();
+    const firstFrame = v.panel({});
+    const firstCards = cards(firstFrame);
+    await v.rerender(2);
+    const refetched = needGets() > before;
+    console.log('[perf #82][expired cache switch-back] first-frame cards:', firstCards, '| refetch:', refetched);
+    assert.ok(firstCards > 0, 'the stale cached cards must paint the first frame instead of a blank loading state');
+    assert.ok(refetched, 'the expired cache must still be refreshed in the background');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test('VERIFY #82-B: an expired chat cache still paints messages on the first frame of a switch-back', async () => {
+  const realNow = Date.now;
+  let clock = realNow();
+  Date.now = () => clock;
+  try {
+    const v = await openTab('chat', 'bot-b');
+    const base = globalThis.fetch;
+    const gets = [];
+    globalThis.fetch = (url, init) => { if (init?.method !== 'POST') gets.push(String(url)); return base(url, init); };
+    const countMsgs = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-msg']).length;
+    const mGets = () => gets.filter((u) => u.includes('/messages')).length;
+    assert.ok(countMsgs(v.tree) > 0, 'messages shown before switching away');
+
+    click(v.tree, 'data-dsh-bots-tasks-entry');
+    await v.rerender(2);
+    clock += 9_000; // the 8s TTL lapses while Chat is unmounted
+    const before = mGets();
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    v.hooks.rewind();
+    const firstFrame = v.panel({});
+    const firstMsgs = countMsgs(firstFrame);
+    await v.rerender(2);
+    const refetched = mGets() > before;
+    console.log('[perf #82][expired chat cache switch-back] first-frame messages:', firstMsgs, '| refetch:', refetched);
+    assert.ok(firstMsgs > 0, 'the stale cached messages must paint the first frame instead of a blank loading state');
+    assert.ok(refetched, 'the expired chat cache must still be refreshed in the background');
+    v.hooks.runCleanups();
+  } finally {
+    Date.now = realNow;
+  }
+});

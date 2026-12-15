@@ -194,6 +194,14 @@ window.__ModuleLoader__.load({
       const hit = responseCache.get(path);
       return hit && Date.now() - hit.at < maxAge ? hit.value : null;
     }
+    // Issue #82: a view switch remounts the component, so it cannot know whether this is a fresh visit.
+    // Past the TTL the fresh hit is null, but the last answer is still on hand: paint it on the first
+    // frame (stale-while-revalidate) instead of a blank view that waits for the network. usePoll still
+    // issues a background GET because `hit` is null, so the stale frame is refreshed at once.
+    function staleResponse(path) {
+      const hit = responseCache.get(path);
+      return hit ? hit.value : null;
+    }
     function dropCached(path) {
       responseCache.delete(path);
       requestSerial.delete(path);
@@ -2830,7 +2838,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     function useMessages(botId, active = true, topic = '') {
       const path = `messages?limit=${topic ? 500 : 200}${botId ? `&bot=${encodeURIComponent(botId)}` : ''}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`;
       const hit = cachedResponse(path);
-      const [data, setData] = useState(() => (hit && Array.isArray(hit.items) ? messagesData(hit) : null));
+      // A remount past the TTL has no fresh hit: fall back to the last answer so the first frame is
+      // never blank. The usePoll below still fires a background GET because `hit` is null.
+      const stale = hit ?? staleResponse(path);
+      const [data, setData] = useState(() => (stale && Array.isArray(stale.items) ? messagesData(stale) : null));
       const [failed, setFailed] = useState(false);
       const alive = useRef(true);
       const shown = useRef(path);
@@ -10062,7 +10073,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** A GET loaded now and every `ms` while shown (`ms` 0 = once). */
     function useJson(path, ms = 0) {
       const hit = cachedResponse(path);
-      const [data, setData] = useState(() => hit);
+      // Past the TTL a remount has no fresh hit: paint the last answer at once (stale-while-revalidate)
+      // while usePoll still issues a background GET because `hit` is null. No cache at all stays null.
+      const stale = hit ?? staleResponse(path);
+      const [data, setData] = useState(() => stale);
       const [failed, setFailed] = useState(false);
       const alive = useRef(true);
       // The path asked for now: an answer to an earlier one (a search still being typed) is dropped.
