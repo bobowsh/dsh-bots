@@ -1955,6 +1955,25 @@ test('0.16.1: the Requests tile shows To do and under way side by side with thei
   });
 });
 
+test('DBOTS-61: every rail tile leads with its running badge, Requests included (issue #72)', async () => {
+  await withTaskState({ state: { attention: [], needs: { waiting: 0, todo: 3, working: 2, total: 5 } }, ...TASK_COUNTS }, async () => {
+    const v = await mountPanel();
+    // findAll walks the tree in document order, so the chip order here is the badge order on screen.
+    const orderOf = (entryAttr, runningAttr, queuedAttr) => {
+      const entry = findAll(v.tree, (n) => n.props[entryAttr] !== undefined)[0];
+      assert.ok(entry, `${entryAttr} exists`);
+      const chips = findAll(entry, (n) => n.props[runningAttr] !== undefined || n.props[queuedAttr] !== undefined);
+      return chips.map((c) => (c.props[runningAttr] !== undefined ? 'running' : 'queued'));
+    };
+    // Projects and Tasks already set the convention: the in-flight badge comes first.
+    assert.deepEqual(orderOf('data-dsh-bots-projects-entry', 'data-dsh-bots-projects-working', 'data-dsh-bots-projects-todo'), ['running', 'queued']);
+    assert.deepEqual(orderOf('data-dsh-bots-tasks-entry', 'data-dsh-bots-task-running-count', 'data-dsh-bots-task-queued-count'), ['running', 'queued']);
+    // Requests must match: 正在开发 before 待办, in both languages (the order is language-independent).
+    assert.deepEqual(orderOf('data-dsh-bots-needs-entry', 'data-dsh-bots-need-working-count', 'data-dsh-bots-need-todo-count'), ['running', 'queued'], 'the Requests tile leads with the running badge, like Projects and Tasks');
+    v.hooks.runCleanups();
+  });
+});
+
 test('0.16.1: the Tasks tile splits in-flight work into running and queued, each a colour-coded badge (issue #42)', async () => {
   // bot-b: working 1 + question 1 = 2 running; bot-c: stalled 1 running + queued 1 → running=3, queued=1.
   await withTaskState({ state: { attention: [], needs: { waiting: 0, todo: 3, working: 2, total: 6 } }, ...TASK_COUNTS }, async () => {
