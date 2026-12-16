@@ -834,8 +834,15 @@ test('a conversation reads back as steps: what it thought, each tool call with i
   const none = await rapi.request('GET', `/__dsh_bots/chat/${chatBotId}/process?ticket=${encodeURIComponent(plain.id)}`);
   assert.equal(none.turn, undefined, 'a Session with no log has no turn');
   assert.deepEqual(none.items, []);
+  // Another bot's task is not this chat's to read (a crafted ?ticket=… never reaches its Session).
+  const otherBot = rapi.store.save({ name: 'Other', handle: 'other' });
+  const otherTicket = rapi.tickets.create({ title: 'Not yours', text: 'x', botId: otherBot.id });
+  rapi.tickets.patch(otherTicket.id, { sessionId: 'ticket-steps' });
+  const crossed = await rapi.request('GET', `/__dsh_bots/chat/${chatBotId}/process?ticket=${encodeURIComponent(otherTicket.id)}`);
+  assert.equal(crossed.turn, undefined, 'another bot\'s task reads nothing');
+  assert.deepEqual(crossed.items, []);
   // Close what this test opened, so nothing is left waiting on a slot.
-  for (const x of rapi.tickets.list().filter((y) => y.botId === chatBotId && !y.ended)) rapi.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  for (const x of rapi.tickets.list().filter((y) => !y.ended)) rapi.tickets.end(x.id, { by: 'system', outcome: 'done' });
 });
 
 test('a chat run keeps secrets out of its steps and answers only the turn asked for', async () => {
