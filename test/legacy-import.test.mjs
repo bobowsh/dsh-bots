@@ -594,6 +594,34 @@ test('DS Bot memory reads the Agent Memory Repo format: bullets only, metadata k
   assert.deepEqual(entries[1].meta, {});
 });
 
+test('DS Bot metadata is read exactly as DS Bot reads it: a bracketed note with a non-letter key stays in the text', () => {
+  const { parseDsBotMemory } = legacy;
+  const one = (text) => parseDsBotMemory(`# Memory\n\n- ${text}`)[0];
+  // DS Bot's META needs a letter-initial key, so this is part of the entry, not metadata.
+  const cjk = one('讨论 [注意: 这个很重要]');
+  assert.equal(cjk.text, '讨论 [注意: 这个很重要]', 'a bracketed note is not eaten as metadata');
+  assert.deepEqual(cjk.meta, {});
+  // A real suffix still splits off, with several pairs.
+  const real = one('已写入注册表 [id: 48f9; source: part 1 #882; added: 2026-12-03]');
+  assert.equal(real.text, '已写入注册表');
+  assert.equal(real.meta.id, '48f9');
+  assert.equal(real.meta.source, 'part 1 #882');
+  assert.equal(real.meta.added, '2026-12-03');
+});
+
+test('an unclosed bracket in a memory entry does not backtrack exponentially', () => {
+  const { parseDsBotMemory } = legacy;
+  // The shape that made a looser pattern take 27 s at n=30: a bracket that never closes. A hand-written
+  // note is enough to hit it, and a scan reads every entry of every bot.
+  for (const n of [30, 150]) {
+    const body = `# Memory\n\n- [${'a;'.repeat(n)}!`;
+    const started = process.hrtime.bigint();
+    parseDsBotMemory(body);
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(ms < 50, `n=${n} took ${ms.toFixed(1)} ms`);
+  }
+});
+
 test('importing a DS Bot brings its bot, its Markdown memory, its own skill and its conversations in', async () => {
   const old = dsBotHome();
   const dst = boot();
