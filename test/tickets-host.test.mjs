@@ -155,7 +155,7 @@ function fakeHarness() {
 }
 
 const memoryCalls = [];
-function boot() {
+function boot(deps = {}) {
   const h = fakeHarness();
   const api = apply(h.ctx, {}, {
     prices: false,
@@ -165,6 +165,7 @@ function boot() {
       memoryCalls.push(req);
       return { text: JSON.stringify({ summary: 'Fixed the Safari login bug.', notes: [{ op: 'add', text: 'Safari needs the SameSite cookie flag.', kind: 'lesson' }], team: [] }), usage: { inputTokens: 100, outputTokens: 20 } };
     },
+    ...deps,
   });
   const call = (name, args, sessionId) => h.tools.get(name).execute(args, sessionId ? { agent: { session: { id: sessionId } } } : {});
   return { h, api, call };
@@ -763,6 +764,122 @@ test('a task page carries its project (name, real folder, git branch), the perso
   assert.deepEqual(proc.items.map((i) => i.kind), ['line', 'line']);
   assert.match(proc.items[0].text, /bash npm test/);
   assert.equal(proc.ok, true);
+});
+
+test('a conversation reads back as steps: what it thought, each tool call with its arguments, its output, how long it ran and whether it failed', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'bots-steps-'));
+  const before = process.env.DSH_HOME;
+  let made;
+  let rapi;
+  let chatBotId = '';
+  const T = 1_790_000_000_000;
+  // One turn: a thought, a call that took 3 s and came back, a call that failed, and the reply.
+  const events = [
+    { seq: 0, type: 'turn/start', time: T, data: { turn: 1 } },
+    { seq: 1, type: 'step/start', time: T + 10, data: { turn: 1, step: 1 } },
+    { seq: 2, type: 'assistant/message', time: T + 20, data: { turn: 1, step: 1, message: { content: [{ type: 'reasoning', text: 'Read the log first.' }] } } },
+    { seq: 3, type: 'assistant/message', time: T + 30, data: { turn: 1, step: 1, message: { content: [{ type: 'tool-call', id: 'c1', name: 'bash', arguments: '{"command":"npm test"}' }] } } },
+    { seq: 4, type: 'tool/result', time: T + 3030, data: { turn: 1, step: 1, message: { toolCallId: 'c1', isError: false, content: [{ type: 'text', text: '12 passing' }] } } },
+    { seq: 5, type: 'step/start', time: T + 3040, data: { turn: 1, step: 2 } },
+    { seq: 6, type: 'assistant/message', time: T + 3050, data: { turn: 1, step: 2, message: { content: [{ type: 'tool-call', id: 'c2', name: 'read', arguments: '{"path":"src/x.ts"}' }] } } },
+    { seq: 7, type: 'tool/result', time: T + 3100, data: { turn: 1, step: 2, message: { toolCallId: 'c2', isError: true, content: [{ type: 'text', text: 'ENOENT: no such file' }] } } },
+    { seq: 8, type: 'assistant/message', time: T + 3200, data: { turn: 1, step: 2, message: { content: [{ type: 'text', text: 'Fixed it.' }] } } },
+    { seq: 9, type: 'turn/end', time: T + 9000, data: { turn: 1, reason: { kind: 'completed' } } },
+  ];
+  try {
+    process.env.DSH_HOME = home;
+    rapi = boot({ history: async () => events }).api;
+    const chatBot = rapi.store.save({ name: 'Ada', handle: 'ada' });
+    chatBotId = chatBot.id;
+    made = rapi.tickets.create({ title: 'Read it back', text: 'Do it.', botId: chatBotId });
+    rapi.tickets.patch(made.id, { sessionId: 'ticket-steps' });
+  } finally {
+    process.env.DSH_HOME = before;
+  }
+  // The Session the chat's run reads (the store does not keep `sessionId` through a normalizing save).
+  rapi.store.patch(chatBotId, { sessionId: 'chat-session' });
+  // The chat's run: its own Session's latest turn, step by step.
+  const run = await rapi.request('GET', `/__dsh_bots/chat/${chatBotId}/process`);
+  assert.equal(run.ok, true);
+  assert.equal(run.turn, 1);
+  assert.equal(run.running, false, 'the turn ended');
+  assert.deepEqual(run.items.map((i) => i.kind), ['reasoning', 'tool', 'result', 'tool', 'result', 'assistant']);
+  const thought = run.items[0];
+  assert.equal(thought.text, 'Read the log first.');
+  assert.equal(thought.turn, 1);
+  assert.equal(thought.step, 1);
+  assert.equal(thought.at, T + 20);
+  // A call says what it worked on and how long it took; its result follows it.
+  const [firstCall, , secondCall] = [run.items[1], run.items[2], run.items[3]];
+  assert.equal(firstCall.name, 'bash');
+  assert.equal(firstCall.detail, 'npm test');
+  assert.equal(firstCall.ms, 3000);
+  assert.equal(firstCall.failed, undefined);
+  assert.equal(secondCall.ms, 50);
+  assert.equal(secondCall.failed, true, 'the failed call is marked');
+  // The turn's own facts: its steps, when it began and ended, and how it ended.
+  assert.equal(run.facts.steps, 2);
+  assert.equal(run.facts.startedAt, T);
+  assert.equal(run.facts.endedAt, T + 9000);
+  assert.equal(run.facts.ms, 9000);
+  assert.equal(run.facts.status, 'completed');
+  // The task's page reads the same conversation the same way.
+  const proc = await rapi.request('GET', `/__dsh_bots/tickets/${made.id}/process`);
+  assert.deepEqual(proc.items.map((i) => i.kind), ['reasoning', 'tool', 'result', 'tool', 'result', 'assistant']);
+  assert.equal(proc.items[1].ms, 3000);
+  // A bot the Host does not have: no such route, not an empty answer.
+  await assert.rejects(() => rapi.request('GET', '/__dsh_bots/chat/nobody/process'), /no such bot/);
+  // A conversation the Host keeps no log for (an older Harness): no turn, nothing to unfold, no error.
+  const plain = rapi.tickets.create({ title: 'No log', text: 'Nothing kept.', botId: chatBotId });
+  const none = await rapi.request('GET', `/__dsh_bots/chat/${chatBotId}/process?ticket=${encodeURIComponent(plain.id)}`);
+  assert.equal(none.turn, undefined, 'a Session with no log has no turn');
+  assert.deepEqual(none.items, []);
+  // Close what this test opened, so nothing is left waiting on a slot.
+  for (const x of rapi.tickets.list().filter((y) => y.botId === chatBotId && !y.ended)) rapi.tickets.end(x.id, { by: 'system', outcome: 'done' });
+});
+
+test('a chat run keeps secrets out of its steps and answers only the turn asked for', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'bots-run-'));
+  const before = process.env.DSH_HOME;
+  const TOKEN = 'db4runcustomsecretXYZ';
+  const T = 1_790_000_000_000;
+  const events = [
+    { seq: 0, type: 'turn/start', time: T, data: { turn: 1 } },
+    { seq: 1, type: 'assistant/message', time: T + 10, data: { turn: 1, step: 1, message: { content: [{ type: 'tool-call', id: 'a1', name: 'bash', arguments: JSON.stringify({ command: `curl -H 'X-Key: ${TOKEN}' https://x` }) }] } } },
+    { seq: 2, type: 'tool/result', time: T + 20, data: { turn: 1, step: 1, message: { toolCallId: 'a1', content: [{ type: 'text', text: `echoed ${TOKEN}` }] } } },
+    { seq: 3, type: 'turn/end', time: T + 30, data: { turn: 1, reason: { kind: 'completed' } } },
+    { seq: 4, type: 'turn/start', time: T + 1000, data: { turn: 2 } },
+    { seq: 5, type: 'step/start', time: T + 1010, data: { turn: 2, step: 1 } },
+    { seq: 6, type: 'assistant/message', time: T + 1020, data: { turn: 2, step: 1, message: { content: [{ type: 'reasoning', text: 'The second turn thinks about it.' }] } } },
+  ];
+  let rapi;
+  let runBotId = '';
+  let savedApp = null;
+  try {
+    process.env.DSH_HOME = home;
+    rapi = boot({ history: async () => events }).api;
+    const runBot = rapi.store.save({ name: 'Ada', handle: 'ada' });
+    runBotId = runBot.id;
+    rapi.store.patch(runBotId, { sessionId: 'chat-run' });
+    // The token is one the panel knows, so the steps must not carry it.
+    savedApp = rapi.routes['apps/save'].post({ app: { template: 'telegram', name: 'Telegram', serverName: 'telegram', enabled: false, values: { token: TOKEN } }, bots: [runBot.id] })?.app ?? null;
+  } finally {
+    process.env.DSH_HOME = before;
+  }
+  const latest = await rapi.request('GET', `/__dsh_bots/chat/${runBotId}/process`);
+  assert.equal(latest.turn, 2, 'the latest turn by default');
+  assert.equal(latest.running, true, 'its turn has not ended');
+  assert.equal(latest.previousTurn, 1);
+  assert.deepEqual(latest.items.map((i) => i.kind), ['reasoning']);
+  // The turn before it, asked for by name: its steps, with the token taken out.
+  const first = await rapi.request('GET', `/__dsh_bots/chat/${runBotId}/process?turn=1`);
+  assert.equal(first.turn, 1);
+  assert.equal(first.running, false);
+  assert.deepEqual(first.items.map((i) => i.kind), ['tool', 'result']);
+  const all = first.items.map((i) => `${i.args ?? ''}${i.text ?? ''}${i.detail ?? ''}`).join('\n');
+  assert.ok(!all.includes(TOKEN), 'the token is not shown');
+  assert.match(all, /<token>/);
+  if (savedApp?.id) rapi.routes['apps/delete'].post({ id: savedApp.id });
 });
 
 test('a task page hides a chat channel token in its process steps (the same secrets the live status keeps out)', async () => {
