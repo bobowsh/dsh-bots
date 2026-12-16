@@ -8041,7 +8041,7 @@ export function apply(ctx, config, deps = {}) {
         return { ok: true };
       },
     },
-    // An older Bots installation read in place (issue #90): the "导入老版 bot" entry of the new-bot menu.
+    // A Bots data folder read in place (issue #90): the "导入 bot" entry of the new-bot menu.
     // `imports/scan` describes what an old data folder holds; `imports/legacy` brings the chosen bots in,
     // reusing the export/import core (`buildExportPackage` → `parseImportPackage` → `importMemory`).
     'imports/scan': {

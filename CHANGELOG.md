@@ -24,9 +24,9 @@ Bots 每个版本改了什么、升级后要做什么，新版本在前。有新
   笔记的原文和 `until` 日期照旧保留，相同原文的笔记不会重复导入（导入后生成新 id）。坏包会直接报错、一个字节都不写，写盘前先把
   `bots.json` 备份成 `bots.json.bak-import-<时间>`。更新后重启 Harness 生效。
 
-- **「新建 Bot」菜单里多了「导入老版 bot」：老版本的 bot、记忆、工作日志和会话一次搬过来。** 以前换版本时
+- **「新建 Bot」菜单里多了「导入 bot」：老版本的 bot、记忆、工作日志和会话一次搬过来。** 以前换版本时
   只能手工去 `D:\LinkBot\data` 里挑 `bots.json`、`memory\notes.json`、`memory\journal.jsonl`，会话还得自己找
-  `sessions` 目录。现在点「新建 Bot」→「导入老版 bot」，选老版本的数据目录，点「看看里面有什么」
+  `sessions` 目录。现在点「新建 Bot」→「导入 bot」，选老版本的数据目录，点「看看里面有什么」
   就列出老版本里的 bot，以及每个 bot 有多少笔记、多少条日志、多少个会话；默认全选，可以逐个取消，也能选
   「笔记 / 工作日志 / 会话」带哪些。
   **两种老版本都认**：LinkBot（`bots.json` 那一套）和 **DS Bot / DSH Desktop**（`~\.ds-bot` 下 `bot\state.json`

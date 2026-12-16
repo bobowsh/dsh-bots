@@ -28,10 +28,10 @@ version is out ([Updates](docs/guide.en.md#updates)).
   without writing a byte, and `bots.json` is copied to `bots.json.bak-import-<time>` before any write. Restart Harness
   after updating.
 
-- **The New bot menu has 「导入老版 bot」: an older install's bots, memory, journal and conversations come over in
+- **The New bot menu has 「导入 bot」: an older install's bots, memory, journal and conversations come over in
   one go.** Moving between versions used to mean picking `bots.json`, `memory\notes.json` and
   `memory\journal.jsonl` out of `D:\LinkBot\data` by hand, and hunting the `sessions` folder for conversations.
-  Now New bot → Import from an older Bots asks for the old data folder, lists the bots it finds with how many
+  Now New bot → Import bot asks for the old data folder, lists the bots it finds with how many
   notes, journal lines and conversations each one has, and imports the ticked ones. Notes, journal and
   conversations can each be left out; everything is ticked to begin with.
   **Both old layouts are read**: LinkBot (the `bots.json` one) and **DS Bot / DSH Desktop** (`bot\state.json`

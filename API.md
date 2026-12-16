@@ -198,7 +198,7 @@ under Settings → **Export / import**.
 
 ### Import from an older installation
 
-An older Bots install is read in place: no package, no manual copying. This is the 「导入老版 bot」 entry of the
+An older Bots install is read in place: no package, no manual copying. This is the 「导入 bot」 entry of the
 New bot menu (issue #90). The old folder is only read, never written. Two layouts are read:
 
 | Layout | Found by | Bots in | Memory in | Work log in |
@@ -227,7 +227,7 @@ id>/<generation file>` — the layout the JSONL session store looks a log up by 
 it was last in. A session already stored here is skipped, never overwritten; a bot with none gets a fresh conversation
 the first time it is opened. Every bot is validated before the first write: one bad bot refuses the whole run, and
 `bots.json` is copied to `bots.json.bak-legacy-<time>` before anything is written. An old dispatcher comes in as a
-plain bot. The panel offers this under New bot → **导入老版 bot**.
+plain bot. The panel offers this under New bot → **导入 bot**.
 
 A DS Bot row has no handle, so one is made from its name (`slugify`); a clash with a handle already here is the
 collision the person is asked about, not something numbered away. Its `role` becomes the bio, its `instructions` the

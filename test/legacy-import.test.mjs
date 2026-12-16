@@ -194,7 +194,7 @@ test('a folder that is not an old install is refused with a readable reason', ()
   const empty = mkdtempSync(join(tmpdir(), 'not-bots-'));
   assert.throws(() => resolveLegacyDir(empty), /no Bots data/i);
   assert.throws(() => resolveLegacyDir(join(empty, 'nope')), /no such folder/i);
-  assert.throws(() => resolveLegacyDir(''), /choose the data folder/i);
+  assert.throws(() => resolveLegacyDir(''), /choose a Bots data folder/i);
 });
 
 test('import brings the bots, their notes (until kept), their journal and their sessions in', async () => {

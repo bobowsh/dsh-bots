@@ -468,7 +468,7 @@ function mockFetch(posts = []) {
       if (path.endsWith('/apps/save')) return { ok: true, json: async () => ({ ok: true, app: { ...body.app, id: body.app.id ?? 'app-new', usedBy: body.bots ?? [] } }) };
       if (path.endsWith('/projects/save')) return { ok: true, json: async () => ({ ok: true, project: { ...PROJECTS[0], ...body.project, id: body.project.id ?? 'pjnew00001' } }) };
       if (path === '/__dsh_bots/save') return { ok: true, json: async () => ({ ok: true, bot: { ...BOTS[0], ...body.bot, id: body.bot.id ?? 'bot-new' } }) };
-      // Import from an older install (issue #90): a scan of the old folder, then the import itself.
+      // Import from a Bots data folder (issue #90): a scan of the folder, then the import itself.
       if (path.endsWith('/imports/scan')) {
         if (body.path === '/old/empty') return { ok: true, json: async () => ({ ok: false, reason: 'this folder has no Bots data: expected /old/empty/cache/bots/bots.json' }) };
         const found = STATE.legacy ?? LEGACY_SCAN;
@@ -7312,13 +7312,14 @@ test('new bot: the persona field also offers the Optimize button', async () => {
   w.hooks.runCleanups();
 });
 
-test('DB-90: the new-bot menu offers 「导入老版 bot」, which scans an old data folder, lists its bots and imports the chosen ones', async () => {
+test('DB-90: the new-bot menu offers 「导入 bot」, which scans a Bots data folder, lists its bots and imports the chosen ones', async () => {
   const w = await mountPanel();
   findAll(w.tree, (n) => n.props['data-dsh-bots-new'])[0].props.onClick();
   await w.rerender(1);
   const items = findAll(w.tree, (n) => n.props.role === 'menuitem').map((n) => collect(n).join(''));
-  assert.ok(items.some((text) => /Import from an older Bots/.test(text)), 'the menu has the entry');
-  findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import from an older Bots'))[0].props.onClick();
+  assert.ok(items.some((text) => /Import bot/.test(text)), 'the menu has the entry');
+  assert.ok(!items.some((text) => /older|legacy/i.test(text)), 'the entry keeps to the short name: no "older"/"legacy" wording');
+  findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import bot'))[0].props.onClick();
   await w.rerender(1);
 
   // Nothing is read before a folder is given: the dialog is a path field and a Look inside button.
@@ -7365,7 +7366,7 @@ test('DB-90: a folder with no Bots data says so and imports nothing; no bot chos
   const w = await mountPanel();
   findAll(w.tree, (n) => n.props['data-dsh-bots-new'])[0].props.onClick();
   await w.rerender(1);
-  findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import from an older Bots'))[0].props.onClick();
+  findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import bot'))[0].props.onClick();
   await w.rerender(1);
   findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-path'])[0].props.onChange({ target: { value: '/old/empty' } });
   await w.rerender(1);
@@ -7387,7 +7388,7 @@ test('DB-90: a run that half-worked shows what got in and what did not, never a 
     const w = await mountPanel();
     findAll(w.tree, (n) => n.props['data-dsh-bots-new'])[0].props.onClick();
     await w.rerender(1);
-    findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import from an older Bots'))[0].props.onClick();
+    findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import bot'))[0].props.onClick();
     await w.rerender(1);
     findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-path'])[0].props.onChange({ target: { value: '/old/linkbot/data' } });
     await w.rerender(1);
@@ -7424,8 +7425,8 @@ test('DB-90: the legacy import words exist in English and Chinese, and differ', 
     assert.ok(zh[k], `zh ${k}`);
     assert.notEqual(en[k], zh[k], k);
   }
-  assert.equal(zh.legacyImport, '导入老版 bot', 'the entry says exactly what the person asked for');
-  assert.equal(zh.legacyTitle, '从老版本导入 bot');
+  assert.equal(zh.legacyImport, '导入 bot', 'the entry is the short name the person asked for');
+  assert.equal(zh.legacyTitle, '导入 bot');
   assert.equal(zh.legacyKindDsbot, 'DS Bot 数据', 'a DS Bot folder is named as such in the scan header');
   assert.equal(zh.legacyKindLinkbot, 'LinkBot 数据');
 });
