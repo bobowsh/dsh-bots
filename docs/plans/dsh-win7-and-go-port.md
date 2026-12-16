@@ -46,7 +46,7 @@ DSH 桌面版的 Chromium 内核跟 Electron 走，所以桌面版在 Win7 上�
 
 ### 4. Web 界面：Win7 的浏览器也不够新
 
-Win7 上最后一个 Chrome 稳定版是 **109**：Chromium 从 109 起停止支持 Windows 7/8/8.1（Google 的停服计划，Electron 官方博客在说明自己的弃用决定时引用了这条策略）。DSH 的浏览器端 bundle 里用到了：
+Win7 上最后一个 Chrome 稳定版是 **109**：Chrome/Chromium 109 是最后一个支持 Windows 7/8/8.1 的稳定版，从 110 起停止支持（Google 的停服计划，Electron 官方博客在说明自己的弃用决定时引用了这条策略）。DSH 的浏览器端 bundle 里用到了：
 
 | API | 首次可用版本 | 证据（本机文件） |
 |---|---|---|
