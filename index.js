@@ -2729,7 +2729,7 @@ export function apply(ctx, config, deps = {}) {
         calls.set(callId, add({ ...processCall(d.name ?? 'tool', args, secrets), args: text(args, 2000) }, e));
       } else if (e?.type === 'tool/result') {
         const callId = String(d.message?.toolCallId ?? d.toolCallId ?? d.callId ?? '');
-        const failed = d.message?.isError === true || d.isError === true || d.error !== undefined;
+        const failed = d.message?.isError === true || d.isError === true || d.error != null;
         const call = callId ? calls.get(callId) : undefined;
         if (call) {
           // The call's own time, from the result that closed it.
@@ -2794,9 +2794,11 @@ export function apply(ctx, config, deps = {}) {
     const askTicket = String(url.searchParams.get('ticket') ?? '');
     const askTurn = Number(url.searchParams.get('turn')) || 0;
     // The chat's own conversation, or the task's whose work the chat shows (a bot handing itself work).
-    // A task asked for by name reads that task's Session and no other: without one there is nothing to show.
-    const t = askTicket ? tickets.get(askTicket) : null;
-    const sessionId = t ? t.sessionId || '' : bot.sessionId || '';
+    // A task asked for by name reads that task's Session and no other — and only when it is this bot's
+    // own: a ticket that is gone or belongs to another bot reads nothing (never the bot's own chat).
+    const asked = askTicket ? tickets.get(askTicket) : null;
+    const t = asked && asked.botId === bot.id ? asked : null;
+    const sessionId = askTicket ? (t?.sessionId || '') : bot.sessionId || '';
     const events = sessionId ? await readHistory(sessionId).catch(() => null) : null;
     const { turn, previous } = latestTurnsOf(events);
     const shown = askTurn > 0 && (askTurn === turn || askTurn === previous) ? askTurn : turn;
