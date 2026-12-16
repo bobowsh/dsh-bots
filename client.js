@@ -12504,7 +12504,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [detail, setDetail] = useState(null); // a team shown in the detail modal
       const [hire, setHire] = useState(null); // {team, phase: confirm|start|busy|done|error, primary, result?}
       const [teamEdit, setTeamEdit] = useState(null); // {id} a team whose name, description and colour are edited; {} a new one (Bots 0.17)
-      const [importOld, setImportOld] = useState(false); // the new-bot menu's 「导入老版 bot」 (issue #90)
+      const [importOld, setImportOld] = useState(false); // the new-bot menu's 「导入 bot」 (issue #90)
       const [settings, setSettings] = useState(false);
       const [preview, setPreview] = useState(null);
       const [ticketId, setTicketId] = useState(null); // the task shown in the Tasks view
@@ -14379,7 +14379,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         exportFailed: 'Export failed',
         importBotFailed: 'Import failed',
         importHint: 'A package with a handle that is already here asks which way to bring it in. bots.json is backed up before anything is written.',
-        // Import from an older installation (issue #90): the new-bot menu's 「导入老版 bot」.
+        // Import from a Bots data folder (issue #90): the new-bot menu's 「导入 bot」.
         legacyImport: 'Import bot',
         legacyTitle: 'Import bot',
         legacyHint: 'Point at a Bots data folder: a LinkBot one (with cache/bots in it) or a DS Bot one (with bot/state.json). Nothing is copied until you choose the bots.',
@@ -15814,7 +15814,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         exportFailed: '导出失败',
         importBotFailed: '导入失败',
         importHint: '包里的 handle 已存在时会先问你用哪种方式导入；写盘前会自动备份 bots.json。',
-        // 从老版本安装导入（issue #90）：「新建 bot」菜单里的「导入老版 bot」。
+        // 从 Bots 数据目录导入（issue #90）：「新建 bot」菜单里的「导入 bot」。
         legacyImport: '导入 bot',
         legacyTitle: '导入 bot',
         legacyHint: '选一个 Bots 数据目录：LinkBot 的（里面有 cache/bots）或 DS Bot 的（里面有 bot/state.json）。选好 bot 之前不会复制任何东西。',
