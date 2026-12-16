@@ -11703,7 +11703,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               journal: good.reduce((n, x) => n + (Number(x.journal) || 0), 0),
               sessions: good.reduce((n, x) => n + (Number(x.sessions?.copied) || 0), 0),
             };
-            const problems = [...bad.map((x) => `${x.handle ?? x.id}: ${x.reason ?? ''}`), ...sessionFailures];
+            // A reason that already names the bot ("@tester: …") is not prefixed again.
+            const label = (x) => {
+              const reason = String(x.reason ?? '');
+              return reason.startsWith('@') ? reason : `${x.handle ?? x.id ?? ''}: ${reason}`.replace(/^: /, '');
+            };
+            const problems = [...bad.map(label), ...sessionFailures];
             setDone({ ...summary, bots: good.length, problems });
             if (problems.length) toast(t('legacyPartly', { n: good.length, failed: problems.length }), 'error');
             else toast(t('legacyDone', summary));

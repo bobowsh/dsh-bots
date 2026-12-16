@@ -7406,6 +7406,7 @@ test('DB-90: a run that half-worked shows what got in and what did not, never a 
     assert.equal(problems.props['data-dsh-bots-legacy-problems'], 1);
     assert.match(collect(problems).join(' '), /These did not come in/);
     assert.match(collect(problems).join(' '), /tester: handle is taken/, 'the reason names the bot and what went wrong');
+    assert.doesNotMatch(collect(problems).join(' '), /@tester: @tester/, 'a reason that already names the bot is not prefixed twice');
     w.hooks.runCleanups();
   } finally {
     delete STATE.legacyPartial;

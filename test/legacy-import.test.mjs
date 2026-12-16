@@ -421,18 +421,46 @@ test('~ and a quoted path resolve like every other folder field, and never to th
   assert.throws(() => resolveLegacyDir('~\\nowhere', home), new RegExp(`no such folder: .*fake-home`), 'resolved under home, not the drive root');
 });
 
-test('a bot that fails to save stops the run and says what did and did not get in', async () => {
+test('a bot whose roster row is invalid refuses the whole run before anything is written', async () => {
   const old = oldInstall();
   const dst = boot();
-  // Make the second bot's save fail: a handle the store refuses (an empty one is refused before the
-  // write, so a taken-and-untouchable handle is not the way; an invalid handle from the roster is).
+  // An invalid handle is refused by normalizeBot, which is the validation pass that runs before any write.
   const roster = JSON.parse(readFileSync(join(old.cache, 'bots.json'), 'utf8'));
   roster.bots[1].handle = 'Bad Handle!';
   writeFileSync(join(old.cache, 'bots.json'), JSON.stringify(roster), 'utf8');
   const res = await dst.api.request('POST', '/__dsh_bots/imports/legacy', { path: old.data, bots: ['bot-old-1', 'bot-old-2'] });
-  assert.equal(res.ok, false, 'a run that half-worked is not a clean success');
-  assert.ok(res.reason, 'the reason is at the top, so the panel cannot show it as a success');
+  assert.equal(res.ok, false, 'a bad bot refuses the batch');
+  assert.match(res.reason, /Bad Handle/, 'the reason names the bot that failed');
   assert.equal(dst.api.store.find('builder'), undefined, 'nothing was written: validation refused the batch first');
+});
+
+test('a store that fails mid-run stops the import and reports what got in, with the bot named once', async () => {
+  const old = oldInstall();
+  const dst = boot();
+  // Fail the *second* bot's write, after the first one is in: the run must stop there, keep the first,
+  // and say which one failed — the path a validation-only test cannot reach.
+  const real = dst.api.store.save;
+  let calls = 0;
+  dst.api.store.save = (input, options) => {
+    calls += 1;
+    if (calls === 2) throw new Error('disk went away');
+    return real.call(dst.api.store, input, options);
+  };
+  try {
+    const res = await dst.api.request('POST', '/__dsh_bots/imports/legacy', { path: old.data, bots: ['bot-old-1', 'bot-old-2'], sessions: false });
+    assert.equal(res.ok, false, 'a run that half-worked is not a clean success');
+    assert.equal(res.reason, '@tester: disk went away', 'the top-level reason names the bot and the cause');
+    assert.equal(res.done, 1, 'the bot that got in is counted');
+    assert.equal(res.items.length, 2, 'both bots are reported');
+    assert.equal(res.items[0].ok, true, 'the first bot got in');
+    assert.equal(res.items[1].ok, false);
+    assert.equal(res.items[1].reason, 'disk went away', 'the item carries the bare reason, so the panel does not print @tester twice');
+    assert.ok(dst.api.store.find('builder'), 'the first bot really is in the roster');
+    assert.equal(dst.api.store.find('tester'), undefined, 'the failed one is not');
+    assert.equal(calls, 2, 'the run stopped at the failure instead of carrying on');
+  } finally {
+    dst.api.store.save = real;
+  }
 });
 
 test('the import route accepts a payload larger than the default 4 MB body limit', () => {

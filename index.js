@@ -7641,10 +7641,11 @@ export function apply(ctx, config, deps = {}) {
         }
       } catch (error) {
         // Stop rather than carry on: the bots already written cannot be rolled back (memory and session
-        // files came with them), so the run says plainly what got in and what did not.
-        const reason = `@${pkg.bot.handle}: ${error?.message ?? error}`;
-        results.push({ handle: pkg.bot.handle, ok: false, reason });
-        return { ok: false, reason, items: results, done: results.filter((r) => r.ok).length, ...(backup ? { backup: basename(backup) } : {}) };
+        // files came with them), so the run says plainly what got in and what did not. The item carries
+        // the bare reason and the top-level one names the bot, so the panel shows "@tester: …" once.
+        const detail = String(error?.message ?? error);
+        results.push({ handle: pkg.bot.handle, ok: false, reason: detail });
+        return { ok: false, reason: `@${pkg.bot.handle}: ${detail}`, items: results, done: results.filter((r) => r.ok).length, ...(backup ? { backup: basename(backup) } : {}) };
       }
       const added = importMemory(bot.id, pkg, { replace: strategy === 'overwrite' && Boolean(existing) });
       const sessions = withSessions ? copyLegacySessions(scan, id, bot) : { copied: 0, skipped: 0, failed: [] };
