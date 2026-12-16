@@ -1,6 +1,6 @@
 # DSH 能不能在 Windows 7 上跑，有没有 Go 版本
 
-> 调研日期：2026-12-16 · 对应 issue #91 · 结论一句话：**官方 DSH 跑不了 Win7，也没有官方 Go 版本；社区有两个 Go 重写项目，但它们用 Go 1.21+ 构建，二进制同样跑不了 Win7。**
+> 调研日期：2026-12-16 · 对应 issue #91 · 结论一句话：**官方 DSH 跑不了 Win7，也没有官方 Go 版本；社区有两个 Go 重写项目，但它们用 Go 1.25/1.26 构建，二进制同样跑不了 Win7。**
 
 ## 一、结论
 
@@ -46,7 +46,7 @@ DSH 桌面版的 Chromium 内核跟 Electron 走，所以桌面版在 Win7 上�
 
 ### 4. Web 界面：Win7 的浏览器也不够新
 
-Win7 上最后一个 Chrome 是 **109**（Chromium 从 109 起停止 Win7 支持）。DSH 的浏览器端 bundle 里用到了：
+Win7 上最后一个 Chrome 稳定版是 **109**：Chromium 从 109 起停止支持 Windows 7/8/8.1（Google 的停服计划，Electron 官方博客在说明自己的弃用决定时引用了这条策略）。DSH 的浏览器端 bundle 里用到了：
 
 | API | 首次可用版本 | 证据（本机文件） |
 |---|---|---|
@@ -102,7 +102,7 @@ Go 官方在 1.20 release notes 的 Ports 一节写明：*"Go 1.20 is the last r
 
 | 方案 | 做法 | 可行性 | 代价 |
 |---|---|---|---|
-| **A. 后端异地 + Win7 瘦客户端** | DSH 跑在 Win10+ 机器（或 Linux 服务器）上，Win7 用浏览器访问 | 部分可行 | Win7 浏览器最高 Chrome 109，前端用到 119 的 API，**必须给 DSH 前端打 polyfill 补丁**（`Promise.withResolvers`、`toSorted` 等），且每次升级都要重打；实际体验未验证 |
+| **A. 后端异地 + Win7 瘦客户端** | DSH 跑在 Win10+ 机器（或 Linux 服务器）上，Win7 用浏览器访问 | 部分可行 | Win7 浏览器最高 Chrome 109（最后一个支持 Win7 的稳定版），前端用到 119 的 API，**必须给 DSH 前端打 polyfill 补丁**（`Promise.withResolvers`、`toSorted` 等），且每次升级都要重打；实际体验未验证 |
 | **B. 退回老版本 DSH + 老 Node** | 找支持 Node 12/13 的 DSH 版本 | **不可行** | DSH 从来没有面向 Node 12/13 的版本（最早只到 Node 22 线），等于从零重写 |
 | **C. 用 DSC 的 TUI** | 把 DSC 用 Go 1.20 重新编译，在 Win7 终端里跑 | 理论可行、成本高 | 需要把 `go 1.26` 的代码与依赖降到 1.20 能编译（语言特性、`min/max/clear` 内建、依赖版本），且 DSC 不是 DSH 本体，插件生态不通用；无人验证 |
 | **D. 放弃 Win7** | 升级到 Win10/11，或改用 Linux | 推荐 | 无 |
@@ -141,3 +141,15 @@ Go 官方在 1.20 release notes 的 Ports 一节写明：*"Go 1.20 is the last r
 - 官方 DSH 仓库：https://github.com/deepseek-ai/deepseek-harness
 - DSC：https://github.com/naamfung/dsc
 - dsh-go：https://github.com/xhd2015/deepseek-harness-go
+
+## 七、本次未验证的部分
+
+本机没有 Windows 7 环境，以下都是**依据官方文档与代码事实推导**，不是真机实测：
+
+- 没有真的在 Win7 上启动 Node 24 / Electron 44 看报什么错（结论来自官方支持矩阵，不是实测崩溃点）。
+- 没有真的用 Chrome 109 打开 DSH 页面确认崩在哪一步（结论来自 bundle 里确实调用了 Chrome 110/119 才有的 API）。
+- 没有把 DSC / dsh-go 降到 Go 1.20 试编译（结论来自 Go 1.20/1.21 release notes 的平台要求）。
+- 「Win7 最高 Chrome 109」来自 Chromium 的停服计划（Electron 官方博客引用），本次未能直接抓到 Google 官方公告页，属于二手引用。
+
+如果后续需要真机结论，建议先在一台 Win7 虚拟机上验第二条（Chrome 109 打开 DSH Web UI），成本最低、信息量最大。
+
