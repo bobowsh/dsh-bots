@@ -904,16 +904,10 @@ a.dshb-lc:hover{border-color:${C.border};background:${C.layer2}}
 .dshb-livechip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;font-size:${TINY};font-weight:600;color:${C.ok};background:${tint(C.ok, 12)};max-width:300px;min-width:0;flex:0 0 auto;white-space:nowrap}
 .dshb-livechip .dshb-act-code{background:none;padding:0;font-size:1em}
 .dshb-livechip .dshb-live-time{color:inherit;opacity:.75}
-/* The run behind a chat's activity line (issue #93): the row is its handle, the panel its steps. */
+/* The run behind a chat's activity line (issue #93): the row is its handle, the unfolded body the task page's own. */
 .dshb-runline{border-radius:8px;transition:background .1s}
 .dshb-runline:is(:hover,:focus-visible){background:${C.hover}}
-.dshb-run{margin-top:4px;padding:8px 10px 10px 40px;border-left:2px solid ${tint(C.label, 30)};min-width:0}
-.dshb-runhead{display:flex;align-items:baseline;gap:8px;min-width:0;font-size:${TINY};color:${C.muted};font-variant-numeric:tabular-nums}
-.dshb-run [data-dsh-bots-run-step]{min-width:0;font-size:${SMALL}}
-.dshb-runstep{display:flex;align-items:baseline;gap:8px;width:100%;min-width:0;padding:4px 0;border:none;background:none;font:inherit;text-align:left;cursor:pointer}
-.dshb-runstep:disabled{cursor:default}
-.dshb-runstep:is(:hover,:focus-visible):not(:disabled){color:${C.label}}
-.dshb-runbody{margin:2px 0 6px 20px;padding:8px 10px;border-radius:8px;background:${C.layer1};color:${C.primary};font-family:${CODE_FAMILY};font-size:${TINY};white-space:pre-wrap;word-break:break-word;max-height:320px;overflow:auto}
+.dshb-run{margin-top:4px;min-width:0}
 .dshb-avring{position:absolute;inset:-3px;border-radius:50%;pointer-events:none}
 .dshb-avring-pending{inset:-4px;corner-shape:round;border:2px solid ${tint(C.label, 14)};border-top-color:${C.label};border-right-color:${C.label};animation:dshb-spin 1.2s linear infinite}
 .dshb-avring-working{box-shadow:0 0 0 0 ${tint(C.ok, 50)};animation:dshb-breathe 1.8s ease-out infinite}
