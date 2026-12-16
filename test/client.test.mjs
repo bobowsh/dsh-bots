@@ -7418,7 +7418,7 @@ test('DB-90: the legacy import words exist in English and Chinese, and differ', 
   const { ctx, seen } = fakeContext();
   exports.apply(ctx);
   const { en, zh } = seen.locale.dict;
-  const keys = ['legacyImport', 'legacyTitle', 'legacyHint', 'legacyPath', 'legacyScan', 'legacyNoBots', 'legacyFound', 'legacyColNotes', 'legacyColJournal', 'legacyColSessions', 'legacyParts', 'legacyNotes', 'legacyJournal', 'legacySessions', 'legacySessionsHint', 'legacyConflict', 'legacyGo', 'legacyImporting', 'legacyDone', 'legacyFailed', 'legacyPickOne', 'legacySecret'];
+  const keys = ['legacyImport', 'legacyTitle', 'legacyHint', 'legacyPath', 'legacyScan', 'legacyNoBots', 'legacyFound', 'legacyColNotes', 'legacyColJournal', 'legacyColSessions', 'legacyParts', 'legacyNotes', 'legacyJournal', 'legacySessions', 'legacySessionsHint', 'legacyConflict', 'legacyGo', 'legacyImporting', 'legacyDone', 'legacyFailed', 'legacyPickOne', 'legacySecret', 'legacyKindLinkbot', 'legacyKindDsbot'];
   for (const k of keys) {
     assert.ok(en[k], `en ${k}`);
     assert.ok(zh[k], `zh ${k}`);
@@ -7426,6 +7426,8 @@ test('DB-90: the legacy import words exist in English and Chinese, and differ', 
   }
   assert.equal(zh.legacyImport, '导入老版 bot', 'the entry says exactly what the person asked for');
   assert.equal(zh.legacyTitle, '从老版本导入 bot');
+  assert.equal(zh.legacyKindDsbot, 'DS Bot 数据', 'a DS Bot folder is named as such in the scan header');
+  assert.equal(zh.legacyKindLinkbot, 'LinkBot 数据');
 });
 
 test('profile Optimize: Regenerate asks again, and a model error shows a toast instead of failing silently', async () => {

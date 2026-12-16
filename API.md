@@ -198,19 +198,27 @@ under Settings → **Export / import**.
 
 ### Import from an older installation
 
-An older Bots install keeps the same files, so it is read in place: no package, no manual copying. This is the
-「导入老版 bot」 entry of the New bot menu (issue #90). The old folder is only read, never written.
+An older Bots install is read in place: no package, no manual copying. This is the 「导入老版 bot」 entry of the
+New bot menu (issue #90). The old folder is only read, never written. Two layouts are read:
+
+| Layout | Found by | Bots in | Memory in | Work log in |
+|---|---|---|---|---|
+| **LinkBot / dsh-bots** (`layout: "linkbot"`) | `<data>/cache/bots/bots.json` | that roster | `memory/notes.json` | `memory/journal.jsonl` |
+| **DS Bot / DSH Desktop** (`layout: "dsbot"`) | `<home>/bot/state.json` | that `state.json` (keyed by Session id) | `memory/bots/<id>/*.md` (Agent Memory Repo) | — (its `journal.jsonl` is the memory files' history, not a work log) |
+
+Both keep their Harness session logs under `<home>/sessions/<project key>/<session id>/…`, in the same format, so
+conversations are carried the same way for either.
 
 | Method | Path | Body | Answer |
 |---|---|---|---|
-| POST | `imports/scan` | `{ path }` — any folder of the old install: `<data>`, the app folder above it, `<data>/cache`, or `<data>/cache/bots` | `{ ok, dataDir, sessions, bots: [{ id, name, handle, role, bio, avatar, notes, journal, sessions, currentSession, sessionIds }] }`, or `{ ok: false, reason }` |
+| POST | `imports/scan` | `{ path }` — any folder of the old install: `<data>`, the app folder above it, `<data>/cache`, `<data>/cache/bots`, a DS Bot home, or that home's `bot` folder | `{ ok, dataDir, layout, sessions, bots: [{ id, name, handle, role, bio, avatar, notes, journal, sessions, currentSession, sessionIds }] }`, or `{ ok: false, reason }` |
 | POST | `imports/legacy` | `{ path, bots: [id…], strategy?, notes?, journal?, sessions? }` (`strategy` as for `import`; the three booleans default to true) | `{ ok, items: [{ id, handle, name, ok, strategy, notes, journal, sessions: { copied, skipped, failed } }], backup? }`, or `{ ok: false, reason, code?, handles? }` |
 
-`path` is resolved by `lib/legacy-import.mjs`: it looks for `bots.json` in `<path>/cache/bots`, `<path>/data/cache/bots`,
-`<path>/bots` and `<path>` itself, so the app folder, the data folder, the cache folder and the bots folder all work.
-A folder with none of them is refused with the path it expected. `sessions` in a scan is how many Harness session logs
-the old `<data>/sessions` holds; each bot's own count is what would come with it (its current topic and the past ones
-that are still on disk).
+`path` is resolved by `lib/legacy-import.mjs`: a LinkBot install is found by its `bots.json` in `<path>/cache/bots`,
+`<path>/data/cache/bots`, `<path>/bots` and `<path>` itself; a DS Bot install by its `bot/state.json` in `<path>` or
+in `<path>` when the folder picked is already the `bot` one. A folder with neither is refused with both paths it
+looked for. `sessions` in a scan is how many Harness session logs the old `sessions` folder holds; each bot's own
+count is what would come with it.
 
 Each chosen bot is turned into a package (`buildExportPackage` → `parseImportPackage`) and written by the same code as
 `import`, so the field whitelist, the secret scrubbing, the merge/overwrite/copy strategies and the notes/journal
@@ -220,6 +228,13 @@ it was last in. A session already stored here is skipped, never overwritten; a b
 the first time it is opened. Every bot is validated before the first write: one bad bot refuses the whole run, and
 `bots.json` is copied to `bots.json.bak-legacy-<time>` before anything is written. An old dispatcher comes in as a
 plain bot. The panel offers this under New bot → **导入老版 bot**.
+
+A DS Bot row has no handle, so one is made from its name (`slugify`); a clash with a handle already here is the
+collision the person is asked about, not something numbered away. Its `role` becomes the bio, its `instructions` the
+persona, and the skills it wrote itself (`capabilities.items`) become own skills. Its notes are the bullet entries of
+its Markdown memory, with the `[key: value; …]` metadata kept out of the text and `until`/`added` carried over; the
+`## Index` links are navigation, not entries. Its own conversation and its background tasks' sessions are copied; its
+`journal.jsonl` is not, since it records changes to those memory files rather than work.
 
 ### Avatars
 

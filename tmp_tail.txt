@@ -1,0 +1,12 @@
+test('session paths match the JSONL store: project key and session segment are injective', () => {
+  assert.equal(projectKey('D:\\LinkBot\\data\\bots\\workspace'), '--D-LinkBot-data-bots-workspace--');
+  assert.equal(projectKey(''), '_no-cwd');
+  assert.equal(sessionSegment('session-abc'), 'session-abc');
+  assert.equal(sessionSegment('../x'), '..~002Fx');
+  assert.equal(sessionSegment('.'), '~002E');
+  assert.equal(sessionSegment('..'), '~002E~002E');
+  const target = sessionTarget('D:\\LinkBots\\data\\sessions', { id: 'session-1', cwd: 'D:\\a\\b', filename: 'session.v4.jsonl.zstd' });
+  assert.equal(target, join('D:\\LinkBots\\data\\sessions', '--D-a-b--', 'session-1', 'session.v4.jsonl.zstd'));
+  assert.equal(projectKey('D:\\LinkBot\\data\\bots\\workspace'), projectKey('D:/LinkBot/data/bots/workspace'), 'both separators give one key');
+  assert.equal(sessionSegment('a~b'), 'a~007Eb');
+});

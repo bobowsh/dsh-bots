@@ -11782,7 +11782,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     h(
                       'div',
                       { style: { display: 'flex', alignItems: 'center', gap: 10, fontSize: SMALL } },
-                      h('span', { style: { fontWeight: 600 } }, t('legacyFound', { n: all, s: scan.sessions ?? 0 })),
+                      h('span', { style: { fontWeight: 600 } }, t('legacyFound', { n: all, s: scan.sessions ?? 0, kind: t(scan.layout === 'dsbot' ? 'legacyKindDsbot' : 'legacyKindLinkbot') })),
                       h('span', { style: { color: C.faint, fontSize: TINY, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 } }, scan.dataDir ?? ''),
                       all
                         ? h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setPicked(everyPicked ? [] : (scan.bots ?? []).map((b) => b.id)), 'data-dsh-bots-legacy-all': everyPicked ? 'none' : 'all' }, everyPicked ? t('selectNone') : t('selectAll'))
@@ -14388,7 +14388,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         legacyScan: 'Look inside',
         legacyScanning: 'Reading the old folder…',
         legacyNoBots: 'No bots in that folder.',
-        legacyFound: '{n} bots · {s} conversations',
+        legacyFound: '{n} bots · {s} conversations · {kind}',
+        legacyKindLinkbot: 'LinkBot data',
+        legacyKindDsbot: 'DS Bot data',
         legacyPicked: '{n} chosen',
         legacyColNotes: 'Notes',
         legacyColJournal: 'Journal',
@@ -15821,7 +15823,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         legacyScan: '看看里面有什么',
         legacyScanning: '正在读老目录…',
         legacyNoBots: '这个目录里没有 bot。',
-        legacyFound: '{n} 个 bot · {s} 个会话',
+        legacyFound: '{n} 个 bot · {s} 个会话 · {kind}',
+        legacyKindLinkbot: 'LinkBot 数据',
+        legacyKindDsbot: 'DS Bot 数据',
         legacyPicked: '已选 {n} 个',
         legacyColNotes: '笔记',
         legacyColJournal: '日志',

@@ -11,7 +11,8 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const process_env = process.env;
 process_env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-legacy-top-'));
 const { apply } = await import('../index.js');
-const { projectKey, resolveLegacyDir, scanLegacyData, scanZstdFrames, readSessionHeader, sessionSegment, sessionTarget } = await import('../lib/legacy-import.mjs');
+const legacy = await import('../lib/legacy-import.mjs');
+const { projectKey, resolveLegacyDir, scanLegacyData, scanZstdFrames, readSessionHeader, sessionSegment, sessionTarget } = legacy;
 
 /** A Harness stand-in; the import never runs a Session, but apply() needs these services at boot. */
 function fakeCtx() {
@@ -461,6 +462,203 @@ test('a store that fails mid-run stops the import and reports what got in, with 
   } finally {
     dst.api.store.save = real;
   }
+});
+
+/**
+ * A DS Bot / DSH Desktop home on disk (`~/.ds-bot`-shaped): `bot/state.json` with the bots keyed by
+ * their Session ids, Markdown memory under `bot/memory/bots/<id>/`, and the same Harness session logs.
+ */
+function dsBotHome() {
+  const home = mkdtempSync(join(tmpdir(), 'old-dsbot-'));
+  const botDir = join(home, 'bot');
+  mkdirSync(join(botDir, 'memory', 'bots'), { recursive: true });
+  const cwd = join(home, 'DS Bot');
+  mkdirSync(cwd, { recursive: true });
+  const botId = 'session-3bcb708f-69e5-4239-ab92-dbaf76a2ab84';
+  const taskId = 'session-0e43770b-d548-4e07-9a70-89ed0c1dab2d';
+  const sessionOf = (id) => join(home, 'sessions', projectKey(cwd), sessionSegment(id), 'session.v4.jsonl.zstd');
+  const header = (id) => ({ type: 'session', version: 4, id, createdAt: 5, cwd, isSeeded: false, delegationDepth: 0, agentPreset: 'standard' });
+  writeSession(sessionOf(botId), header(botId), [{ type: 'request/header', seq: 0, time: 6, data: { text: 'DS Bot 的第一句' } }]);
+  writeSession(sessionOf(taskId), header(taskId), [{ type: 'request/header', seq: 0, time: 7, data: { text: '一个后台任务' } }]);
+
+  const state = {
+    version: 1,
+    mainBotIds: [botId],
+    bots: {
+      [botId]: {
+        id: botId,
+        name: 'Chief',
+        role: 'Chief of Staff',
+        color: 'deepseek',
+        avatar: { shape: 'whale' },
+        instructions: '你是 Chief，用户的总管。',
+        createdAt: 1793809584229,
+        createdBy: null,
+        capabilities: ['windows-env-var-diagnosis'],
+        packs: [],
+        model: 'magpie/trae-cn/deepseek-v4.1-flash',
+        effort: 'low',
+        tasks: [{ id: 'task-1', sessionId: taskId, status: 'done', title: '查环境变量' }],
+      },
+      'session-other-bot': {
+        id: 'session-other-bot',
+        name: 'Scout',
+        role: 'Researcher',
+        instructions: '',
+        createdAt: 1793809584300,
+        capabilities: [],
+        packs: [],
+      },
+    },
+    capabilities: {
+      items: {
+        'windows-env-var-diagnosis': {
+          name: 'windows-env-var-diagnosis',
+          kind: 'skill',
+          description: '当某个应用读不到环境变量或配置、或需要验证某项配置是否真的对某个运行中的进程生效时使用。',
+          createdBy: botId,
+          createdAt: 1796313918541,
+          content: '1. 先读目标工具的源码，确认它读哪个变量。\n2. 判断变量是否对目标进程生效。',
+        },
+      },
+    },
+    rooms: {},
+    works: {},
+  };
+  writeFileSync(join(botDir, 'state.json'), JSON.stringify(state), 'utf8');
+
+  const memDir = join(botDir, 'memory', 'bots', botId);
+  mkdirSync(memDir, { recursive: true });
+  writeFileSync(
+    join(memDir, 'MEMORY.md'),
+    [
+      '# Memory',
+      '',
+      '- 用户级环境变量 DSH_HOME 已写入注册表，但 explorer 的环境块仍是旧的。 [id: 48f9; source: part 1 #882; added: 2026-12-03]',
+      '- DS Bot 的模型调用经 magpie 网关转发。 [id: 7828; source: part 1 #654; added: 2026-12-04]',
+      '- 这条带到期日。 [id: 9999; added: 2026-12-05; until: 2030-01-01]',
+      '- 看起来像密钥的这条：key 是 sk-abcdefghijklmnopqrst [id: 8888; added: 2026-12-05]',
+      '',
+      '## Index',
+      '- [[环境]]',
+    ].join('\n'),
+    'utf8',
+  );
+  writeFileSync(
+    join(memDir, '环境.md'),
+    ['# 环境', '', '- 用户本机同时有多个 DSH 系项目。 [id: a5cd; source: part 1 #144; added: 2026-12-03]'].join('\n'),
+    'utf8',
+  );
+  // DS Bot's journal is the memory files' own change history, not a work log.
+  writeFileSync(
+    join(botDir, 'memory', 'journal.jsonl'),
+    [
+      JSON.stringify({ time: '2026-12-03T15:28:25.336Z', id: 'j-1', op: 'add', scope: `bot:${botId}`, file: '环境.md', actor: botId, actorName: 'Chief', auto: true, after: '- 用户本机同时有多个 DSH 系项目。' }),
+    ].join('\n') + '\n',
+    'utf8',
+  );
+  return { home, botDir, botId, taskId, state, memDir, cwd, sessionOf, header };
+}
+
+test('a DS Bot home is recognised by its bot/state.json, from the home or from its bot folder', () => {
+  const old = dsBotHome();
+  const fromHome = resolveLegacyDir(old.home);
+  const fromBot = resolveLegacyDir(old.botDir);
+  for (const found of [fromHome, fromBot]) {
+    assert.equal(found.layout, 'dsbot', 'the DS Bot layout is recognised');
+    assert.equal(found.dataDir, old.home);
+    assert.equal(found.sessionsDir, join(old.home, 'sessions'));
+    assert.equal(found.memoryDir, join(old.home, 'bot', 'memory'));
+  }
+  const scan = scanLegacyData(old.home);
+  assert.equal(scan.layout, 'dsbot');
+  assert.deepEqual(scan.bots.map((b) => b.name), ['Chief', 'Scout']);
+  const chief = scan.bots[0];
+  assert.equal(chief.role, 'primary', 'a mainBotIds bot is the main one');
+  assert.equal(scan.bots[1].role, 'bot');
+  // MEMORY.md's four bullets (one of them secret-looking) plus the topic file's one; the index is not entries.
+  assert.equal(chief.notes, 5, 'every entry, the secret-looking one included, is counted before the scrub');
+  assert.equal(chief.journal, 0, "DS Bot's journal is memory history, not a work log");
+  assert.equal(chief.sessions, 2, 'its own conversation and its task session');
+  assert.equal(chief.currentSession, old.botId);
+});
+
+test('DS Bot memory reads the Agent Memory Repo format: bullets only, metadata kept apart', () => {
+  const { parseDsBotMemory } = legacy;
+  // `## Index` holds [[links]]; everything after it is navigation, so its bullets are not entries —
+  // the same rule as DS Bot's own `parseMemory`.
+  const entries = parseDsBotMemory(['# Memory', '', '- one [id: aaaa; added: 2026-12-03]', '- two', '', '## Index', '- [[topic]]', '- three [id: bbbb]'].join('\n'));
+  assert.deepEqual(entries.map((e) => e.text), ['one', 'two'], 'headings, index links and what follows the index are not entries');
+  assert.equal(entries[0].meta.id, 'aaaa');
+  assert.equal(entries[0].meta.added, '2026-12-03');
+  assert.deepEqual(entries[1].meta, {});
+});
+
+test('importing a DS Bot brings its bot, its Markdown memory, its own skill and its conversations in', async () => {
+  const old = dsBotHome();
+  const dst = boot();
+  const scanned = await dst.api.request('POST', '/__dsh_bots/imports/scan', { path: old.home });
+  assert.equal(scanned.ok, true, scanned.reason);
+  assert.equal(scanned.layout, 'dsbot');
+  assert.deepEqual(scanned.bots.map((b) => b.name), ['Chief', 'Scout']);
+
+  const res = await dst.api.request('POST', '/__dsh_bots/imports/legacy', { path: old.home, bots: [old.botId] });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const bot = dst.api.store.find('chief');
+  assert.ok(bot, 'the bot is in the roster, with a handle made from its name');
+  assert.equal(bot.name, 'Chief');
+  assert.equal(bot.bio, 'Chief of Staff', 'its role becomes the bio');
+  assert.equal(bot.persona, '你是 Chief，用户的总管。', 'its instructions become the persona');
+  assert.deepEqual(bot.model, { provider: 'magpie', model: 'trae-cn/deepseek-v4.1-flash' });
+  assert.equal(bot.skills.length, 1, 'the skill it wrote itself comes along');
+  assert.equal(bot.skills[0].name, 'windows-env-var-diagnosis');
+  assert.match(bot.skills[0].content, /先读目标工具的源码/);
+  assert.equal(bot.sessionId, old.botId, 'it continues in the conversation it was in');
+
+  const notes = dst.api.memory.notes(bot.id);
+  assert.equal(notes.length, 4, 'the secret-looking entry is left out by the scrub');
+  assert.ok(notes.some((n) => n.text === '用户级环境变量 DSH_HOME 已写入注册表，但 explorer 的环境块仍是旧的。'), 'the metadata is not part of the note text');
+  assert.ok(notes.some((n) => n.text === '用户本机同时有多个 DSH 系项目。'), 'a topic file is read too');
+  assert.equal(notes.find((n) => n.text === '这条带到期日。').until, '2030-01-01', 'until survives');
+  assert.equal(dst.api.memory.journal({ bot: bot.id }).length, 0, 'no fake work log is invented');
+  assert.ok(!JSON.stringify(notes).includes('sk-abcdefghijklmnopqrst'), 'no secret in what was imported');
+
+  // Both of its sessions are on disk where this install looks.
+  const own = join(dst.home, 'sessions', projectKey(old.cwd), sessionSegment(old.botId), 'session.v4.jsonl.zstd');
+  const task = join(dst.home, 'sessions', projectKey(old.cwd), sessionSegment(old.taskId), 'session.v4.jsonl.zstd');
+  assert.ok(existsSync(own), 'its own conversation is copied');
+  assert.ok(existsSync(task), "its task's conversation is copied too");
+  assert.deepEqual(readFileSync(own), readFileSync(old.sessionOf(old.botId)), 'copied byte for byte');
+
+  const opened = await dst.api.request('POST', '/__dsh_bots/open', { id: bot.id });
+  assert.equal(opened.ok, true, opened.reason);
+  assert.equal(opened.sessionId, old.botId, 'the old conversation opens');
+});
+
+test('two DS Bots whose names slug alike get their own handles in one run', async () => {
+  const old = dsBotHome();
+  const state = JSON.parse(readFileSync(join(old.botDir, 'state.json'), 'utf8'));
+  state.bots['session-twin'] = { id: 'session-twin', name: 'Chief', role: 'Copy', instructions: '', capabilities: [], packs: [] };
+  writeFileSync(join(old.botDir, 'state.json'), JSON.stringify(state), 'utf8');
+  const dst = boot();
+  const res = await dst.api.request('POST', '/__dsh_bots/imports/legacy', { path: old.home, bots: [old.botId, 'session-twin'] });
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const handles = dst.api.store.list().filter((b) => b.name === 'Chief').map((b) => b.handle).sort();
+  assert.deepEqual(handles, ['chief', 'chief-2'], 'the second one is numbered, not dropped');
+});
+
+test('a DS Bot whose handle is already here needs a strategy, like a LinkBot one', async () => {
+  const old = dsBotHome();
+  const dst = boot();
+  const local = await dst.api.request('POST', '/__dsh_bots/save', { bot: { name: 'Chief (local)', handle: 'chief' } });
+  assert.equal(local.ok, true, local.reason);
+  const refused = await dst.api.request('POST', '/__dsh_bots/imports/legacy', { path: old.home, bots: [old.botId] });
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, 'handle-exists');
+  assert.match(refused.reason, /chief/);
+  const copy = await dst.api.request('POST', '/__dsh_bots/imports/legacy', { path: old.home, bots: [old.botId], strategy: 'copy', sessions: false });
+  assert.equal(copy.ok, true, JSON.stringify(copy));
+  assert.ok(dst.api.store.find('chief-2'), 'the copy gets a numbered handle');
 });
 
 test('the import route accepts a payload larger than the default 4 MB body limit', () => {

@@ -7580,6 +7580,8 @@ export function apply(ctx, config, deps = {}) {
     const withJournal = body?.journal !== false;
 
     // Validate every bot before the first write: a package the core refuses must not leave half an import.
+    // A DS Bot has no handle, so one is made from its name here; whether that clashes with this install
+    // is the collision check below, which asks the person instead of numbering it away.
     const prepared = [];
     for (const id of wanted) {
       try {
@@ -7588,6 +7590,19 @@ export function apply(ctx, config, deps = {}) {
       } catch (error) {
         return { ok: false, reason: `@${(scan.bots.find((b) => b.id === id) ?? {}).handle || id}: ${error?.message ?? error}` };
       }
+    }
+    // Two DS Bots whose names slug alike must not land on one handle inside the same run either.
+    const chosen = new Set();
+    for (const p of prepared) {
+      const handle = p.pkg.bot.handle;
+      if (!chosen.has(handle)) {
+        chosen.add(handle);
+        continue;
+      }
+      let n = 2;
+      while (chosen.has(`${handle}-${n}`)) n += 1;
+      p.pkg = { ...p.pkg, bot: { ...p.pkg.bot, handle: `${handle}-${n}` } };
+      chosen.add(p.pkg.bot.handle);
     }
     const collisions = prepared.filter((p) => store.find(p.pkg.bot.handle));
     if (collisions.length && !strategy) {
