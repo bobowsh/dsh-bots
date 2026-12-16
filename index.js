@@ -76,6 +76,7 @@ import { createToolBridge } from './lib/cli-bridge.mjs';
 import { API_KINDS, CODEX_ROUTE, PI_SCOPE, ROUTE_PREFIX, codexAuthFile, createCodexSync, detectLogins, discoverModels, endpointView, keyRefFor, profileFor, readCodexAuth, codexCredential } from './lib/models.mjs';
 import { cleanupTaskWorktree, ensureProjectOnMain, ensureTaskWorktree, worktreeViewOf } from './lib/worktree.mjs';
 import { buildExportPackage, parseImportPackage } from './lib/export-import.mjs';
+import { hasSession, legacyPackage, legacyScanView, resolveLegacyDir, scanLegacyData, sessionTarget } from './lib/legacy-import.mjs';
 
 /**
  * Import one Harness package: by bare name when this directory resolves it,
@@ -7539,7 +7540,166 @@ export function apply(ctx, config, deps = {}) {
     return { notes, journal };
   }
 
+  /**
+   * The last scan of an old install, by data directory: `imports/legacy` reuses it instead of reading
+   * the whole old sessions tree again for every bot. Bounded in both directions, so a long session does
+   * not keep every old roster in memory and a scan the person made long ago is read again rather than
+   * imported from a stale list.
+   */
+  const legacyScans = new Map();
+  const SCAN_FRESH_MS = 5 * 60_000;
+  function rememberScan(scan) {
+    legacyScans.set(scan.dataDir, { scan, at: nowMs() });
+    while (legacyScans.size > 3) legacyScans.delete(legacyScans.keys().next().value);
+    return scan;
+  }
+  function scanOf(path) {
+    const dir = resolveLegacyDir(path).dataDir;
+    const kept = legacyScans.get(dir);
+    if (kept && nowMs() - kept.at < SCAN_FRESH_MS) return kept.scan;
+    return rememberScan(scanLegacyData(path));
+  }
+  /**
+   * One bot of an old install, brought in: its roster row and memory through the export/import core, and
+   * its Harness session logs copied under this install's session root so the conversation opens here.
+   * Nothing is written until the whole set is validated: a bad bot refuses the run, not half of it.
+   */
+  function importLegacyBots(body) {
+    const path = String(body?.path ?? '');
+    let scan;
+    try {
+      scan = scanOf(path);
+    } catch (error) {
+      return { ok: false, reason: error?.message ?? String(error) };
+    }
+    const wanted = (Array.isArray(body?.bots) ? body.bots : []).map(String).filter(Boolean).slice(0, 200);
+    if (!wanted.length) return { ok: false, reason: 'choose at least one bot to import' };
+    const strategy = ['merge', 'overwrite', 'copy'].includes(body?.strategy) ? body.strategy : '';
+    const withSessions = body?.sessions !== false;
+    const withNotes = body?.notes !== false;
+    const withJournal = body?.journal !== false;
+
+    // Validate every bot before the first write: a package the core refuses must not leave half an import.
+    const prepared = [];
+    for (const id of wanted) {
+      try {
+        const raw = legacyPackage(scan, id, { notes: withNotes, journal: withJournal });
+        prepared.push({ id, pkg: parseImportPackage(buildExportPackage(raw.bot, raw.notes, raw.journal)) });
+      } catch (error) {
+        return { ok: false, reason: `@${(scan.bots.find((b) => b.id === id) ?? {}).handle || id}: ${error?.message ?? error}` };
+      }
+    }
+    const collisions = prepared.filter((p) => store.find(p.pkg.bot.handle));
+    if (collisions.length && !strategy) {
+      return {
+        ok: false,
+        code: 'handle-exists',
+        reason: `${collisions.map((c) => `@${c.pkg.bot.handle}`).join(', ')} already exists; choose merge, overwrite or copy`,
+        handles: collisions.map((c) => c.pkg.bot.handle),
+      };
+    }
+
+    // Back up the roster before a single write, as the package import does.
+    const roster = join(dir, 'bots.json');
+    let backup = '';
+    if (existsSync(roster)) {
+      backup = `${roster}.bak-legacy-${Date.now()}`;
+      try {
+        copyFileSync(roster, backup);
+      } catch (error) {
+        return { ok: false, reason: `could not back up bots.json: ${error?.message ?? error}` };
+      }
+    }
+
+    const results = [];
+    for (const { id, pkg } of prepared) {
+      const existing = store.find(pkg.bot.handle);
+      // An existing dispatcher stays the dispatcher: store.mjs would promote bots[0] when none is left.
+      const keepPrimary = existing?.role === 'primary' && strategy !== 'copy';
+      const fields = { ...pkg.bot, role: keepPrimary ? 'primary' : 'bot' };
+      let bot;
+      try {
+        if (!existing || strategy === 'copy') {
+          const input = { ...fields };
+          if (existing) {
+            let n = 2;
+            while (store.find(`${pkg.bot.handle}-${n}`)) n += 1;
+            input.handle = `${pkg.bot.handle}-${n}`;
+          }
+          bot = store.save(input, { createdBy: 'import' });
+        } else if (strategy === 'merge') {
+          const merged = { id: existing.id };
+          for (const [k, v] of Object.entries(fields)) {
+            if (v === undefined || v === null) continue;
+            if (typeof v === 'string' && v === '') continue;
+            if (Array.isArray(v) && v.length === 0) continue;
+            merged[k] = v;
+          }
+          bot = store.save(merged, { createdBy: 'import' });
+        } else {
+          bot = store.save({ ...fields, id: existing.id }, { createdBy: 'import' });
+        }
+      } catch (error) {
+        // Stop rather than carry on: the bots already written cannot be rolled back (memory and session
+        // files came with them), so the run says plainly what got in and what did not.
+        const reason = `@${pkg.bot.handle}: ${error?.message ?? error}`;
+        results.push({ handle: pkg.bot.handle, ok: false, reason });
+        return { ok: false, reason, items: results, done: results.filter((r) => r.ok).length, ...(backup ? { backup: basename(backup) } : {}) };
+      }
+      const added = importMemory(bot.id, pkg, { replace: strategy === 'overwrite' && Boolean(existing) });
+      const sessions = withSessions ? copyLegacySessions(scan, id, bot) : { copied: 0, skipped: 0, failed: [] };
+      results.push({ id: bot.id, handle: bot.handle, name: bot.name, ok: true, strategy: strategy || (existing ? 'copy' : 'new'), ...added, sessions });
+    }
+    staleMemory();
+    const failed = results.filter((r) => !r.ok);
+    return {
+      ok: failed.length === 0,
+      items: results,
+      // A partial run says so at the top: the panel must not show it as a clean success.
+      ...(failed.length ? { reason: failed.map((r) => r.reason).join('; '), done: results.length - failed.length } : {}),
+      ...(backup ? { backup: basename(backup) } : {}),
+    };
+  }
+
+  /**
+   * Copy one old bot's session logs under this install's session root, so its conversation opens here.
+   * A session already stored (this install, or an earlier import) is left alone: the store rejects two
+   * logs of one id, and an import must never overwrite a conversation someone had here.
+   */
+  function copyLegacySessions(scan, oldBotId, bot) {
+    const root = join(homeDir(), 'sessions');
+    const row = scan.bots.find((b) => b.id === oldBotId);
+    const ids = Array.isArray(row?.sessionIds) ? row.sessionIds : [];
+    let copied = 0;
+    let skipped = 0;
+    const failed = [];
+    let current = '';
+    for (const sessionId of ids) {
+      const header = scan.sessionsById?.get?.(sessionId);
+      if (!header) continue;
+      try {
+        if (hasSession(root, sessionId)) {
+          skipped += 1;
+          if (sessionId === row.currentSession) current = sessionId;
+          continue;
+        }
+        const to = sessionTarget(root, header);
+        mkdirSync(dirname(to), { recursive: true });
+        copyFileSync(header.file, to);
+        copied += 1;
+        if (sessionId === row.currentSession) current = sessionId;
+      } catch (error) {
+        failed.push({ sessionId, reason: error?.message ?? String(error) });
+      }
+    }
+    // The bot's conversation continues in the session it was last in; a bot that had none gets a fresh
+    // one the first time it is opened (ensureSession), as any new bot does.
+    if (current && !bot.sessionId) store.patch(bot.id, { sessionId: current });
+    return { copied, skipped, failed };
+  }
+
   const unfurlLink = createUnfurler();
+
   const routes = {
     teams: { get: () => teamsView() },
     // The phone (Bots 0.24): the panel's Settings → Phone. `mobile/hello` and `mobile/claim` are answered by the
@@ -7864,6 +8024,25 @@ export function apply(ctx, config, deps = {}) {
         await removeBot(bot);
         return { ok: true };
       },
+    },
+    // An older Bots installation read in place (issue #90): the "导入老版 bot" entry of the new-bot menu.
+    // `imports/scan` describes what an old data folder holds; `imports/legacy` brings the chosen bots in,
+    // reusing the export/import core (`buildExportPackage` → `parseImportPackage` → `importMemory`).
+    'imports/scan': {
+      post: (body) => {
+        try {
+          const scan = rememberScan(scanLegacyData(String(body?.path ?? '')));
+          return { ok: true, ...legacyScanView(scan) };
+        } catch (error) {
+          return { ok: false, reason: error?.message ?? String(error) };
+        }
+      },
+    },
+    'imports/legacy': {
+      // The whole chosen set at once, sessions included: a big old install can exceed the default 4 MB.
+      limit: MAX_IMPORT_BODY,
+      label: 'the import',
+      post: (body) => importLegacyBots(body),
     },
     // Export one bot's config and memory as a versioned package, and bring one back (Bots 0.29).
     export: {

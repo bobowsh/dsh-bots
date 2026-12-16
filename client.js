@@ -1650,7 +1650,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         inlineBadge ? null : badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
     };
-    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {}, prPending = 0 }) {
+    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, onImportOld, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {}, prPending = 0 }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
       // The two the person asked to see apart: To do cards (no task yet) and cards under way.
       const needsTodo = Number(needCounts?.todo) || 0;
@@ -1748,6 +1748,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     { id: 'team', label: t('fromTeam'), icon: Icon.team(13), run: onTeams },
                     // A team of your own (Bots 0.17).
                     ...(onNewTeam ? [{ id: 'newteam', label: t('newTeam'), icon: Icon.layers(13), run: onNewTeam }] : []),
+                    // Bots of an older installation, in place (issue #90).
+                    ...(onImportOld ? [{ id: 'importold', label: t('legacyImport'), icon: Icon.upload(13), run: onImportOld }] : []),
                   ],
                 })
               : null,
@@ -11626,7 +11628,225 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /**
+     * Import the bots of an older installation in place (issue #90): point at the old data folder, look
+     * inside, tick the bots, choose what comes along. The Host reads the folder and writes nothing until
+     * the import runs; the old install is never modified.
+     */
+    function LegacyImportModal({ t, onClose, onDone, toast, canPick }) {
+      const [path, setPath] = useState('');
+      const [scan, setScan] = useState(null);
+      const [picked, setPicked] = useState([]);
+      const [parts, setParts] = useState({ notes: true, journal: true, sessions: true });
+      const [strategy, setStrategy] = useState('merge');
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      const [done, setDone] = useState(null);
+      const look = (at) => {
+        const dir = str(at).trim();
+        if (!dir) return;
+        setBusy(true);
+        setError('');
+        postJson('imports/scan', { path: dir })
+          .then((r) => {
+            if (!r?.ok) {
+              setScan(null);
+              setPicked([]);
+              setError(r?.reason || t('legacyFailed'));
+              return;
+            }
+            setScan(r);
+            // Everything found starts ticked: importing all of them is the common case.
+            setPicked((r.bots ?? []).map((b) => b.id));
+          })
+          .catch((e) => setError(e?.message || t('legacyFailed')))
+          .finally(() => setBusy(false));
+      };
+      const choose = () => {
+        setError('');
+        Promise.resolve()
+          .then(() => env.pickDirectory())
+          .then(
+            (dir) => {
+              if (typeof dir === 'string' && dir !== '') {
+                setPath(dir);
+                look(dir);
+              }
+            },
+            () => setError(t('pickFailed')),
+          );
+      };
+      const toggle = (id) => setPicked((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
+      const all = scan?.bots?.length ?? 0;
+      const everyPicked = all > 0 && picked.length === all;
+      const run = () => {
+        if (!picked.length) {
+          setError(t('legacyPickOne'));
+          return;
+        }
+        setBusy(true);
+        setError('');
+        postJson('imports/legacy', { path: scan.dataDir, bots: picked, strategy, ...parts })
+          .then((r) => {
+            const items = Array.isArray(r?.items) ? r.items : [];
+            // What got in, and what did not: a run that half-worked must never read as a clean success.
+            const good = items.filter((x) => x.ok);
+            const bad = items.filter((x) => !x.ok);
+            const sessionFailures = good.flatMap((x) => (Array.isArray(x.sessions?.failed) ? x.sessions.failed : []).map((f) => `${x.handle}: ${f.reason ?? f.sessionId}`));
+            if (!r?.ok && !good.length) {
+              setError(r?.reason || t('legacyFailed'));
+              return;
+            }
+            const summary = {
+              n: good.length,
+              notes: good.reduce((n, x) => n + (Number(x.notes) || 0), 0),
+              journal: good.reduce((n, x) => n + (Number(x.journal) || 0), 0),
+              sessions: good.reduce((n, x) => n + (Number(x.sessions?.copied) || 0), 0),
+            };
+            const problems = [...bad.map((x) => `${x.handle ?? x.id}: ${x.reason ?? ''}`), ...sessionFailures];
+            setDone({ ...summary, bots: good.length, problems });
+            if (problems.length) toast(t('legacyPartly', { n: good.length, failed: problems.length }), 'error');
+            else toast(t('legacyDone', summary));
+          })
+          .catch((e) => setError(e?.message || t('legacyFailed')))
+          .finally(() => setBusy(false));
+      };
+      const close = () => {
+        onClose();
+        if (done) void refreshState().then(() => onDone?.());
+      };
+      return h(
+        Modal,
+        {
+          title: t('legacyTitle'),
+          closeLabel: t('close'),
+          width: 680,
+          onClose: close,
+          footer: done
+            ? [h(Btn, { key: 'd', kind: 'primary', onClick: close, 'data-dsh-bots-legacy-close': true }, t('close'))]
+            : [
+                h(Btn, { key: 'c', onClick: onClose }, t('cancel')),
+                h(Btn, { key: 'i', kind: 'primary', disabled: busy || !picked.length, onClick: run, 'data-dsh-bots-legacy-go': true }, busy ? t('legacyImporting') : t('legacyGo', { n: picked.length })),
+              ],
+        },
+        done
+          ? h(
+              'div',
+              { 'data-dsh-bots-legacy-done': done.bots, style: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: SMALL } },
+              h('div', { style: { color: C.ok, fontWeight: 600 } }, t('legacyDone', done)),
+              done.problems?.length
+                ? h(
+                    'div',
+                    { 'data-dsh-bots-legacy-problems': done.problems.length, style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                    h('div', { style: { color: C.error, fontWeight: 600, fontSize: TINY } }, t('legacyProblems', { n: done.problems.length })),
+                    done.problems.map((p, i) => h('div', { key: i, style: { color: C.error, fontSize: TINY, lineHeight: 1.5 } }, p)),
+                  )
+                : null,
+              h('div', { style: { color: C.faint, fontSize: TINY } }, t('legacySecret')),
+            )
+          : h(
+              'div',
+              { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
+              h(
+                Field,
+                { label: t('legacyPath'), hint: t('legacyHint') },
+                h(
+                  'div',
+                  { style: { display: 'flex', gap: 8 } },
+                  h(Input, {
+                    value: path,
+                    mono: true,
+                    placeholder: t('legacyPathPlaceholder'),
+                    'data-dsh-bots-legacy-path': true,
+                    onChange: (e) => setPath(e.target.value),
+                    onKeyDown: (e) => {
+                      if (e.key === 'Enter' && !e.isComposing && !e.nativeEvent?.isComposing) {
+                        e.preventDefault();
+                        look(path);
+                      }
+                    },
+                  }),
+                  canPick ? h(Btn, { icon: Icon.folder(13), onClick: choose, 'data-dsh-bots-legacy-pick': true }, t('chooseFolder')) : null,
+                  h(Btn, { disabled: !str(path).trim() || busy, onClick: () => look(path), 'data-dsh-bots-legacy-scan': true }, busy ? t('legacyScanning') : t('legacyScan')),
+                ),
+              ),
+              scan
+                ? h(
+                    'div',
+                    { 'data-dsh-bots-legacy-found': all, style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+                    h(
+                      'div',
+                      { style: { display: 'flex', alignItems: 'center', gap: 10, fontSize: SMALL } },
+                      h('span', { style: { fontWeight: 600 } }, t('legacyFound', { n: all, s: scan.sessions ?? 0 })),
+                      h('span', { style: { color: C.faint, fontSize: TINY, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 } }, scan.dataDir ?? ''),
+                      all
+                        ? h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setPicked(everyPicked ? [] : (scan.bots ?? []).map((b) => b.id)), 'data-dsh-bots-legacy-all': everyPicked ? 'none' : 'all' }, everyPicked ? t('selectNone') : t('selectAll'))
+                        : null,
+                    ),
+                    all
+                      ? h(
+                          'div',
+                          { style: { display: 'flex', flexDirection: 'column', gap: 2, maxHeight: 260, overflow: 'auto', padding: 4, borderRadius: 10, border: `1px solid ${C.border1}` } },
+                          (scan.bots ?? []).map((b) =>
+                            h(
+                              'label',
+                              { key: b.id, className: 'dshb-row', 'data-dsh-bots-legacy-bot': b.id, style: { padding: '5px 8px', gap: 8 } },
+                              h('input', { type: 'checkbox', checked: picked.includes(b.id), onChange: () => toggle(b.id), style: { accentColor: 'var(--dsw-alias-brand-primary)' } }),
+                              h(Avatar, { avatar: b.avatar ?? { kind: 'initials', color: C.label }, name: b.name || b.handle, size: 22 }),
+                              h('span', { style: { fontWeight: 600, flex: 'none' } }, b.name || `@${b.handle}`),
+                              h('span', { style: { color: C.faint, fontSize: TINY, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `@${b.handle}`),
+                              h(
+                                'span',
+                                { style: { marginLeft: 'auto', display: 'flex', gap: 10, flex: 'none', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } },
+                                h('span', { title: t('legacyColNotes'), 'data-dsh-bots-legacy-count': `notes:${b.id}` }, `${t('legacyColNotes')} ${b.notes}`),
+                                h('span', { title: t('legacyColJournal'), 'data-dsh-bots-legacy-count': `journal:${b.id}` }, `${t('legacyColJournal')} ${b.journal}`),
+                                h('span', { title: t('legacyColSessions'), 'data-dsh-bots-legacy-count': `sessions:${b.id}` }, `${t('legacyColSessions')} ${b.sessions}`),
+                              ),
+                            ),
+                          ),
+                        )
+                      : h('div', { style: { fontSize: SMALL, color: C.faint } }, t('legacyNoBots')),
+                    all
+                      ? h(
+                          Field,
+                          { label: t('legacyParts') },
+                          h(
+                            'div',
+                            { style: { display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: SMALL } },
+                            [['notes', 'legacyNotes'], ['journal', 'legacyJournal'], ['sessions', 'legacySessions']].map(([key, label]) =>
+                              h(
+                                'label',
+                                { key, style: { display: 'flex', alignItems: 'center', gap: 7 } },
+                                h('input', { type: 'checkbox', checked: parts[key], onChange: () => setParts((p) => ({ ...p, [key]: !p[key] })), 'data-dsh-bots-legacy-part': key }),
+                                t(label),
+                              ),
+                            ),
+                          ),
+                        )
+                      : null,
+                    all && parts.sessions ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: -4 } }, t('legacySessionsHint')) : null,
+                    all
+                      ? h(
+                          Field,
+                          { label: t('legacyConflict') },
+                          h(
+                            'select',
+                            { className: 'dshb-input', value: strategy, onChange: (e) => setStrategy(e.target.value), 'data-dsh-bots-legacy-strategy': true },
+                            h('option', { value: 'merge' }, t('importMerge')),
+                            h('option', { value: 'overwrite' }, t('importOverwrite')),
+                            h('option', { value: 'copy' }, t('importCopy')),
+                          ),
+                        )
+                      : null,
+                  )
+                : null,
+              error ? h('div', { 'data-dsh-bots-legacy-error': true, style: { fontSize: SMALL, color: C.error, lineHeight: 1.5 } }, error) : null,
+            ),
+      );
+    }
+
     // --- teams: ready-made bot teams to hire ---------------------------------------------
+
 
     /** "weekly 1,2,3,4,5 09:00" / "daily 09:00" → "Weekdays 09:00", "Every Fri 17:30". */
     function teamWhen(t, when) {
@@ -12279,6 +12499,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [detail, setDetail] = useState(null); // a team shown in the detail modal
       const [hire, setHire] = useState(null); // {team, phase: confirm|start|busy|done|error, primary, result?}
       const [teamEdit, setTeamEdit] = useState(null); // {id} a team whose name, description and colour are edited; {} a new one (Bots 0.17)
+      const [importOld, setImportOld] = useState(false); // the new-bot menu's 「导入老版 bot」 (issue #90)
       const [settings, setSettings] = useState(false);
       const [preview, setPreview] = useState(null);
       const [ticketId, setTicketId] = useState(null); // the task shown in the Tasks view
@@ -12407,6 +12628,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           },
           onNew: () => setCreating(true),
           onNewTeam: () => setTeamEdit({}),
+          onImportOld: () => setImportOld(true),
           onEditTeam: (id) => setTeamEdit({ id }),
           onTeams: () => setView('teams'),
           onActivity: () => setView('activity'),
@@ -12498,6 +12720,19 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         hire ? h(HireModal, { t, lang, hire, setHire, toast: showToast, catalog, onDone: openBotTab, onOpenBot: openBotTab, onOpenApps: openApps }) : null,
         settings ? h(SettingsModal, { t, catalog, bots, toast: showToast, onClose: () => setSettings(false) }) : null,
         teamEdit ? h(TeamEditModal, { key: teamEdit.id ?? 'new', t, lang, id: teamEdit.id ?? '', toast: showToast, onClose: () => setTeamEdit(null) }) : null,
+        importOld
+          ? h(LegacyImportModal, {
+              t,
+              toast: showToast,
+              canPick: Boolean(env?.pickDirectory) && env.canPickDirectory?.() !== false,
+              onClose: () => setImportOld(false),
+              // Land on the first bot that arrived, as a new bot does.
+              onDone: () => {
+                const first = bots.find((b) => b.createdBy === 'import');
+                if (first) openBotTab(first.id);
+              },
+            })
+          : null,
         h(Toast, { toast }),
       );
     }
@@ -14139,6 +14374,35 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         exportFailed: 'Export failed',
         importBotFailed: 'Import failed',
         importHint: 'A package with a handle that is already here asks which way to bring it in. bots.json is backed up before anything is written.',
+        // Import from an older installation (issue #90): the new-bot menu's 「导入老版 bot」.
+        legacyImport: 'Import from an older Bots',
+        legacyTitle: 'Import from an older Bots',
+        legacyHint: 'Point at the data folder of an older install (the folder that has cache/bots in it) — an old dsh-desktop, ds-bot or LinkBot. Nothing is copied until you choose the bots.',
+        legacyPath: 'Old data folder',
+        legacyPathPlaceholder: 'D:\\LinkBot\\data',
+        legacyScan: 'Look inside',
+        legacyScanning: 'Reading the old folder…',
+        legacyNoBots: 'No bots in that folder.',
+        legacyFound: '{n} bots · {s} conversations',
+        legacyPicked: '{n} chosen',
+        legacyColNotes: 'Notes',
+        legacyColJournal: 'Journal',
+        legacyColSessions: 'Conversations',
+        legacyParts: 'What comes along',
+        legacyNotes: 'Notes',
+        legacyJournal: 'Journal',
+        legacySessions: 'Conversations',
+        legacySessionsHint: 'Copied under this install, so the old conversation opens here. A conversation already here is never overwritten.',
+        legacyConflict: 'If a handle is taken',
+        legacyGo: 'Import {n}',
+        legacyImporting: 'Importing…',
+        legacyDone: 'Imported {n} bots: {notes} notes, {journal} journal lines, {sessions} conversations.',
+        legacyPartly: 'Imported {n} bots; {failed} did not come in.',
+        legacyProblems: 'These did not come in:',
+        legacyFailed: 'Nothing was imported',
+        legacyAgain: 'Import more',
+        legacyPickOne: 'Choose at least one bot.',
+        legacySecret: 'Keys and tokens are never carried over; anything in a note that looks like a key is left out.',
         modelSources: 'Model sources',
         modelDefaultIs: 'Harness default ({model})',
         modelContext: 'context window {k} tokens',
@@ -15543,6 +15807,35 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         exportFailed: '导出失败',
         importBotFailed: '导入失败',
         importHint: '包里的 handle 已存在时会先问你用哪种方式导入；写盘前会自动备份 bots.json。',
+        // 从老版本安装导入（issue #90）：「新建 bot」菜单里的「导入老版 bot」。
+        legacyImport: '导入老版 bot',
+        legacyTitle: '从老版本导入 bot',
+        legacyHint: '选老版本安装的数据目录（里面有 cache/bots 的那一层）：老的 dsh-desktop、ds-bot 或 LinkBot 都行。选好 bot 之前不会复制任何东西。',
+        legacyPath: '老版本数据目录',
+        legacyPathPlaceholder: 'D:\\LinkBot\\data',
+        legacyScan: '看看里面有什么',
+        legacyScanning: '正在读老目录…',
+        legacyNoBots: '这个目录里没有 bot。',
+        legacyFound: '{n} 个 bot · {s} 个会话',
+        legacyPicked: '已选 {n} 个',
+        legacyColNotes: '笔记',
+        legacyColJournal: '日志',
+        legacyColSessions: '会话',
+        legacyParts: '一起带过来的',
+        legacyNotes: '笔记',
+        legacyJournal: '工作日志',
+        legacySessions: '会话',
+        legacySessionsHint: '会复制到当前安装下，老会话在这里也能打开；这里已有的会话不会被覆盖。',
+        legacyConflict: 'handle 已存在时',
+        legacyGo: '导入 {n} 个',
+        legacyImporting: '正在导入…',
+        legacyDone: '已导入 {n} 个 bot：{notes} 条笔记、{journal} 条日志、{sessions} 个会话。',
+        legacyPartly: '已导入 {n} 个 bot，{failed} 项没成功。',
+        legacyProblems: '这些没成功：',
+        legacyFailed: '没有导入任何东西',
+        legacyAgain: '再导入一些',
+        legacyPickOne: '至少选一个 bot。',
+        legacySecret: 'API key、令牌一律不带；笔记里看起来像密钥的文字也会被清掉。',
         modelSources: '模型来源',
         modelDefaultIs: 'Harness 默认（{model}）',
         modelContext: '上下文窗口 {k} tokens',

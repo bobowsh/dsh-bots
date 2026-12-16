@@ -28,6 +28,22 @@ version is out ([Updates](docs/guide.en.md#updates)).
   without writing a byte, and `bots.json` is copied to `bots.json.bak-import-<time>` before any write. Restart Harness
   after updating.
 
+- **The New bot menu has 「导入老版 bot」: an older install's bots, memory, journal and conversations come over in
+  one go.** Moving between versions used to mean picking `bots.json`, `memory\notes.json` and
+  `memory\journal.jsonl` out of `D:\LinkBot\data` by hand, and hunting the `sessions` folder for conversations.
+  Now New bot → Import from an older Bots asks for the old data folder (an old dsh-desktop, ds-bot or LinkBot —
+  `D:\LinkBot`, `D:\LinkBot\data`, `…\data\cache` and `…\data\cache\bots` are all recognised), lists the bots it
+  finds with how many notes, journal lines and conversations each one has, and imports the ticked ones. Notes,
+  journal and conversations can each be left out; everything is ticked to begin with.
+  A bot comes over with its config, persona, skills, model and connections; its notes (with their `until` days) and
+  journal lines are merged in as they are; its session logs are copied under this install's `sessions` layout, so
+  the old conversations open here and the bot continues in the one it was last in. A conversation already here is
+  never overwritten. A taken handle offers merge, overwrite or a new copy; an old dispatcher arrives as a plain bot
+  and never takes the role from the one here. `bots.json` is copied to `bots.json.bak-legacy-<time>` before any
+  write, and one bot that fails validation refuses the whole run. Keys, API keys, tokens and an app's
+  `env`/`headers` are never carried, text in a note that looks like a key is cleared, and the old folder is only
+  read, never changed. Restart Harness after updating.
+
 ## 0.25.5 — 2026-12-11
 
 - **On Feishu, the bot sees the screenshot you answer.** When you answered a colleague's message with a screenshot in it
