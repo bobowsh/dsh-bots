@@ -149,8 +149,23 @@ window.__ModuleLoader__.load({
 
     // --- fetch -------------------------------------------------------------------------
 
-    const getJson = (path) =>
-      fetch(`${R}${path}`, { cache: 'no-store', credentials: 'same-origin' }).then((r) => (r && r.ok ? r.json() : null));
+    /** How long one panel GET may take before it counts as failed (issue #94: a stuck request must not spin forever). */
+    const JSON_TIMEOUT_MS = 20_000;
+    /** fetch with a deadline: after `ms` the request is aborted and the promise rejects with an AbortError. */
+    function fetchWithin(url, init, ms) {
+      if (!(ms > 0) || typeof AbortController !== 'function') return fetch(url, init);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), ms);
+      return fetch(url, { ...init, signal: controller.signal }).finally(() => clearTimeout(timer));
+    }
+    const getJson = (path, timeoutMs = 0) =>
+      fetchWithin(`${R}${path}`, { cache: 'no-store', credentials: 'same-origin' }, timeoutMs).then((r) => (r && r.ok ? r.json() : null));
+    /** A GET that also says why it failed, for a page that must tell "not found" from a network error (issue #94). */
+    const getJsonResult = (path, timeoutMs = 0) =>
+      fetchWithin(`${R}${path}`, { cache: 'no-store', credentials: 'same-origin' }, timeoutMs).then(async (r) => {
+        if (r && r.ok) return { ok: true, value: await r.json() };
+        return { ok: false, status: r ? r.status : 0 };
+      });
     const postJson = (path, body) =>
       fetch(`${R}${path}`, {
         method: 'POST',
@@ -6275,20 +6290,46 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /** The first screen of a task page while its detail is on the way (issue #94): a skeleton, never a bare spinner. */
+    function TicketSkeleton({ t, id }) {
+      const bar = (w, hgt = 12) => h('div', { style: { width: w, height: hgt, borderRadius: 6, background: C.layer2 } });
+      return h(
+        'div',
+        { 'data-dsh-bots-ticket-skeleton': id, 'aria-busy': 'true', 'aria-label': t('loading'), style: { display: 'flex', flexDirection: 'column', gap: 14, maxWidth: 820, padding: '24px 0' } },
+        bar('42%', 22),
+        bar('26%'),
+        h('div', { style: { height: 92, borderRadius: 12, background: C.layer2 } }),
+        bar('92%'),
+        bar('84%'),
+        bar('72%'),
+      );
+    }
+
     /** One task: who does it and for whom, where it came from, the reports, its usage, and what you can do with it. */
     function TicketDetail({ t, id, env, toast, onBack }) {
-      const { data, failed, reload } = useJson(`tickets/${encodeURIComponent(id)}`, STATE_POLL_MS);
+      const { data, failed, error, reload } = useJson(`tickets/${encodeURIComponent(id)}`, STATE_POLL_MS);
       const [confirm, setConfirm] = useState(null);
       const [busy, setBusy] = useState('');
       const [sending, setSending] = useState(false);
       const v = ticketViewOf(data);
       const back = h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-tasks-back': true, onClick: onBack, style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: SMALL } }, Icon.back(12), t('allTasks'));
       if (!v) {
+        // Issue #94: a failed or timed-out load says so, with a way to try again — it never spins forever.
+        // A task the Host says does not exist (404) keeps the old "not available" words: retrying cannot help.
         return h(
           'div',
           { 'data-dsh-bots-ticket': id, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, padding: '18px 24px' } },
           back,
-          h('div', { style: { padding: 24, color: C.faint, fontSize: SMALL, textAlign: 'center' } }, failed ? t('taskMissing') : t('loading')),
+          failed
+            ? error === 'missing'
+              ? h('div', { 'data-dsh-bots-ticket-missing': id, style: { padding: 24, color: C.faint, fontSize: SMALL, textAlign: 'center' } }, t('taskMissing'))
+              : h(
+                  'div',
+                  { 'data-dsh-bots-ticket-load-failed': id, role: 'alert', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, padding: 24 } },
+                  h('div', { style: { fontSize: SMALL, color: C.primary } }, t(error === 'timeout' ? 'taskLoadTimeout' : 'taskLoadFailed')),
+                  h(Btn, { 'data-dsh-bots-ticket-reload': id, onClick: () => void reload() }, t('taskLoadRetry')),
+                )
+            : h(TicketSkeleton, { t, id }),
         );
       }
       const name = botName(t, v.botId);
@@ -10569,6 +10610,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const stale = hit ?? staleResponse(path);
       const [data, setData] = useState(() => stale);
       const [failed, setFailed] = useState(false);
+      // Why it failed: '' (not), 'error' or 'timeout' (issue #94: the page says so and offers a retry).
+      const [error, setError] = useState('');
       const alive = useRef(true);
       // The path asked for now: an answer to an earlier one (a search still being typed) is dropped.
       const current = useRef(path);
@@ -10583,25 +10626,46 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           alive.current = false;
         };
       }, []);
-      const load = () => {
+      // Issue #94: while one GET for this path is in flight, a poll must not start another. `nextRequest` would
+      // bump the serial and make the older answer "not latest" (isLatest) so it is dropped — a slow answer
+      // could never land and the page stayed on the spinner for good. `inflight` is the `{ path, serial }` of
+      // the request now in flight; a forced reload (after an action) still asks at once. Per path, so a path
+      // change (a search, a filter) is never blocked by the request of the path before it.
+      const inflight = useRef(null);
+      const load = (force = false) => {
+        if (inflight.current && inflight.current.path === path && !force) return Promise.resolve();
         const mine = nextRequest(path);
+        inflight.current = { path, serial: mine };
         return Promise.resolve()
-          .then(() => getJson(path))
-          .then((r) => {
+          .then(() => getJsonResult(path, JSON_TIMEOUT_MS))
+          .then((res) => {
             if (!isLatest(path, mine)) return; // a newer request for this path superseded this answer
-            if (r && r.ok !== false && current.current === path) rememberResponse(path, r);
+            // The Host answers a business error ("no such task") with HTTP 200 and `{ok:false}` (serveJson):
+            // that is not a success — a view with `ok === false` is a miss (taskMissing), never a blank page.
+            const good = Boolean(res.ok && res.value && res.value.ok !== false);
+            if (good && current.current === path) rememberResponse(path, res.value);
             if (!alive.current || current.current !== path) return;
-            if (r && r.ok !== false) {
-              setData(r);
+            if (good) {
+              setData(res.value);
               setFailed(false);
-            } else setFailed(true);
+              setError('');
+            } else {
+              setFailed(true);
+              setError(res.ok || res.status === 404 ? 'missing' : 'error');
+            }
           })
-          .catch(() => {
-            if (isLatest(path, mine) && alive.current) setFailed(true);
+          .catch((e) => {
+            if (isLatest(path, mine) && alive.current && current.current === path) {
+              setFailed(true);
+              setError(e?.name === 'AbortError' ? 'timeout' : 'error');
+            }
+          })
+          .finally(() => {
+            if (inflight.current && inflight.current.path === path && inflight.current.serial === mine) inflight.current = null;
           });
       };
       usePoll(load, ms || 3_600_000, [path], !hit || changed);
-      return { data, failed, reload: load };
+      return { data, failed, error, reload: () => load(true) };
     }
     /** A bot's colour for charts: its avatar colour. */
     const botColor = (id) => botById(id)?.avatar?.color || C.faint;
@@ -14371,6 +14435,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         kind_report: 'Report',
         allTasks: 'All tasks',
         taskMissing: 'This task is not available. It may have been archived.',
+        taskLoadFailed: 'Could not load this task. Please try again.',
+        taskLoadTimeout: 'Loading this task timed out. Please try again.',
+        taskLoadRetry: 'Retry',
         taskStarted: 'started {when}',
         taskNoConversation: 'It has not started yet.',
         taskRetry: 'Retry',
@@ -15841,6 +15908,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         kind_report: '汇报',
         allTasks: '全部任务',
         taskMissing: '这个任务不可用，可能已经归档。',
+        taskLoadFailed: '任务加载失败，请重试。',
+        taskLoadTimeout: '任务加载超时，请重试。',
+        taskLoadRetry: '重试',
         taskStarted: '开始于{when}',
         taskNoConversation: '还没开始。',
         taskRetry: '重试',
