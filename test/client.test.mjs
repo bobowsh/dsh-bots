@@ -8233,3 +8233,268 @@ test('VERIFY #82-B: an expired chat cache still paints messages on the first fra
     Date.now = realNow;
   }
 });
+
+// ==== issue #94: a task detail that never arrives must not spin forever ========================
+// Clicking a task card / task row left the page on its loading state for good: no detail, no error.
+// A GET now has a deadline; a failed or timed-out load says so and offers Retry; a slow answer is no
+// longer dropped by the 5s poll that runs while it is in flight (isLatest used to discard it); the
+// first frame is a skeleton, never a bare spinner.
+
+/** Mount the panel, open the Tasks view and click one task row; `wrap` may intercept fetches first. */
+async function mountTaskDetail(ticket = 'tquestion', wrap = null) {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const posts = mockFetch();
+  const base = globalThis.fetch;
+  if (wrap) globalThis.fetch = wrap(base);
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel({});
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel({});
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', ticket);
+  return { hooks, posts, panel, seen, base, get tree() { return tree; }, rerender, restore: () => { globalThis.fetch = base; } };
+}
+
+test('issue #94: opening a task paints a skeleton on the first frame, then the detail', async () => {
+  const v = await mountTaskDetail();
+  try {
+    v.hooks.rewind();
+    const first = v.panel({});
+    assert.equal(findAll(first, (n) => n.props['data-dsh-bots-ticket-skeleton'] === 'tquestion').length, 1, 'skeleton on the first frame');
+    assert.equal(findAll(first, (n) => n.props['data-dsh-bots-ticket-load-failed']).length, 0, 'no error to show yet');
+    await v.rerender();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-skeleton']).length, 0, 'skeleton gone once the detail is in');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-composer'] === 'tquestion').length, 1, 'the detail is shown');
+  } finally {
+    v.restore();
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #94: a failed ticket load shows an error and a Retry button; Retry asks again and shows the detail', async () => {
+  let fails = true;
+  let gets = 0;
+  const v = await mountTaskDetail('tquestion', (base) => (url, init) => {
+    if (String(url) === '/__dsh_bots/tickets/tquestion' && init?.method !== 'POST') {
+      gets += 1;
+      if (fails) return Promise.resolve({ ok: false, status: 500, json: async () => null });
+    }
+    return base(url, init);
+  });
+  try {
+    await v.rerender();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-load-failed'] === 'tquestion').length, 1, 'a visible error');
+    assert.match(collect(v.tree).join(' '), /Could not load this task/);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-skeleton']).length, 0, 'no longer a skeleton');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-reload'] === 'tquestion').length, 1, 'a Retry button');
+    const before = gets;
+    fails = false;
+    click(v.tree, 'data-dsh-bots-ticket-reload', 'tquestion');
+    await v.rerender();
+    assert.ok(gets > before, 'Retry asks the Host again');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-load-failed']).length, 0, 'the error is gone');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-composer'] === 'tquestion').length, 1, 'the detail is shown');
+  } finally {
+    v.restore();
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #94: a ticket load that hangs times out to an error with a Retry button (never an endless spinner)', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const base = globalThis.fetch;
+  const deadlines = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => (ms === 20000 ? (deadlines.push(fn), 0) : realSetTimeout(fn, ms, ...rest));
+  let hang = true;
+  globalThis.fetch = (url, init) => {
+    if (String(url) === '/__dsh_bots/tickets/tquestion' && init?.method !== 'POST' && hang) {
+      return new Promise((resolve, reject) => {
+        const abort = () => {
+          const e = new Error('The operation was aborted.');
+          e.name = 'AbortError';
+          reject(e);
+        };
+        if (init.signal?.aborted) abort();
+        else init.signal?.addEventListener('abort', abort);
+      });
+    }
+    return base(url, init);
+  };
+  try {
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tquestion');
+    await rerender();
+    // The request is still in flight: the skeleton, and a deadline armed.
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-skeleton'] === 'tquestion').length, 1);
+    assert.ok(deadlines.length >= 1, 'the GET armed a deadline');
+    // The deadline fires: the fetch is aborted and the page says so instead of spinning on.
+    for (const fn of deadlines.splice(0)) fn();
+    await flush();
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-load-failed'] === 'tquestion').length, 1, 'a visible timeout error');
+    assert.match(collect(tree).join(' '), /timed out/);
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-reload'] === 'tquestion').length, 1, 'a Retry button');
+    // Retry once the Host answers again.
+    hang = false;
+    click(tree, 'data-dsh-bots-ticket-reload', 'tquestion');
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-composer'] === 'tquestion').length, 1, 'the detail is shown');
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.fetch = base;
+    hooks.runCleanups();
+  }
+});
+
+test('issue #94: a slow ticket answer still lands — the poll that fires while it is in flight does not drop it', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const base = globalThis.fetch;
+  let take = null;
+  let ticketGets = 0;
+  globalThis.fetch = (url, init) => {
+    if (String(url) === '/__dsh_bots/tickets/tquestion' && init?.method !== 'POST') {
+      ticketGets += 1;
+      return new Promise((resolve) => {
+        take = resolve;
+      });
+    }
+    return base(url, init);
+  };
+  const timers = [];
+  const realSetInterval = globalThis.setInterval;
+  const realClearInterval = globalThis.clearInterval;
+  globalThis.setInterval = (fn) => (timers.push(fn), 0);
+  globalThis.clearInterval = () => {};
+  try {
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tquestion');
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-skeleton'] === 'tquestion').length, 1, 'skeleton while the slow request is in flight');
+    assert.equal(ticketGets, 1, 'one GET for the detail is in flight');
+    // The 5s poll fires while the answer is still on the way.
+    for (const fn of [...timers]) fn();
+    await flush();
+    assert.equal(ticketGets, 1, 'the poll started no second GET while one was in flight');
+    // The first answer finally arrives — it is still the latest request, so it lands.
+    take({ ok: true, json: async () => ticketView('tquestion') });
+    await flush();
+    await rerender();
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-composer'] === 'tquestion').length, 1, 'the late answer paints the detail');
+  } finally {
+    globalThis.setInterval = realSetInterval;
+    globalThis.clearInterval = realClearInterval;
+    globalThis.fetch = base;
+    hooks.runCleanups();
+  }
+});
+
+test('issue #94: a path change is not blocked by the request of the path before it (a search while the last GET is in flight)', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const base = globalThis.fetch;
+  const sent = [];
+  let hold = false;
+  globalThis.fetch = (url, init) => {
+    const u = String(url);
+    if (hold && init?.method !== 'POST' && u.startsWith('/__dsh_bots/needs?')) {
+      sent.push(u);
+      return new Promise(() => {}); // never answered: stays in flight
+    }
+    return base(url, init);
+  };
+  try {
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-needs-entry');
+    await rerender();
+    // The board is loaded (the mock answers). Now a search's GET stays in flight...
+    hold = true;
+    findAll(tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'aaa' } });
+    await rerender(2);
+    assert.ok(sent.some((u) => u.includes('q=aaa')), 'the first query asks at once');
+    // ...and the next path change must still go out, not be blocked by that in-flight request.
+    findAll(tree, (n) => n.props['data-dsh-bots-board-search'])[0].props.onChange({ target: { value: 'bbb' } });
+    await rerender(2);
+    assert.ok(sent.some((u) => u.includes('q=bbb')), 'the next query asks at once, not blocked by the one in flight');
+  } finally {
+    globalThis.fetch = base;
+    hooks.runCleanups();
+  }
+});
+
+test('issue #94: a task the Host says does not exist (HTTP 200 + ok:false, as serveJson answers) keeps the "not available" words, with no retry button', async () => {
+  const v = await mountTaskDetail('tquestion', (base) => (url, init) => {
+    if (String(url) === '/__dsh_bots/tickets/tquestion' && init?.method !== 'POST') {
+      // The Host's real shape for `no such task`: HTTP 200 with `{ok:false}` (serveJson catches the error).
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: false, reason: 'no such task' }) });
+    }
+    return base(url, init);
+  });
+  try {
+    await v.rerender();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-missing'] === 'tquestion').length, 1, 'the not-available words');
+    assert.match(collect(v.tree).join(' '), /not available/);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-skeleton']).length, 0, 'not stuck on the skeleton');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-load-failed']).length, 0, 'no "try again" error for a missing task');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-reload']).length, 0, 'no Retry button');
+  } finally {
+    v.restore();
+    v.hooks.runCleanups();
+  }
+});
