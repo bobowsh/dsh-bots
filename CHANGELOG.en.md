@@ -28,6 +28,33 @@ version is out ([Updates](docs/guide.en.md#updates)).
   without writing a byte, and `bots.json` is copied to `bots.json.bak-import-<time>` before any write. Restart Harness
   after updating.
 
+- **The New bot menu has 「导入 bot」: an older install's bots, memory, journal and conversations come over in
+  one go.** Moving between versions used to mean picking `bots.json`, `memory\notes.json` and
+  `memory\journal.jsonl` out of `D:\LinkBot\data` by hand, and hunting the `sessions` folder for conversations.
+  Now New bot → Import bot asks for the old data folder, lists the bots it finds with how many
+  notes, journal lines and conversations each one has, and imports the ticked ones. Notes, journal and
+  conversations can each be left out; everything is ticked to begin with.
+  **Both old layouts are read**: LinkBot (the `bots.json` one) and **DS Bot / DSH Desktop** (`bot\state.json`
+  under `~\.ds-bot`). Point it at any of them — `D:\LinkBot`, `D:\LinkBot\data`, `…\data\cache`,
+  `…\data\cache\bots`, `~\.ds-bot`, or that home's `bot` folder — and the header says which one it found
+  (「LinkBot 数据」 or 「DS Bot 数据」).
+  A bot comes over with its config, persona, skills, model and connections; its notes (with their `until` days) and
+  journal lines are merged in as they are; its session logs are copied under this install's `sessions` layout, so
+  the old conversations open here and the bot continues in the one it was last in. A conversation already here is
+  never overwritten. A taken handle offers merge, overwrite or a new copy; an old dispatcher arrives as a plain bot
+  and never takes the role from the one here. `bots.json` is copied to `bots.json.bak-legacy-<time>` before any
+  write, and one bot that fails validation refuses the whole run. Keys, API keys, tokens and an app's
+  `env`/`headers` are never carried, text in a note that looks like a key is cleared, and the old folder is only
+  read, never changed. Restart Harness after updating.
+
+  A DS Bot's data is shaped quite differently, and maps like this: its bots are keyed by their Session id, so a
+  handle is made from the name (a collision still asks you); its `role` ("Chief of Staff") becomes the bio and its
+  `instructions` the persona; the skills it wrote itself (`capabilities`) become own skills; every `- ` entry in
+  `memory/bots/<id>/MEMORY.md` and its `[[topic]]` files becomes a note, with the `[id: …; added: …; until: …]`
+  metadata kept out of the note text; its own conversation and its background tasks' sessions are copied. DS Bot's
+  `journal.jsonl` is the history of those memory files rather than a work log, so nothing is imported as a journal
+  and the work log starts empty.
+
 ## 0.25.5 — 2026-12-11
 
 - **On Feishu, the bot sees the screenshot you answer.** When you answered a colleague's message with a screenshot in it

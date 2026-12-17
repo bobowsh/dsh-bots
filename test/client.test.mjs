@@ -401,6 +401,15 @@ const NEEDS = [
 ];
 // The projects cards are filed under (Bots 0.12), as GET /projects lists them.
 const PROJECTS = [{ id: 'pjopc00001', key: 'OPC', name: 'One-person company', brief: 'Ship weekly.', dir: '/Users/me/opc', branch: 'main', next: 3, counts: { todo: 1, working: 1, waiting: 0, done: 0, stopped: 0 } }];
+// An older installation's scan (issue #90): what GET /imports/scan answers for an old data folder.
+const LEGACY_SCAN = {
+  dataDir: '/old/linkbot/data',
+  sessions: 12,
+  bots: [
+    { id: 'bot-old-1', name: '老刚', handle: 'builder', role: 'primary', bio: '老版本的开发', avatar: { kind: 'initials', text: '刚', color: '#7c5cff' }, notes: 3, journal: 2, sessions: 2, currentSession: 'session-old-1', sessionIds: ['session-old-1', 'session-old-2'] },
+    { id: 'bot-old-2', name: '老敏', handle: 'tester', role: 'bot', bio: '老版本的测试', avatar: null, notes: 1, journal: 4, sessions: 1, currentSession: 'session-old-3', sessionIds: ['session-old-3'] },
+  ],
+};
 const PRS = [
   { number: 41, title: 'Add the pricing page', url: 'https://github.com/acme/site/pull/41', author: 'forge', branch: 'feat/pricing', draft: false, merged: false, review: 'approved', closes: ['acme/site#41'], atlasApproved: true, createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-10T00:00:00Z', comments: 3 },
   { number: 42, title: 'Fix the login bug', url: 'https://github.com/acme/site/pull/42', author: 'scout', branch: 'fix/login', draft: false, merged: false, review: 'pending', closes: ['#42'], atlasApproved: false, createdAt: '2026-12-02T00:00:00Z', updatedAt: '2026-12-11T00:00:00Z', comments: 1 },
@@ -459,6 +468,38 @@ function mockFetch(posts = []) {
       if (path.endsWith('/apps/save')) return { ok: true, json: async () => ({ ok: true, app: { ...body.app, id: body.app.id ?? 'app-new', usedBy: body.bots ?? [] } }) };
       if (path.endsWith('/projects/save')) return { ok: true, json: async () => ({ ok: true, project: { ...PROJECTS[0], ...body.project, id: body.project.id ?? 'pjnew00001' } }) };
       if (path === '/__dsh_bots/save') return { ok: true, json: async () => ({ ok: true, bot: { ...BOTS[0], ...body.bot, id: body.bot.id ?? 'bot-new' } }) };
+      // Import from a Bots data folder (issue #90): a scan of the folder, then the import itself.
+      if (path.endsWith('/imports/scan')) {
+        if (body.path === '/old/empty') return { ok: true, json: async () => ({ ok: false, reason: 'this folder has no Bots data: expected /old/empty/cache/bots/bots.json' }) };
+        const found = STATE.legacy ?? LEGACY_SCAN;
+        return { ok: true, json: async () => ({ ok: true, ...found, dataDir: body.path }) };
+      }
+      if (path.endsWith('/imports/legacy')) {
+        // A partial run (STATE.legacyPartial) answers ok:false with the bots that did get in, so the
+        // panel has to show what worked and what did not rather than a clean success.
+        if (STATE.legacyPartial) {
+          return {
+            ok: true,
+            json: async () => ({
+              ok: false,
+              reason: '@tester: handle is taken',
+              done: 1,
+              items: [
+                { id: 'bot-old-1', handle: 'builder', name: '老刚', ok: true, strategy: 'merge', notes: 2, journal: 1, sessions: { copied: 1, skipped: 0, failed: [] } },
+                { handle: 'tester', ok: false, reason: 'handle is taken' },
+              ],
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            ok: true,
+            items: body.bots.map((id, i) => ({ id: `bot-old-${i}`, handle: id, name: id, ok: true, strategy: body.strategy, notes: body.notes === false ? 0 : 2, journal: body.journal === false ? 0 : 1, sessions: { copied: body.sessions === false ? 0 : 1, skipped: 0, failed: [] } })),
+            backup: 'bots.json.bak-legacy-1',
+          }),
+        };
+      }
       if (path.endsWith('/needs/create')) return { ok: true, json: async () => ({ ok: true, ...needView('ntodo0001'), id: 'nnew00001', title: body.title, status: body.start ? 'working' : 'todo' }) };
       if (path.endsWith('/projects/delete')) return { ok: true, json: async () => ({ ok: true, cards: 2 }) };
       // A message on a card's page: to its one task at work (the request waiting for an answer), else to the dispatcher.
@@ -7269,6 +7310,125 @@ test('new bot: the persona field also offers the Optimize button', async () => {
   assert.ok(btn, 'the new-bot persona field has an Optimize button');
   assert.equal(btn.props.disabled, false, 'the preset persona is non-empty, so it is enabled');
   w.hooks.runCleanups();
+});
+
+test('DB-90: the new-bot menu offers 「导入 bot」, which scans a Bots data folder, lists its bots and imports the chosen ones', async () => {
+  const w = await mountPanel();
+  findAll(w.tree, (n) => n.props['data-dsh-bots-new'])[0].props.onClick();
+  await w.rerender(1);
+  const items = findAll(w.tree, (n) => n.props.role === 'menuitem').map((n) => collect(n).join(''));
+  assert.ok(items.some((text) => /Import bot/.test(text)), 'the menu has the entry');
+  assert.ok(!items.some((text) => /older|legacy/i.test(text)), 'the entry keeps to the short name: no "older"/"legacy" wording');
+  findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import bot'))[0].props.onClick();
+  await w.rerender(1);
+
+  // Nothing is read before a folder is given: the dialog is a path field and a Look inside button.
+  assert.ok(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-path']).length === 1);
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-go'])[0].props.disabled, true, 'no bot chosen yet');
+
+  findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-path'])[0].props.onChange({ target: { value: '/old/linkbot/data' } });
+  await w.rerender(1);
+  findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-scan'])[0].props.onClick();
+  await flush();
+  await w.rerender(2);
+  assert.deepEqual(w.posts.find((p) => p.path.endsWith('/imports/scan')).body, { path: '/old/linkbot/data' });
+  const text = collect(w.tree).join(' ');
+  assert.match(text, /2 bots · 12 conversations/, 'what the old folder holds');
+  assert.match(text, /老刚/);
+  assert.match(text, /老敏/);
+  const counts = Object.fromEntries(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-count']).map((n) => [n.props['data-dsh-bots-legacy-count'], collect(n).join('')]));
+  assert.equal(counts['notes:bot-old-1'], 'Notes 3');
+  assert.equal(counts['journal:bot-old-1'], 'Journal 2');
+  assert.equal(counts['sessions:bot-old-1'], 'Conversations 2');
+  assert.deepEqual(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-bot']).map((n) => n.props['data-dsh-bots-legacy-bot']), ['bot-old-1', 'bot-old-2']);
+  // Everything found starts ticked: importing all of them is the common case.
+  assert.equal(findAll(w.tree, (n) => n.type === 'input' && n.props.type === 'checkbox' && n.props['data-dsh-bots-legacy-part'] === undefined && n.props.checked).length, 2);
+
+  // Unticking one, and leaving conversations out, is what the import posts.
+  findAll(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-bot'] === 'bot-old-2')[0], (n) => n.type === 'input' && n.props.type === 'checkbox')[0].props.onChange();
+  await w.rerender(1);
+  findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-part'] === 'sessions')[0].props.onChange();
+  await w.rerender(1);
+  findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-strategy'])[0].props.onChange({ target: { value: 'copy' } });
+  await w.rerender(1);
+  assert.match(collect(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-go'])[0]).join(''), /Import 1/);
+  findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-go'])[0].props.onClick();
+  await flush();
+  await w.rerender(2);
+  assert.deepEqual(w.posts.find((p) => p.path.endsWith('/imports/legacy')).body, { path: '/old/linkbot/data', bots: ['bot-old-1'], strategy: 'copy', notes: true, journal: true, sessions: false });
+  const done = findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-done']);
+  assert.equal(done.length, 1, 'the result is shown');
+  assert.match(collect(done[0]).join(' '), /Imported 1 bots: 2 notes, 1 journal lines, 0 conversations/);
+  w.hooks.runCleanups();
+});
+
+test('DB-90: a folder with no Bots data says so and imports nothing; no bot chosen refuses', async () => {
+  const w = await mountPanel();
+  findAll(w.tree, (n) => n.props['data-dsh-bots-new'])[0].props.onClick();
+  await w.rerender(1);
+  findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import bot'))[0].props.onClick();
+  await w.rerender(1);
+  findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-path'])[0].props.onChange({ target: { value: '/old/empty' } });
+  await w.rerender(1);
+  findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-scan'])[0].props.onClick();
+  await flush();
+  await w.rerender(2);
+  const error = findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-error'])[0];
+  assert.ok(error, 'the reason is shown, not swallowed');
+  assert.match(collect(error).join(' '), /no Bots data/);
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-found']).length, 0, 'no list to choose from');
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-go'])[0].props.disabled, true);
+  assert.equal(w.posts.filter((p) => p.path.endsWith('/imports/legacy')).length, 0, 'nothing was imported');
+  w.hooks.runCleanups();
+});
+
+test('DB-90: a run that half-worked shows what got in and what did not, never a clean success', async () => {
+  STATE.legacyPartial = true;
+  try {
+    const w = await mountPanel();
+    findAll(w.tree, (n) => n.props['data-dsh-bots-new'])[0].props.onClick();
+    await w.rerender(1);
+    findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import bot'))[0].props.onClick();
+    await w.rerender(1);
+    findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-path'])[0].props.onChange({ target: { value: '/old/linkbot/data' } });
+    await w.rerender(1);
+    findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-scan'])[0].props.onClick();
+    await flush();
+    await w.rerender(2);
+    findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-go'])[0].props.onClick();
+    await flush();
+    await w.rerender(2);
+    const done = findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-done'])[0];
+    assert.ok(done, 'the result is shown even though the run was not clean');
+    assert.equal(done.props['data-dsh-bots-legacy-done'], 1, 'one bot got in');
+    assert.match(collect(done).join(' '), /Imported 1 bots: 2 notes, 1 journal lines, 1 conversations/);
+    const problems = findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-problems'])[0];
+    assert.ok(problems, 'the failure is not swallowed');
+    assert.equal(problems.props['data-dsh-bots-legacy-problems'], 1);
+    assert.match(collect(problems).join(' '), /These did not come in/);
+    assert.match(collect(problems).join(' '), /tester: handle is taken/, 'the reason names the bot and what went wrong');
+    assert.doesNotMatch(collect(problems).join(' '), /@tester: @tester/, 'a reason that already names the bot is not prefixed twice');
+    w.hooks.runCleanups();
+  } finally {
+    delete STATE.legacyPartial;
+  }
+});
+
+test('DB-90: the legacy import words exist in English and Chinese, and differ', async () => {
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const { en, zh } = seen.locale.dict;
+  const keys = ['legacyImport', 'legacyTitle', 'legacyHint', 'legacyPath', 'legacyScan', 'legacyNoBots', 'legacyFound', 'legacyColNotes', 'legacyColJournal', 'legacyColSessions', 'legacyParts', 'legacyNotes', 'legacyJournal', 'legacySessions', 'legacySessionsHint', 'legacyConflict', 'legacyGo', 'legacyImporting', 'legacyDone', 'legacyFailed', 'legacyPickOne', 'legacySecret', 'legacyKindLinkbot', 'legacyKindDsbot'];
+  for (const k of keys) {
+    assert.ok(en[k], `en ${k}`);
+    assert.ok(zh[k], `zh ${k}`);
+    assert.notEqual(en[k], zh[k], k);
+  }
+  assert.equal(zh.legacyImport, '导入 bot', 'the entry is the short name the person asked for');
+  assert.equal(zh.legacyTitle, '导入 bot');
+  assert.equal(zh.legacyKindDsbot, 'DS Bot 数据', 'a DS Bot folder is named as such in the scan header');
+  assert.equal(zh.legacyKindLinkbot, 'LinkBot 数据');
 });
 
 test('profile Optimize: Regenerate asks again, and a model error shows a toast instead of failing silently', async () => {

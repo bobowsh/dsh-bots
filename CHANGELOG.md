@@ -24,6 +24,28 @@ Bots 每个版本改了什么、升级后要做什么，新版本在前。有新
   笔记的原文和 `until` 日期照旧保留，相同原文的笔记不会重复导入（导入后生成新 id）。坏包会直接报错、一个字节都不写，写盘前先把
   `bots.json` 备份成 `bots.json.bak-import-<时间>`。更新后重启 Harness 生效。
 
+- **「新建 Bot」菜单里多了「导入 bot」：老版本的 bot、记忆、工作日志和会话一次搬过来。** 以前换版本时
+  只能手工去 `D:\LinkBot\data` 里挑 `bots.json`、`memory\notes.json`、`memory\journal.jsonl`，会话还得自己找
+  `sessions` 目录。现在点「新建 Bot」→「导入 bot」，选老版本的数据目录，点「看看里面有什么」
+  就列出老版本里的 bot，以及每个 bot 有多少笔记、多少条日志、多少个会话；默认全选，可以逐个取消，也能选
+  「笔记 / 工作日志 / 会话」带哪些。
+  **两种老版本都认**：LinkBot（`bots.json` 那一套）和 **DS Bot / DSH Desktop**（`~\.ds-bot` 下 `bot\state.json`
+  那一套）。目录随便指：`D:\LinkBot`、`D:\LinkBot\data`、`…\data\cache`、`…\data\cache\bots`、`~\.ds-bot`
+  或它的 `bot` 子目录都行，认出来会在标题上写「LinkBot 数据」还是「DS Bot 数据」。
+  导入时把老 bot 的配置、人设、技能、模型和连接一并带过来，笔记（含 `until` 日期）和工作日志按原样合并进来；
+  会话日志按当前版本的目录结构复制到 `sessions` 下，老对话在面板里能接着打开，bot 也会接着原来那个会话。
+  这里已经有的会话不会被覆盖。handle 撞车可以选合并、覆盖或新建副本；老版本的主 bot 导入后是普通 bot，
+  不会抢当前的产品经理。写盘前把 `bots.json` 备份成 `bots.json.bak-legacy-<时间>`，任何一个 bot 校验不过就整批
+  不写。密钥、API key、令牌和应用的 `env`/`headers` 一律不带，笔记里看起来像密钥的文字也会被清掉；老目录只读，
+  不会被改动。更新后重启 Harness 生效。
+
+  DS Bot 那套的数据形状和 LinkBot 完全不同，按下面的方式对应过来：`state.json` 里的 bot 按会话 id 存的，所以
+  handle 由名字生成（撞车照样问你）；`role`（如「Chief of Staff」）放进简介，`instructions` 变人设；
+  `capabilities` 里它自己写的技能变成本地技能；`memory/bots/<id>/` 下的 `MEMORY.md` 和 `[[话题]]` 文件里
+  每条 `- ` 列表项变成一条笔记（`[id: …; added: …; until: …]` 这些元数据不会混进笔记正文）；它自己的会话和
+  后台任务的会话一起复制过来。DS Bot 的 `journal.jsonl` 记的是记忆文件的改动历史，不是工作日志，所以不导入，
+  导入后工作日志是空的。
+
 ## 0.25.5 — 2026-12-11
 
 - **飞书里回复别人的截图，Bot 能看到那张图。** 原来你回复同事一条带截图的消息问"这是怎么回事"，
