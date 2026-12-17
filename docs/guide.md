@@ -6,7 +6,7 @@
 
 - 团队：[一键雇用一支团队](#一键雇用一支团队) · [一段示例](#一段示例一人公司)
 - 日常使用：[聊天与讨论串](#聊天回复一条消息就开一个讨论串) · [看板](#看板每件事一张卡按项目归档) · [任务](#任务分派出去的工作各有各的会话) · [话题](#话题对话不会无限变长) · [记忆](#记忆) · [用量](#用量)
-- 配置：[能力、技能、应用、定时任务](#充分利用-harness-已有的能力) · [每个 bot 用自己的模型](#每个-bot-用自己的模型) · [Open Computer Use](#open-computer-use) · [图片](#图片)
+- 配置：[能力、技能、应用、定时任务](#充分利用-harness-已有的能力) · [每个 bot 用自己的模型](#每个-bot-用自己的模型) · [Computer Use 与 Axline](#computer-use-与-axline) · [图片](#图片)
 - 在别处用：[手机 App](#在手机上用-bots) · [飞书、Telegram、Slack、Discord](#在飞书telegramslack-或-discord-里给团队发消息) · [GitHub issue](#从-github-issue-派活)
 - 其他：[原理](#原理) · [存储与外发](#存储与外发) · [安装](#安装) · [更新](#更新) · [限制](#限制)
 
@@ -351,12 +351,13 @@ Bot 在普通的 Harness 会话里工作，所以 Harness 能做的它都能做�
 | 团队与办公 | 飞书 🔑、Telegram 🔑、Slack 🔑、Discord 🔑（聊天应用，见下文）、GitHub Issues 🔑（[见下文](#从-github-issue-派活)）、飞书开放平台 🔑、Notion 🔑、Slack 工作区 🔑、长期记忆 |
 | 研发与交付 | GitHub 🔑、Git 仓库、Supabase 🔑、Sentry 🔑、Context7 文档 |
 | 调研与内容 | Exa、Keenable、Tavily 🔑、Brave 🔑、Firecrawl 🔑 |
-| 电脑与浏览器 | Open Computer Use（操控 macOS 应用）、Playwright 浏览器 |
+| 电脑与浏览器 | Axline（操控 macOS 应用，原名 Open Computer Use）、Playwright 浏览器 |
 | 数据 | PostgreSQL 🔑、SQLite |
 | 地图与本地 | 高德地图 🔑、百度地图 🔑 |
 | 自定义 | 任意本地（stdio）或远程（Streamable HTTP）MCP 服务 |
 
-  排在最前面的两个是默认推荐，都能一键安装：[Open Computer Use](#open-computer-use) 和[图片](#图片)。
+  排在最前面的是默认推荐：Harness 自带的 [Computer Use](#computer-use-与-axline)、[Axline](#computer-use-与-axline) 和[图片](#图片)。
+  Computer Use 和图片是 Harness 插件，不用逐个 bot 连接；Axline 是应用，连给要用它的 bot。
 
   ![应用](https://raw.githubusercontent.com/kadaliao/dsh-bots/main/docs/apps.png)
 
@@ -482,7 +483,7 @@ PDF、Office 文档、音视频在 iPhone 上用系统的预览打开，安卓�
 手机有两种方式连到电脑上的 Bots，面板「设置 → 手机」里都有说明：
 
 - **经 SSH**：手机能 SSH 到这台电脑就行，局域网、Tailscale、跳板机都可以（Mac 上要打开「系统设置 → 通用 → 共享 → 远程登录」）。
-  在 App 里添加电脑时选 SSH，填地址和用户名。App 可以生成一把只能连 Bots 的密钥，并给出要加进 `~/.ssh/authorized_keys` 的那一行：
+  在 App 里添加电脑时选「通过 SSH」，填地址和用户名。App 可以生成一把只能连 Bots 的密钥，并给出要加进 `~/.ssh/authorized_keys` 的那一行：
   这把密钥开不了终端，只能转发到 Bots 给手机开的端口（默认 `127.0.0.1:7878`）。也可以用密码或你自己的密钥，但那样手机拿到的是整个账户的权限。
 - **Tailscale 直连**：手机和电脑在同一个 tailnet 里时，在「设置 → 手机」里打开它，用 App 扫面板上的二维码。每台手机配对一次，可以逐个撤销。
   这种方式不用开远程登录。
@@ -690,15 +691,31 @@ Slack 走 Socket Mode：由 Harness 主动连到 Slack，电脑不需要公网�
   连接器和消息一起读到的聊天上下文（飞书会读）跟在消息后面，单独一段，开头是 `[Chat context, read from Feishu with this message]`。
   GitHub Issues 改用轮询：每个仓库是一个聊天，每个 issue 是一个讨论串，查到哪里的游标存在 `channels.json` 里。
 
-## Open Computer Use
+## Computer Use 与 Axline
 
-[open-computer-use](https://github.com/kadaliao/open-computer-use) 让 bot 通过无障碍树操作 macOS 应用。在「应用」里它的卡片上点「一键安装」，
-然后给 **DeepSeek Harness** 授予辅助功能权限并重启。
+bot 操作 macOS 应用（读取窗口、点击、输入、截图）有两种办法，应用库最前面两张卡片就是它们，用哪个都行，也可以都用。
+
+**Computer Use** 是 DeepSeek Harness 自带的。它是 Harness 插件，不是 MCP 服务，所以不用添加，也不用逐个 bot 连接。
+卡片会检测还差哪一步并提醒你：
+
+1. **开启。** Harness 自带它，但默认关着。在卡片上点「打开」，或者到 Harness 的「插件 → 更多 → 实验性插件」里开启。
+2. **授权。** 它通过 `DSH Computer Use.app` 操作电脑，macOS 要允许这个应用两项权限：辅助功能、屏幕录制。
+   缺哪一项，卡片上就有「申请权限」：它会在运行 Harness 的那台 Mac 上打开系统设置和引导，把 `DSH Computer Use.app` 的开关打开即可。
+3. **PTC 模式。** Computer Use 只在 PTC 模式的会话里可用。新会话默认不是 PTC 时卡片会提醒：到 Harness 的「插件 → Computer Use」里点「设为 PTC」。
+   这会改变所有新会话的默认模式，不只是 bot 的。bot 从下一个新话题或新任务开始就能用，之前开始的对话保持原来的模式。
+
+三步都好了，卡片显示「可以用」。bot 第一次打开某个应用时，Harness 会先问你是否允许。
+
+**[Axline](https://github.com/kadaliao/axline)**（原名 Open Computer Use）是一个 MCP 服务，把界面读成一行行文字给模型看，
+不需要 PTC 模式，旧版 Harness 也能用。在它的卡片上点「一键安装」，会下载 GitHub 上最新版中适合这台 Mac 的那份，
+核对发布附带的校验值后装到 `~/.local/share/axline`（用 Homebrew 装过的也认）。然后给 **DeepSeek Harness** 授予辅助功能权限
+（截图还要屏幕录制），把它添加并连给要用它的 bot。以前以 Open Computer Use 名义添加的照常可用，现在显示为 Axline；
+它的规划模型 Key 只有 `run_task` 工具需要。
 
 ## 图片
 
 [图片插件](https://github.com/kadaliao/dsh-images)（`@kadaliao/dsh-images`）给 bot 一个 `generate_image` 工具，用你供应商的生图模型画图、
-海报、动图，bot 的 AI 头像也靠它。它和 Open Computer Use 一样排在应用库最前面的推荐里。它是 Harness 插件，不是 MCP 服务，
+海报、动图，bot 的 AI 头像也靠它。它和 Computer Use、Axline 一样排在应用库最前面的推荐里。它是 Harness 插件，不是 MCP 服务，
 所以装一次所有 bot 都能用：在它的卡片上点「一键安装」，由 Harness 的插件管理器从 npm 装上（卡片显示「已关闭」时，点一下是把它重新打开）。
 装好后打开左侧栏的「图片」面板，在「设置」里选好生图模型。最新版发布才几个小时的话，Harness 可能先装上稍早的一版，
 之后图片插件自己会提醒更新。
@@ -763,7 +780,7 @@ Harness 启动或窗口刷新时，插件会检查一次自己有没有新版本
 
 ## 限制
 
-- 仅 Web 界面。
+- 电脑上只能在 Harness 的 Web 界面里用；手机上用 DSH Bots App（见[在手机上用 Bots](#在手机上用-bots)）。
 - 暂无 bot 群聊，bot 之间通过任务和私信协作。
 - 在群聊里，bot 只听 @ 它（或回复它）的消息，不旁听群里的其他对话。
 - 讨论串看不到主对话后来的内容，靠的是会话分叉；可分叉的位置要能在会话记录里找到。很旧的消息找不到位置时，
