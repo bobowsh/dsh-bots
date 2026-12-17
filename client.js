@@ -6900,11 +6900,28 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         shotServiceP = Promise.resolve()
           .then(() => fetch(`${SHOT_API}/version`, { cache: 'no-store' }))
           .then((r) => Boolean(r && r.ok))
-          .catch(() => false);
+          .catch(() => {
+            // The probe could not reach the service (a network blip, the plugin not up yet): that
+            // answer is not a verdict, so it is not remembered — a later mount asks again instead
+            // of the button staying hidden for the rest of the page's life.
+            shotServiceP = null;
+            return false;
+          });
       }
       return shotServiceP;
     }
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    /** The plugin's session state: read once; a read that fails on the wire is tried once more. */
+    async function shotState() {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const st = await fetch(`${SHOT_API}/state`, { cache: 'no-store' })
+          .then((r) => (r && r.ok ? r.json() : null))
+          .catch(() => null);
+        if (st) return st;
+        if (attempt === 0) await sleep(150);
+      }
+      return null;
+    }
     /** The page's theme and language, as the overlay asks for them. */
     function shotLook() {
       let theme = 'dark';
@@ -6976,6 +6993,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       if (!ready) return null;
       const fail = (text) => {
         if (mounted.current) toast?.(text, 'error');
+        // Leave a trace in the console too: a toast is gone in seconds, a failure should not be silent.
+        try {
+          console.warn('[dsh-bots] screenshot:', text);
+        } catch {
+          // A console that cannot log leaves the toast.
+        }
       };
       const start = async (hide) => {
         if (busy || shotRunning) return;
@@ -6984,12 +7007,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         try {
           // The session's outcome shows in `/state` once it ends, so the mark of the previous one has to
           // be known: without it every state would look like a finished session and an old picture
-          // could be attached.
-          const before = await fetch(`${SHOT_API}/state`, { cache: 'no-store' })
-            .then((r) => (r && r.ok ? r.json() : null))
-            .catch(() => null);
+          // could be attached. A read that fails on the wire is tried once more by shotState().
+          const before = await shotState();
           if (!before) {
-            fail(t('shotUnavailable'));
+            fail(t('shotNoService'));
             return;
           }
           const initialAt = before.at || 0;
@@ -7014,15 +7035,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             await sleep(delay);
             if (!mounted.current) return;
             delay = Math.min(Math.round(delay * 1.5), 2000);
-            const st = await fetch(`${SHOT_API}/state`, { cache: 'no-store' })
-              .then((r) => (r && r.ok ? r.json() : null))
-              .catch(() => null);
+            const st = await shotState();
             if (!st || !st.at || st.at === initialAt) continue;
             if (st.error) {
               fail(String(st.error));
               return;
             }
-            if (st.result !== 'ok') return;
+            if (st.result !== 'ok') {
+              // A cancelled session is the person's own choice: no message. Any other outcome is a
+              // failure and has to say so instead of quietly doing nothing.
+              if (st.result !== 'cancel') fail(t('shotFailed'));
+              return;
+            }
             const last = await fetch(`${SHOT_API}/last`, { cache: 'no-store' })
               .then((r) => (r && r.ok ? r.json() : {}))
               .catch(() => ({}));
@@ -13426,6 +13450,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         attachFile: 'Reference a file',
         shotTip: 'Take a screenshot (left-click: keep the window · right-click: hide it while capturing)',
         shotUnavailable: 'The screenshot tool is not available',
+        shotNoService: 'The screenshot service did not answer (is the dsh-screenshot plugin enabled?)',
         shotFailed: 'The screenshot could not be read',
         shotTimeout: 'The screenshot session timed out, try again',
         removeFile: 'Remove this file',
@@ -14908,6 +14933,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         attachFile: '引用文件',
         shotTip: '截图（左键保留窗口 · 右键截图时隐藏窗口）',
         shotUnavailable: '截图工具不可用',
+        shotNoService: '截图服务没有响应（请确认 dsh-screenshot 插件已启用）',
         shotFailed: '截图没能读取',
         shotTimeout: '截图超时，请重试',
         removeFile: '移除这个文件',
