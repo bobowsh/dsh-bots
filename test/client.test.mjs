@@ -910,6 +910,129 @@ test('composer attachment icons (DB-19): the image and file buttons use the harn
   hooks.runCleanups();
 });
 
+test('screenshot (issue #92): the composer button captures through /shot/api and attaches the picture', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const posts = mockFetch();
+  const base = globalThis.fetch;
+  let stateAt = 1;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (path.endsWith('/shot/api/version')) return { ok: true, json: async () => ({ version: '2.1.4' }) };
+    if (path.endsWith('/shot/api/state')) return { ok: true, json: async () => ({ at: stateAt, result: stateAt === 1 ? '' : 'ok' }) };
+    if (path.endsWith('/shot/api/capture')) {
+      stateAt = 2;
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (path.endsWith('/shot/api/last')) return { ok: true, json: async () => ({ data: Buffer.from('png').toString('base64'), name: 'screenshot.png' }) };
+    if (path.endsWith('/images') && init?.method === 'POST') {
+      posts.push({ path, body: JSON.parse(init.body) });
+      return { ok: true, json: async () => ({ ok: true, image: { id: 'att000000777', url: '/__dsh_bots/image/att000000777', width: 10, height: 10, name: 'screenshot.png' } }) };
+    }
+    return base(url, init);
+  };
+  const saved = { FileReader: globalThis.FileReader, createObjectURL: URL.createObjectURL };
+  globalThis.FileReader = class {
+    readAsDataURL(file) {
+      this.result = `data:${file.type};base64,iVBORw0KGgo=`;
+      setTimeout(() => this.onload?.(), 0);
+    }
+  };
+  URL.createObjectURL = () => 'blob:preview';
+  try {
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const [shot] = findAll(tree, (n) => n.props['data-dsh-bots-shot'] === 'chat');
+    assert.ok(shot, 'the screenshot button shows once /shot/api/version answers');
+    shot.props.onClick();
+    // The first poll sleeps 400ms before it reads the session outcome.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    await flush();
+    hooks.rewind();
+    tree = panel({});
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-attached-item'] === 'ready').length, 1, 'the captured picture is attached to the composer');
+    assert.ok(posts.some((p) => p.path.endsWith('/images')), 'it went through the image store like any attachment');
+    hooks.runCleanups();
+  } finally {
+    globalThis.FileReader = saved.FileReader;
+    URL.createObjectURL = saved.createObjectURL;
+    globalThis.fetch = base;
+  }
+});
+
+test('screenshot (issue #92): a failed screenshot read shows an explicit error toast and a console warning, not a silent click', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const base = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (path.endsWith('/shot/api/version')) return { ok: true, json: async () => ({ version: '2.1.4' }) };
+    if (path.endsWith('/shot/api/state')) throw new Error('net::ERR_CONNECTION_REFUSED');
+    return base(url, init);
+  };
+  const warns = [];
+  const savedWarn = console.warn;
+  console.warn = (...args) => {
+    warns.push(args.join(' '));
+  };
+  try {
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const [shot] = findAll(tree, (n) => n.props['data-dsh-bots-shot'] === 'chat');
+    assert.ok(shot, 'the button is there because the availability probe answered');
+    shot.props.onClick();
+    // shotState() retries the failed read once (after 150ms) before giving up with the message.
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await flush();
+    hooks.rewind();
+    tree = panel({});
+    const errors = findAll(tree, (n) => n.props['data-dsh-bots-toast'] === 'error');
+    assert.ok(errors.length >= 1, 'a failed click must show an error');
+    assert.match(collect(errors[0]).join(' '), /screenshot service did not answer/i);
+    assert.ok(warns.some((w) => /screenshot/i.test(w)), 'the failure is left in the console too');
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-attached-item']).length, 0, 'nothing is attached');
+    hooks.runCleanups();
+  } finally {
+    console.warn = savedWarn;
+    globalThis.fetch = base;
+  }
+});
+
+test('screenshot (issue #92): a failed availability probe is asked again on a later mount instead of hiding the button for good', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const base = globalThis.fetch;
+  let probes = 0;
+  let allowProbe = false;
+  globalThis.fetch = async (url, init) => {
+    const path = String(url);
+    if (path.endsWith('/shot/api/version')) {
+      probes += 1;
+      if (!allowProbe) throw new Error('net::ERR_CONNECTION_REFUSED');
+      return { ok: true, json: async () => ({ version: '2.1.4' }) };
+    }
+    return base(url, init);
+  };
+  try {
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-shot']).length, 0, 'the failed probe hides the button for this mount');
+    // ...but a failed probe is not remembered: the next mount asks again and the button shows.
+    allowProbe = true;
+    tree = await renderSettled(panel, {}, hooks);
+    assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-shot']).length, 1, 'the probe is retried on a later mount');
+    assert.ok(probes >= 2);
+    hooks.runCleanups();
+  } finally {
+    globalThis.fetch = base;
+  }
+});
+
 test('files: one of the conversation\'s folder is picked in the composer, shown before sending and removable, and the message references it; images still drop in', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();
