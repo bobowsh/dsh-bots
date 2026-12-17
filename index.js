@@ -2670,35 +2670,75 @@ export function apply(ctx, config, deps = {}) {
     return { kind: 'tool', name: s.tool, ...(s.detail ? { detail: s.detail } : {}) };
   }
   /**
-   * A task's own conversation as steps for its page: the assistant's notes, each tool call and the
-   * output it returned. The same stored Session events the main chat's process view reads; the
-   * assignment message and the bot's own reports are left out (the page shows those elsewhere).
+   * A conversation as steps for the panel: what the bot thought, each tool call and the output it
+   * returned, each with the turn and step it belongs to, when it happened, and — for a call whose
+   * result came back — how long it ran and whether it failed. The same stored Session events the
+   * task page and the chat's unfolded run read. `key` is the event's sequence, so a page that polls
+   * while a turn runs keeps every row where it was instead of redrawing the list.
    */
-  function processItemsOf(events, secrets = []) {
+  function processStepsOf(events, secrets = []) {
     const items = [];
     const text = (v, max) => clip(scrub(String(v ?? ''), secrets), max).text;
+    /** callId → the step its call is on the page, for that call's result to land beside it. */
+    const calls = new Map();
+    // One assistant message may hold several blocks: the key keeps them apart, so a page polling
+    // while the turn runs keeps each row where it was instead of remounting a sibling.
+    let nth = 0;
+    const add = (item, e) => {
+      const d = e?.data ?? {};
+      const where = {
+        ...(Number(d.turn) ? { turn: Number(d.turn) } : {}),
+        ...(Number(d.step) ? { step: Number(d.step) } : {}),
+        ...(Number(e?.time) ? { at: Number(e.time) } : {}),
+        key: `s${e?.seq ?? 'x'}.${nth++}`,
+      };
+      items.push({ ...item, ...where });
+      return items[items.length - 1];
+    };
+    const argsText = (raw) => {
+      try {
+        // Harness may hand the arguments already as a JSON string (`argsRaw`, or `arguments` a string); keep it, do not stringify a string twice.
+        return typeof raw === 'string' ? raw : JSON.stringify(raw ?? {});
+      } catch {
+        return '';
+      }
+    };
     for (const e of events ?? []) {
       const d = e?.data ?? {};
       if (e?.type === 'assistant/message') {
         const blocks = Array.isArray(d.message?.content) ? d.message.content : [];
         for (const b of blocks) {
-          if (b?.type === 'text' && String(b.text ?? '').trim() && !isNoReply(b.text)) {
-            items.push({ kind: 'assistant', text: text(String(b.text).trim(), 8000) });
+          if (b?.type === 'reasoning') {
+            const said = text(String(b.text ?? '').trim(), 8000);
+            if (said.trim()) add({ kind: 'reasoning', text: said }, e);
+          } else if (b?.type === 'text') {
+            const said = String(b.text ?? '').trim();
+            if (said && !isNoReply(said)) add({ kind: 'assistant', text: text(said, 8000) }, e);
           } else if (b?.type === 'tool-call') {
-            let args = '';
-            try {
-              // Harness may hand the arguments already as a JSON string (`argsRaw`, or `arguments` a string); keep it, do not stringify a string twice.
-              const raw = b.argsRaw ?? b.arguments ?? b.args ?? b.input ?? {};
-              args = typeof raw === 'string' ? raw : JSON.stringify(raw);
-            } catch {
-              args = '';
-            }
-            items.push({ ...processCall(b.name ?? b.toolName ?? 'tool', args, secrets), args: text(args, 2000) });
+            const callId = String(b.id ?? b.toolCallId ?? b.callId ?? '');
+            if (callId && calls.has(callId)) continue;
+            const args = argsText(b.argsRaw ?? b.arguments ?? b.args ?? b.input);
+            const item = add({ ...processCall(b.name ?? b.toolName ?? 'tool', args, secrets), args: text(args, 2000) }, e);
+            if (callId) calls.set(callId, item);
           }
         }
+      } else if (e?.type === 'tool/call') {
+        // An older Harness reports the call on its own, without the assistant message that made it.
+        const callId = String(d.callId ?? '');
+        if (!callId || calls.has(callId)) continue;
+        const args = argsText(d.arguments);
+        calls.set(callId, add({ ...processCall(d.name ?? 'tool', args, secrets), args: text(args, 2000) }, e));
       } else if (e?.type === 'tool/result') {
+        const callId = String(d.message?.toolCallId ?? d.toolCallId ?? d.callId ?? '');
+        const failed = d.message?.isError === true || d.isError === true || d.error != null;
+        const call = callId ? calls.get(callId) : undefined;
+        if (call) {
+          // The call's own time, from the result that closed it.
+          if (Number(call.at) && Number(e?.time)) call.ms = Math.max(0, Number(e.time) - Number(call.at));
+          if (failed) call.failed = true;
+        }
         const said = textOf(d.message?.content ?? d.content);
-        if (String(said ?? '').trim()) items.push({ kind: 'result', text: text(said, 4000) });
+        if (String(said ?? '').trim()) add({ kind: 'result', text: text(said, 4000), ...(failed ? { failed: true } : {}) }, e);
       }
     }
     return items;
@@ -2707,13 +2747,80 @@ export function apply(ctx, config, deps = {}) {
   async function ticketProcess(t) {
     const secrets = typeof channelSecrets === 'function' ? channelSecrets() : [];
     const events = t.sessionId ? await readHistory(t.sessionId).catch(() => null) : null;
-    let items = processItemsOf(events, secrets);
+    let items = processStepsOf(events, secrets);
     if (!items.length) {
       // Harness keeps no log this process can read: the run lines the Host recorded stand in.
       const lines = [...(doneLogs.get(t.id) ?? []), ...(ticketLogs.get(t.id)?.log ?? []), ...(t.sessionId ? openTasks.get(t.sessionId)?.log ?? [] : [])];
       items = lines.filter((l) => String(l ?? '').trim()).map((line) => ({ kind: 'line', text: clip(scrub(String(line), secrets), 4000).text }));
     }
     return { ok: true, id: t.id, items: items.slice(-MAX_PROCESS_STEPS), count: items.length, truncated: items.length > MAX_PROCESS_STEPS };
+  }
+  /** The last turn's own facts from a conversation log: its steps, when it began and ended, and how it ended. */
+  function turnFactsOf(events, turn) {
+    let steps = 0;
+    let startedAt = 0;
+    let endedAt = 0;
+    let status = '';
+    for (const e of events ?? []) {
+      const d = e?.data ?? {};
+      if (Number(d.turn) !== Number(turn)) continue;
+      if (e?.type === 'turn/start' && !startedAt) startedAt = Number(e.time) || 0;
+      if (e?.type === 'step/start') steps += 1;
+      if (e?.type === 'turn/end') {
+        endedAt = Number(e.time) || 0;
+        status = String(d.reason?.kind ?? '') || 'completed';
+      }
+    }
+    return { steps, ...(startedAt ? { startedAt } : {}), ...(endedAt ? { endedAt } : {}), ...(endedAt && startedAt ? { ms: Math.max(0, endedAt - startedAt) } : {}), ...(status ? { status } : {}) };
+  }
+  /** The latest turn a conversation log reached, and the turn before it (so a page can tell "now" from "before"). */
+  function latestTurnsOf(events) {
+    const turns = [];
+    for (const e of events ?? []) {
+      const n = Number(e?.data?.turn);
+      if (Number.isInteger(n) && n > 0 && !turns.includes(n)) turns.push(n);
+    }
+    turns.sort((a, b) => a - b);
+    return { turn: turns.length ? turns[turns.length - 1] : 0, previous: turns.length > 1 ? turns[turns.length - 2] : 0 };
+  }
+  /**
+   * GET /chat/:bot/process: the run behind the activity line above a chat's composer (issue #93) —
+   * the steps of its latest turn (what it thought, each tool call with its arguments, how long it took,
+   * what came back and whether it failed), and the turn's own facts (step count, time so far, how it
+   * ended). While the turn runs, the same steps are read again on each poll and the new ones append.
+   * `ticket` names the task whose conversation the run is, when the chat shows work it handed itself.
+   */
+  async function chatProcess(bot, url) {
+    const secrets = typeof channelSecrets === 'function' ? channelSecrets() : [];
+    const askTicket = String(url.searchParams.get('ticket') ?? '');
+    const askTurn = Number(url.searchParams.get('turn')) || 0;
+    // The chat's own conversation, or the task's whose work the chat shows (a bot handing itself work).
+    // A task asked for by name reads that task's Session and no other — and only when it is this bot's
+    // own: a ticket that is gone or belongs to another bot reads nothing (never the bot's own chat).
+    const asked = askTicket ? tickets.get(askTicket) : null;
+    const t = asked && asked.botId === bot.id ? asked : null;
+    const sessionId = askTicket ? (t?.sessionId || '') : bot.sessionId || '';
+    const events = sessionId ? await readHistory(sessionId).catch(() => null) : null;
+    const { turn, previous } = latestTurnsOf(events);
+    const shown = askTurn > 0 && (askTurn === turn || askTurn === previous) ? askTurn : turn;
+    const all = processStepsOf(events, secrets);
+    // One turn's steps, the ones this page asks for: while it runs its latest turn, else the turn it settled on.
+    const items = shown ? all.filter((s) => Number(s.turn) === shown) : all;
+    const facts = shown ? turnFactsOf(events, shown) : { steps: 0 };
+    const running = Boolean(shown) && shown === turn && !facts.endedAt;
+    return {
+      ok: true,
+      bot: bot.id,
+      ...(t ? { ticket: t.id } : {}),
+      ...(sessionId ? { session: sessionId } : {}),
+      ...(shown ? { turn: shown } : {}),
+      ...(previous ? { previousTurn: previous } : {}),
+      running,
+      facts,
+      items: items.slice(-MAX_PROCESS_STEPS),
+      count: items.length,
+      truncated: items.length > MAX_PROCESS_STEPS,
+    };
   }
 
   // --- needs: what the person asked for, one level above its tasks (Bots 0.11, lib/needs.mjs) ---
@@ -8602,6 +8709,15 @@ export function apply(ctx, config, deps = {}) {
     },
     threads: {
       get: (rest) => threadRoute(rest.join('/')),
+    },
+    // `chat/<bot>/process` (issue #93): the run behind the activity line above a chat's composer.
+    chat: {
+      get: async (rest, url) => {
+        if (rest.length !== 2 || rest[1] !== 'process') throw new Error('no such route');
+        const bot = store.find(rest[0]) ?? store.get(rest[0]);
+        if (!bot) throw new Error('no such bot');
+        return chatProcess(bot, url);
+      },
     },
     // `asks/<id>/answer`: the panel answers a bot's question (state `asks`).
     asks: {

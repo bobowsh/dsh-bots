@@ -56,10 +56,13 @@ window.__ModuleLoader__.load({
       primary: 'var(--dsw-alias-label-primary)',
       // Secondary text is the window's dimmed primary, not its grey secondary/tertiary: on the light base those
       // are #61666b (5.8:1) and #81858c (3.7:1), which read as washed out next to the main window's own text.
+      // Dimmed-but-readable: the task and need pages put whole reports in it, so it is lifted above the
+      // window's own secondary grey.
       muted: 'var(--dsw-alias-label-primary-dimmed, var(--dsw-alias-label-primary))',
-      // The faintest text still has to be read: the same dimmed primary at 68% (at least 4.8:1 on the light and
-      // the dark base, on the sidebar and on its open row; the window's own tertiary is 3.7:1 on the light base).
-      faint: 'color-mix(in srgb, var(--dsw-alias-label-primary-dimmed, var(--dsw-alias-label-primary)) 68%, transparent)',
+      // The faintest text still has to be read: the dimmed primary at 82% (at least 6:1 on the light and
+      // the dark base, on the sidebar and on its open row; the window's own tertiary is 3.7:1 on the
+      // light base, and 68% here read as washed-out grey on the cards of the task and need pages).
+      faint: 'color-mix(in srgb, var(--dsw-alias-label-primary-dimmed, var(--dsw-alias-label-primary)) 82%, transparent)',
       // A placeholder is a hint, not text: use the window's own dimmed placeholder colour so it stays behind what is typed.
       placeholder: 'var(--dsw-alias-label-dimmed, var(--dsw-alias-label-tertiary, rgba(127,127,127,.6)))',
       hover: 'var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.12))',
@@ -901,6 +904,10 @@ a.dshb-lc:hover{border-color:${C.border};background:${C.layer2}}
 .dshb-livechip{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:999px;font-size:${TINY};font-weight:600;color:${C.ok};background:${tint(C.ok, 12)};max-width:300px;min-width:0;flex:0 0 auto;white-space:nowrap}
 .dshb-livechip .dshb-act-code{background:none;padding:0;font-size:1em}
 .dshb-livechip .dshb-live-time{color:inherit;opacity:.75}
+/* The run behind a chat's activity line (issue #93): the row is its handle, the unfolded body the task page's own. */
+.dshb-runline{border-radius:8px;transition:background .1s}
+.dshb-runline:is(:hover,:focus-visible){background:${C.hover}}
+.dshb-run{margin-top:4px;min-width:0}
 .dshb-avring{position:absolute;inset:-3px;border-radius:50%;pointer-events:none}
 .dshb-avring-pending{inset:-4px;corner-shape:round;border:2px solid ${tint(C.label, 14)};border-top-color:${C.label};border-right-color:${C.label};animation:dshb-spin 1.2s linear infinite}
 .dshb-avring-working{box-shadow:0 0 0 0 ${tint(C.ok, 50)};animation:dshb-breathe 1.8s ease-out infinite}
@@ -2411,8 +2418,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
-    /** Long text folded to about `lines` lines, with a toggle (`defaultOpen`: unfolded at first). Bot text renders as Markdown; the user's own bubble stays plain with live links. */
-    function Clamp({ t, text, lines = 6, style, light, variant, defaultOpen = false }) {
+    /**
+     * Long text folded to about `lines` lines, with a toggle (`defaultOpen`: unfolded at first). Bot text
+     * renders as Markdown; the user's own bubble stays plain with live links. What someone wrote is read
+     * at full strength (`body`), not as the dimmed secondary text the compact variant uses: a report on a
+     * task or a card was the least readable text on those pages.
+     */
+    function Clamp({ t, text, lines = 6, style, light, variant = 'body', defaultOpen = false }) {
       const [open, setOpen] = useState(Boolean(defaultOpen));
       const s = str(text);
       const long = s.length > lines * 90 || s.split('\n').length > lines;
@@ -3431,12 +3443,24 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // A thread answering now, or work the bot handed itself: the chat shows the bot at work at its end, where the answer will be.
       const answering = !running && [...index.roots.values()].some((r) => threadFacts(r).answering);
       let ownWork = null;
+      // The message that handed the bot this work (its task's conversation is the one the chat shows).
+      let ownWorkMsg = null;
       if (!running) {
         for (let i = index.main.length - 1; i >= 0 && !ownWork; i -= 1) {
           const m = index.main[i];
-          if (selfTalk(m) && m.from === bot.id && m.kind === 'dm' && !messageReport(m)) ownWork = liveTask(messageTicket(m));
+          if (selfTalk(m) && m.from === bot.id && m.kind === 'dm' && !messageReport(m)) {
+            ownWork = liveTask(messageTicket(m));
+            if (ownWork) ownWorkMsg = m;
+          }
         }
       }
+      // The run the row above the composer reports (issue #93): while the bot works, and — once it
+      // stopped — the last turn it finished, so it can still be read back. The turn the row last
+      // showed stays until the next one begins, so the panel does not blank out between polls.
+      const working = running || Boolean(ownWork);
+      const lastRun = useRef(null);
+      if (working) lastRun.current = { botId: bot.id, ticket: ownWork ? messageTicket(ownWorkMsg) : '' };
+      const showRun = working || (lastRun.current && lastRun.current.botId === bot.id);
       const lastMain = index.main[index.main.length - 1];
       const thread = useStickToBottom(`${index.main.length}:${lastMain?.id ?? ''}:${running}:${answering}:${Boolean(ownWork)}`);
       const [topicBusy, setTopicBusy] = useState(false);
@@ -3561,7 +3585,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     onQuote: (m) => openThread(threadOfMsg(m) || m.id),
                     empty: h(ChatEmpty, { t, bot, onPick: (value) => draftRef.current?.(value) }),
                   }),
-              running || answering || ownWork ? h('div', { style: { maxWidth: CHAT_WIDTH, margin: '0 auto' } }, h(WorkingRow, { t, bot, a: running ? live.activity : ownWork, attr: bot.id })) : null,
+      // The run's own line (issue #93): the activity line while the bot works, else the last turn
+      // it finished, which stays readable. A thread answering in the chat keeps its plain line.
+      showRun || !answering
+                ? h(ChatRun, { t, bot, a: running ? live.activity : ownWork, attr: bot.id, working, ticket: ownWork ? messageTicket(ownWorkMsg) : '', env })
+                : h('div', { style: { maxWidth: CHAT_WIDTH, margin: '0 auto' } }, h(WorkingRow, { t, bot, a: null, attr: bot.id })),
             ),
           ),
           h(
@@ -3985,18 +4013,17 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /**
      * The working row of a chat or a task: the bot, what it does now (ticking), then the step and
      * the turn's time so far. Without an activity yet (an older Host, the first poll) it says the bot works.
+     * Given `onToggle` it is the button that unfolds the run behind it (issue #93), its words unchanged.
      */
-    function WorkingRow({ t, bot, a, attr }) {
-      useTick(true);
+    function WorkingRow({ t, bot, a, attr, onToggle = null, open = false, live = true }) {
+      useTick(live && Boolean(a));
       const now = hostNow();
       const name = bot ? bot.name || `@${bot.handle}` : '';
-      return h(
-        'div',
-        { 'data-dsh-bots-working': attr ?? true, className: 'dshb-fade', style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0 2px', minWidth: 0 } },
-        h('div', { style: { width: 30, flex: 'none', display: 'flex', justifyContent: 'center' } }, bot ? h(Avatar, { avatar: bot.avatar, name, size: 24, working: true }) : null),
+      const inner = [
+        h('div', { key: 'face', style: { width: 30, flex: 'none', display: 'flex', justifyContent: 'center' } }, bot ? h(Avatar, { avatar: bot.avatar, name, size: 24, working: live }) : null),
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: 1, fontSize: SMALL } },
+          { key: 'words', style: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: 1, fontSize: SMALL } },
           name ? h('span', { style: { fontWeight: 650, color: C.primary, flex: 'none' } }, name) : null,
           a
             ? h(
@@ -4006,12 +4033,28 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 h('span', { className: 'dshb-live-time' }, ` · ${fmtElapsed(t, now - (Number(a.stepAt) || now))}`),
               )
             : h('span', { style: { color: C.muted } }, t('workingPlain')),
-          h('span', { className: 'dshb-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')),
+          live ? h('span', { className: 'dshb-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')) : null,
           // The step and the turn's time, once they say more than the current activity's time does.
           a && (Number(a.steps) > 1 || (Number(a.stepAt) || 0) - (Number(a.startedAt) || 0) > 2000)
             ? h('span', { 'data-dsh-bots-live-total': true, style: { marginLeft: 'auto', paddingLeft: 12, flex: 'none', color: C.faint, fontSize: TINY, fontVariantNumeric: 'tabular-nums' } }, t('liveTotal', { n: Math.max(1, Number(a.steps) || 1), time: fmtElapsed(t, now - (Number(a.startedAt) || now)) }))
             : null,
         ),
+      ];
+      if (!onToggle) return h('div', { 'data-dsh-bots-working': attr ?? true, className: 'dshb-fade', style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0 2px', minWidth: 0 } }, inner);
+      return h(
+        'button',
+        {
+          type: 'button',
+          'data-dsh-bots-working': attr ?? true,
+          'data-dsh-bots-run-toggle': attr ?? true,
+          'aria-expanded': open,
+          title: open ? t('taskProcessHide') : t('taskProcessShow'),
+          className: 'dshb-fade dshb-runline',
+          onClick: onToggle,
+          style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0 2px', minWidth: 0, width: '100%', border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
+        },
+        inner,
+        h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', flex: 'none', color: C.faint, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)),
       );
     }
     /** A working task's stage chip, alive: what its conversation does now and for how long. */
@@ -4054,7 +4097,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const CodeBlock = P.CodeBlock;
       if (!Disclosure || !CodeBlock) return h('div', { 'data-dsh-bots-process-step': 'unavailable', style: { fontSize: SMALL, color: C.faint } }, t('taskProcessUnavailable'));
       if (item && item.kind === 'assistant') return h('div', { 'data-dsh-bots-process-step': 'assistant', style: { padding: '2px 0', minWidth: 0 } }, h(RichText, { t, text: item.text, variant: 'compact' }));
+      if (item && item.kind === 'reasoning') return h('div', { 'data-dsh-bots-process-step': 'reasoning', style: { padding: '2px 0', minWidth: 0 } }, h(RichText, { t, text: item.text, variant: 'compact' }));
       const isTool = item && item.kind === 'tool';
+      const failed = Boolean(item?.failed);
       const title = isTool ? str(item.name) || t('taskProcessTool') : item && item.kind === 'result' ? t('taskProcessResult') : t('taskProcessLog');
       const summary = isTool ? str(item.detail) : '';
       const body = isTool ? str(item.args) : str(item && item.text);
@@ -4062,6 +4107,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const icon = isTool ? processToolIcon(item.name) : typeof P.IconCheckOutlineRegular === 'function' ? h(P.IconCheckOutlineRegular, { size: 14 }) : null;
       return h(Disclosure, {
         'data-dsh-bots-process-step': item && item.kind,
+        ...(failed ? { 'data-dsh-bots-process-failed': true } : {}),
         icon,
         title,
         open: open && hasBody,
@@ -4069,10 +4115,108 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         expandOnRowClick: true,
         keepContentWhenOpen: true,
         onToggle: () => setOpen((v) => !v),
-        collapsedContent: summary ? h('span', { style: { color: C.muted, marginLeft: 8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, summary) : null,
+        collapsedContent: summary ? h('span', { style: { color: failed ? C.error : C.muted, marginLeft: 8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, summary) : null,
         children: open && hasBody ? h(CodeBlock, { code: body, lang: isTool ? 'json' : 'text', showHeader: false, copyLabel: t('md_copy'), copiedLabel: t('md_copied') }) : null,
       });
     }
+
+    // --- the run behind a chat's activity line (issue #93) -----------------------------------
+    //
+    // The row above a chat's composer (「Ada 思考中 · 1 秒 ●●●」, then the step and the turn's time)
+    // is the handle of the run it reports. Unfolded it shows the same thing a task page shows when
+    // its process is unfolded, by the same means — no second renderer of the work:
+    //   · the conversation itself, read-only, through `TicketEmbed` (the native Conversation, #41), and
+    //   · when the host hands no session seats, the step timeline of `ProcessItem` (the same native
+    //     DisclosureRow / CodeBlock atoms), read from GET /chat/<bot>/process.
+    // While the turn runs the steps are read again on a timer; once it ends the row stays as a
+    // settled line, so the last run can still be read back.
+
+    /** How often the step timeline (and the settled line's count) is read again while a turn runs. */
+    const RUN_POLL_MS = 2000;
+    /** How long a finished turn keeps its line above the composer, so it can be read back (10 minutes). */
+    const RUN_SETTLED_MS = 10 * 60_000;
+
+    /**
+     * A chat's activity line and, unfolded under it, the run it reports (issue #93). The line is
+     * exactly what it was — who, what it does now, the time, the step and the turn's time — plus a
+     * chevron. The body is the task page's own: the bot Session read-only when the host hands the
+     * seats, else its steps. `ticket` names the task whose conversation the chat shows, when the
+     * bot handed itself the work.
+     */
+    function ChatRun({ t, bot, a, attr, working = false, ticket = '', env = null }) {
+      const [open, setOpen] = useState(false);
+      // Why the body fell back to the step timeline (no seats, or a retain that failed): the task page's rule.
+      const [fallback, setFallback] = useState('');
+      // A task the chat shows the work of has its own Session: it is the one the body reads.
+      const taskView = ticket ? store.tickets.get(ticket)?.view ?? null : null;
+      usePoll(() => (ticket ? loadTicket(ticket) : undefined), 10_000, [ticket]);
+      const sessionId = (ticket ? str(taskView?.sessionId) : '') || str(bot.sessionId);
+      const embed = env?.embed ?? null;
+      const canEmbed = Boolean(sessionId && embed && fallback === '');
+      // The steps come through the page's own JSON cache (issue #71): a switch back to the chat paints
+      // its line on the first frame, and the poll still refreshes it in the background.
+      const path = `chat/${encodeURIComponent(bot.id)}/process${ticket ? `?ticket=${encodeURIComponent(ticket)}` : ''}`;
+      const watch = working || open;
+      const { data: proc, failed, reload } = useJson(path, watch ? RUN_POLL_MS : 0);
+      const steps = Array.isArray(proc?.items) ? proc.items : [];
+      const live = working || proc?.running === true;
+      // Nothing runs and nothing ran here: no line at all (a chat that never had a turn).
+      if (!live && !steps.length) return null;
+      // A settled line is only worth the space while it is news: an old chat does not carry a row
+      // above its composer for a turn that ended long ago (its transcript is in the chat itself).
+      if (!live) {
+        const endedAt = Number(proc?.facts?.endedAt) || Number(steps[steps.length - 1]?.at) || 0;
+        if (!endedAt || Date.now() - endedAt > RUN_SETTLED_MS) return null;
+      }
+      const toggle = () => setOpen((v) => !v);
+      const giveUp = (held) => {
+        setFallback(held?.reason || 'unavailable');
+        void reload();
+      };
+      // The body, built exactly as a task page builds it — and only while it is unfolded, so the
+      // chat does not hold the Session (or read its steps) merely by being on screen.
+      const body = () => (canEmbed
+        ? h(TicketEmbed, { t, sessionId, embed, onGiveUp: giveUp })
+        : h(
+            'div',
+            { 'data-dsh-bots-process': ticket || bot.id, className: 'dshb-run dshb-fade' },
+            fallback !== '' ? h('div', { 'data-dsh-bots-embed-fallback': fallback, style: { fontSize: TINY, color: C.faint } }, t('taskEmbedFallback')) : null,
+            failed && !steps.length ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('taskProcessFailed')) : null,
+            !failed && !steps.length ? h('div', { style: { fontSize: SMALL, color: C.faint } }, live ? t('runWaiting') : t('taskProcessEmpty')) : null,
+            steps.map((item, i) => h(ProcessItem, { key: str(item?.key) || i, t, item })),
+            proc?.truncated ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('taskProcessMore', { n: Math.max(0, Number(proc.count) - steps.length) })) : null,
+          ));
+      const row = live
+        ? h(WorkingRow, { t, bot, a, attr, onToggle: toggle, open, live: true })
+        : h(
+            'button',
+            {
+              type: 'button',
+              'data-dsh-bots-run-done': attr ?? true,
+              'data-dsh-bots-run-toggle': attr ?? true,
+              'aria-expanded': open,
+              title: open ? t('taskProcessHide') : t('taskProcessShow'),
+              className: 'dshb-fade dshb-runline',
+              onClick: toggle,
+              style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0 2px', minWidth: 0, width: '100%', border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
+            },
+            h('div', { style: { width: 30, flex: 'none', display: 'flex', justifyContent: 'center' } }, h(Avatar, { avatar: bot.avatar, name: bot.name || `@${bot.handle}`, size: 24 })),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: 1, fontSize: SMALL } },
+              h('span', { style: { fontWeight: 650, color: C.primary, flex: 'none' } }, bot.name || `@${bot.handle}`),
+              h('span', { style: { color: C.muted, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, steps.length ? t('runDone', { n: steps.length }) : t('runDoneBare')),
+            ),
+            h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', flex: 'none', color: C.faint, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)),
+          );
+      return h(
+        'div',
+        { 'data-dsh-bots-run-wrap': attr ?? true, style: { maxWidth: CHAT_WIDTH, margin: '0 auto' } },
+        row,
+        open ? h('div', { 'data-dsh-bots-run': ticket || bot.id, 'aria-live': live ? 'polite' : undefined }, body()) : null,
+      );
+    }
+
     // --- the task's own Conversation, embedded read-only (issue #41, route B) -------------------
     //
     // The task page's 「展开过程」 shows its conversation with Harness's own components instead of a
@@ -5965,7 +6109,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                           h(
                             'div',
                             { key: `${r.at}-${i}`, 'data-dsh-bots-need-report': r.ticket ?? i, style: { display: 'flex', flexDirection: 'column', gap: 5 } },
-                            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.faint, flexWrap: 'wrap' } }, h(BotFace, { id: r.botId, size: 16 }), h('span', { style: { fontWeight: 600, color: C.muted } }, botName(t, r.botId)), h('span', { style: { color: C.muted } }, t(`report_${r.status ?? 'progress'}`)), h('span', { title: fmtDate(toMs(r.at)) }, fmtAgo(t, r.at))),
+                            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.muted, flexWrap: 'wrap' } }, h(BotFace, { id: r.botId, size: 16 }), h('span', { style: { fontWeight: 600, color: C.primary } }, botName(t, r.botId)), h('span', { style: { color: C.muted } }, t(`report_${r.status ?? 'progress'}`)), h('span', { title: fmtDate(toMs(r.at)) }, fmtAgo(t, r.at))),
                             h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { t, text: str(r.text), lines: 10 })),
                           ),
                         ),
@@ -5983,7 +6127,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                           h(
                             'div',
                             { key: `${r.at}-${i}`, style: { display: 'flex', flexDirection: 'column', gap: 5 } },
-                            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.faint } }, h(BotFace, { id: r.botId, size: 16 }), h('span', { style: { fontWeight: 600, color: C.muted } }, botName(t, r.botId)), h('span', { title: fmtDate(toMs(r.at)) }, fmtAgo(t, r.at))),
+                            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.muted } }, h(BotFace, { id: r.botId, size: 16 }), h('span', { style: { fontWeight: 600, color: C.primary } }, botName(t, r.botId)), h('span', { title: fmtDate(toMs(r.at)) }, fmtAgo(t, r.at))),
                             h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { t, text: str(r.text), lines: 10 })),
                           ),
                         ),
@@ -6224,7 +6368,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       else for (const r of runs) for (const [c, x] of Object.entries(r.cost ?? {})) cost[c] = (cost[c] ?? 0) + (Number(x) || 0);
       // A labelled field of the task's one information card. `wide`: it takes the whole row in the card's
       // two columns (a long folder path, a requirement's title), so nothing is squeezed into half a row.
-      const fact = (label, value, attr, wide) => (value ? h('div', { key: label, 'data-dsh-bots-ticket-fact': attr, ...(wide ? { 'data-wide': 'true' } : {}), style: { display: 'flex', gap: 12, alignItems: 'baseline', minWidth: 0 } }, h('span', { style: { width: 96, flex: 'none', fontSize: TINY, color: C.muted } }, label), h('span', { style: { flex: 1, minWidth: 0, fontSize: SMALL } }, value)) : null);
+      const fact = (label, value, attr, wide) => (value ? h('div', { key: label, 'data-dsh-bots-ticket-fact': attr, ...(wide ? { 'data-wide': 'true' } : {}), style: { display: 'flex', gap: 12, alignItems: 'baseline', minWidth: 0 } }, h('span', { style: { width: 96, flex: 'none', fontSize: SMALL, color: C.muted } }, label), h('span', { style: { flex: 1, minWidth: 0, fontSize: SMALL } }, value)) : null);
       // Kept: how the task came in is still computed (the value the former "From" row used). The person
       // asked for that row not to be shown on the information card; the data and code stay intact.
       const who = /^the user$/i.test(str(origin.who).trim()) ? '' : str(origin.who).trim();
@@ -6382,7 +6526,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                         h(
                           'div',
                           { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5, paddingBottom: i < timeline.length - 1 ? 14 : 0 } },
-                          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.faint } }, h(ReportChip, { t, status: r.status }), h('span', { title: fmtDate(toMs(r.at)) }, fmtClock(toMs(r.at)))),
+                          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.muted } }, h(ReportChip, { t, status: r.status }), h('span', { title: fmtDate(toMs(r.at)) }, fmtClock(toMs(r.at)))),
                           h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { key: last ? 'latest' : 'older', t, text: r.text, lines: 14, defaultOpen: last })),
                           h(DeliveredFiles, { t, files: r.files, onPreview: env.previewHere }),
                         ),
@@ -14132,6 +14276,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskProcessResult: 'Output',
         taskProcessLog: 'Log',
         taskProcessUnavailable: 'This host does not provide the native dsh process components.',
+        // The run behind a chat's activity line (issue #93): its settled line, and its waiting state.
+        runDone: 'step {n} · finished',
+        runDoneBare: 'last run · finished',
+        runWaiting: 'Waiting for its first step…',
         taskEmbedOpening: 'Opening the conversation…',
         taskEmbedReadonly: 'Read-only view — type in the main window to reply.',
         taskEmbedFallback: 'This host cannot embed the conversation; showing its steps instead.',
@@ -15567,6 +15715,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskProcessResult: '输出',
         taskProcessLog: '运行记录',
         taskProcessUnavailable: '当前主机没有提供 dsh 的原生过程组件。',
+        // 聊天页活动行展开后的运行过程（issue #93）：结束后的那一行与等待状态。
+        runDone: '第 {n} 步 · 已完成',
+        runDoneBare: '上一轮 · 已完成',
+        runWaiting: '等待第一步…',
         taskEmbedOpening: '正在打开会话…',
         taskEmbedReadonly: '只读视图——要回复请在主窗口输入。',
         taskEmbedFallback: '当前主机无法在此嵌入会话视图，改为显示步骤。',

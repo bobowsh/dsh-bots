@@ -551,6 +551,12 @@ function mockFetch(posts = []) {
       if (project) items = project === 'none' ? items.filter((r) => !r.projectId) : items.filter((r) => r.projectId === project);
       return { ok: true, json: async () => ({ items, next_offset: null }) };
     }
+    if (path.startsWith('/__dsh_bots/chat/')) {
+      // Issue #93: the run behind a chat's activity line. STATE.chatRun overrides it per bot id.
+      const run = /^\/__dsh_bots\/chat\/([^/]+)\/process/.exec(path);
+      const id = decodeURIComponent(run[1]);
+      return { ok: true, json: async () => STATE.chatRun?.[id] ?? { ok: true, bot: id, running: false, facts: { steps: 0 }, items: [], count: 0 } };
+    }
     if (path.startsWith('/__dsh_bots/state')) return { ok: true, json: async () => STATE };
     if (path.startsWith('/__dsh_bots/catalog')) return { ok: true, json: async () => CATALOG };
     if (path.startsWith('/__dsh_bots/messages')) return { ok: true, json: async () => ({ items: MESSAGES }) };
@@ -744,10 +750,14 @@ test("the panel takes the main window's font and background scheme, and no washe
   assert.ok(paletteStart !== -1, 'panel palette not found');
   assert.ok(paletteEnd > paletteStart, 'panel palette end not found');
   const palette = source.slice(paletteStart, paletteEnd);
-  // Secondary text is the window's dimmed primary; the faintest text is that same colour at 68%. Neither is
-  // the window's grey secondary/tertiary (#61666b at 5.8:1 and #81858c at 3.7:1 on the light base).
+  // Secondary text is the window's dimmed primary; the faintest text is that same colour at 82% (raised from
+  // 68%, which read as washed-out grey on the task and need pages). Neither is the window's grey
+  // secondary/tertiary (#61666b at 5.8:1 and #81858c at 3.7:1 on the light base).
   assert.match(palette, /muted: 'var\(--dsw-alias-label-primary-dimmed, var\(--dsw-alias-label-primary\)\)'/);
-  assert.match(palette, /faint: 'color-mix\(in srgb, var\(--dsw-alias-label-primary-dimmed, var\(--dsw-alias-label-primary\)\) 68%, transparent\)'/);
+  assert.match(palette, /faint: 'color-mix\(in srgb, var\(--dsw-alias-label-primary-dimmed, var\(--dsw-alias-label-primary\)\) 82%, transparent\)'/);
+  // What someone wrote (a report, a card's description) is body text, never the dimmed compact variant:
+  // the task and need pages were the least readable pages of the panel because of it.
+  assert.match(source, /function Clamp\(\{ t, text, lines = 6, style, light, variant = 'body', defaultOpen = false \}\)/);
   // A placeholder is a hint, not text: it keeps the window's own dimmed colour instead of the strengthened body text.
   assert.match(palette, /placeholder: 'var\(--dsw-alias-label-dimmed,/);
   // Only the body-text colours must not fall back to the window's grey secondary/tertiary. The placeholder's
@@ -1323,8 +1333,8 @@ test('no emoji in the client source', () => {
 });
 
 /** Render the panel, pick a bot and open a tab. */
-async function openTab(id, botId = 'bot-b', services = {}) {
-  const { exports, hooks } = await loadClient();
+async function openTab(id, botId = 'bot-b', services = {}, primitives = undefined) {
+  const { exports, hooks } = await loadClient({ primitives });
   const { ctx, seen } = fakeContext({ services });
   exports.apply(ctx);
   const posts = mockFetch();
@@ -1344,7 +1354,7 @@ async function openTab(id, botId = 'bot-b', services = {}) {
   await rerender();
   findAll(tree, (n) => n.props['data-dsh-bots-tab'] === id)[0].props.onClick();
   await rerender();
-  return { hooks, posts, panel, get tree() { return tree; }, rerender };
+  return { hooks, posts, panel, seen, get tree() { return tree; }, rerender };
 }
 
 test('DB-11: clicking a bot in the rail opens that bot\'s chat, resetting a stale tab', async () => {
@@ -6325,6 +6335,182 @@ test('threads: a thread answering shows the bot at work at the end of the chat; 
   await v.rerender();
   assert.equal(v.posts.filter((x) => x.path.endsWith('/threads/seen')).length, 1);
   v.hooks.runCleanups();
+});
+
+test('chat: the activity line above the composer unfolds the run behind it (thinking, each tool call, time, failure), appends while it runs, and folds again', async () => {
+  const now = Date.now();
+  const home = { kind: 'tool', tool: 'bash', detail: 'npm test', startedAt: now - 65_000, stepAt: now - 42_000, steps: 3 };
+  const RUN = {
+    ok: true,
+    bot: 'bot-a',
+    running: true,
+    turn: 7,
+    previousTurn: 6,
+    facts: { steps: 3, startedAt: now - 65_000 },
+    items: [
+      { kind: 'reasoning', text: 'The suite fails on Safari only; check the cookie flags first.', key: 's1.0', turn: 7, step: 1, at: now - 64_000 },
+      { kind: 'tool', name: 'bash', detail: 'npm test', args: '{"command":"npm test"}', key: 's2.0', turn: 7, step: 1, at: now - 63_000, ms: 4200 },
+      { kind: 'result', text: '1 failing: cookie SameSite', key: 's3.0', turn: 7, step: 1, at: now - 58_000 },
+      { kind: 'tool', name: 'read', detail: 'session.ts', args: '{"path":"src/session.ts"}', key: 's4.0', turn: 7, step: 2, at: now - 50_000, ms: 30, failed: true },
+    ],
+    count: 4,
+  };
+  await withLive({ state: { at: now, chatRun: { 'bot-a': RUN } }, bots: [{ status: 'running', activity: home }, { status: 'idle' }, { status: 'idle' }] }, () =>
+    withFixtures(DELEGATIONS, async () => {
+      // The run is read again on a timer while it runs: keep the timers, and fire them by hand.
+      const timers = [];
+      const realSetInterval = globalThis.setInterval;
+      const realClearInterval = globalThis.clearInterval;
+      globalThis.setInterval = (fn) => timers.push(fn);
+      globalThis.clearInterval = () => {};
+      const tick = async () => {
+        for (const fn of [...timers]) fn();
+        await flush();
+      };
+      // No session seats: the body is the task page's own step timeline.
+      const v = await openTab('chat', 'bot-a', {}, nativePrimitives());
+      await v.rerender();
+      // Folded: exactly the line it always was, now with a chevron, and no steps.
+      const [row] = findAll(v.tree, (n) => n.props['data-dsh-bots-working'] === 'bot-a');
+      assert.ok(row, 'the activity line');
+      assert.match(collect(row).join(''), /^ADAdaRunning npm test · 4[23]s/);
+      assert.equal(row.props['aria-expanded'], false);
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-run']).length, 0, 'no steps while folded');
+      // Unfolded: the same steps the task page shows, through the same components.
+      row.props.onClick();
+      await v.rerender();
+      const [panel] = findAll(v.tree, (n) => n.props['data-dsh-bots-process'] === 'bot-a');
+      assert.ok(panel, 'the run unfolded into the task page\'s step timeline');
+      assert.deepEqual(findAll(panel, (n) => n.props['data-dsh-bots-process-step']).map((n) => n.props['data-dsh-bots-process-step']), ['reasoning', 'tool', 'result', 'tool']);
+      assert.ok(findAll(panel, (n) => n.props['data-native-disclosure']).length >= 2, 'the native DisclosureRow atoms');
+      const text = collect(panel).join(' ');
+      assert.match(text, /The suite fails on Safari only/, 'the thought is shown');
+      assert.match(text, /npm test/, 'the tool and what it worked on');
+      // An output row is folded at first (its summary is empty), and unfolds to what came back.
+      const [resultRow] = findAll(panel, (n) => n.props['data-dsh-bots-process-step'] === 'result');
+      resultRow.props.onToggle();
+      await v.rerender();
+      const [panelR] = findAll(v.tree, (n) => n.props['data-dsh-bots-process'] === 'bot-a');
+      assert.match(collect(panelR).join(' '), /1 failing: cookie SameSite/, 'the output came back');
+      // A failed step is marked as such.
+      assert.ok(findAll(panel, (n) => n.props['data-dsh-bots-process-failed']).length >= 1, 'the failed call is marked');
+      // A tool row unfolds to its arguments (the native CodeBlock when the host has one).
+      const [firstTool] = findAll(panel, (n) => n.props['data-dsh-bots-process-step'] === 'tool');
+      firstTool.props.onToggle();
+      await v.rerender();
+      const [panel2] = findAll(v.tree, (n) => n.props['data-dsh-bots-process'] === 'bot-a');
+      assert.match(collect(panel2).join(' '), /command/, 'its arguments');
+      // While it runs the steps are read again: one that arrived meanwhile appends below the others.
+      STATE.chatRun['bot-a'] = { ...RUN, facts: { ...RUN.facts, steps: 4 }, items: [...RUN.items, { kind: 'assistant', text: 'Fixed: the cookie now sets SameSite=Lax.', key: 's5.0', turn: 7, step: 3, at: now - 5_000 }], count: 5 };
+      await tick();
+      await v.rerender(2);
+      const [panel3] = findAll(v.tree, (n) => n.props['data-dsh-bots-process'] === 'bot-a');
+      const after = findAll(panel3, (n) => n.props['data-dsh-bots-process-step']).map((n) => n.props['data-dsh-bots-process-step']);
+      assert.deepEqual(after, ['reasoning', 'tool', 'result', 'tool', 'assistant'], 'the new step appended');
+      assert.match(collect(panel3).join(' '), /SameSite=Lax/, 'and it is the new one');
+      // Folding it back leaves the line alone.
+      findAll(v.tree, (n) => n.props['data-dsh-bots-run-toggle'] === 'bot-a')[0].props.onClick();
+      await v.rerender();
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-process']).length, 0, 'folded again');
+      globalThis.setInterval = realSetInterval;
+      globalThis.clearInterval = realClearInterval;
+      v.hooks.runCleanups();
+    }),
+  );
+});
+
+test('chat: unfolded with the session seats, the run is the native read-only Conversation — the task page\'s own body', async () => {
+  const now = Date.now();
+  const home = { kind: 'tool', tool: 'bash', detail: 'npm test', startedAt: now - 65_000, stepAt: now - 42_000, steps: 3 };
+  const RUN = { ok: true, bot: 'bot-a', running: true, turn: 7, facts: { steps: 3 }, items: [{ kind: 'tool', name: 'bash', detail: 'npm test', args: '{}', key: 's1.0', turn: 7, step: 1 }], count: 1 };
+  const sessions = fakeSessionController();
+  // A host that hands the panel its session seats: the same props a task page gets (embedSeats).
+  const saved = { state: { ...STATE }, bot: { ...BOTS[0] } };
+  Object.assign(STATE, { at: now, chatRun: { 'bot-a': RUN } });
+  Object.assign(BOTS[0], { status: 'running', activity: home });
+  const { exports, hooks } = await loadClient({ primitives: nativePrimitives() });
+  try {
+    const { ctx, seen } = fakeContext({ services: { sessions } });
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    const { props: seats } = embedSeats(seen);
+    let tree = await renderSettled(panel, seats, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel(seats);
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel(seats);
+      return tree;
+    };
+    findAll(tree, (n) => n.props['data-dsh-bots-row'] === 'bot-a')[0].props.onClick();
+    await rerender();
+    // Folded: nothing is retained merely by being on the chat.
+    assert.deepEqual(sessions.calls, []);
+    findAll(tree, (n) => n.props['data-dsh-bots-working'] === 'bot-a')[0].props.onClick();
+    await rerender();
+    // Unfolded: the task page's own body — the native conversation, never a second step list beside it.
+    const [body] = findAll(tree, (n) => n.props['data-dsh-bots-run'] === 'bot-a');
+    assert.ok(body, 'the run unfolded');
+    assert.equal(findAll(body, (n) => n.props['data-dsh-bots-process']).length, 0, 'no step timeline beside the conversation');
+    // The chat's own Session is the one retained, read-only, under the task page's own source.
+    assert.deepEqual(sessions.calls.map((c) => [c.kind, c.sessionId, c.source]), [['retain', 'sess-a', 'botsTaskView']]);
+    // Leaving the view gives the hold back: being on the chat does not keep the Session alive.
+    hooks.runCleanups();
+    assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
+  } finally {
+    for (const k of Object.keys(STATE)) if (!(k in saved.state)) delete STATE[k];
+    Object.assign(STATE, saved.state);
+    for (const k of Object.keys(BOTS[0])) if (!(k in saved.bot)) delete BOTS[0][k];
+    Object.assign(BOTS[0], saved.bot);
+  }
+});
+
+test('chat: after its turn ends the activity line stays as a settled line and still unfolds the last run; a chat with no run shows none', async () => {
+  const now = Date.now();
+  const DONE = {
+    ok: true,
+    bot: 'bot-a',
+    running: false,
+    turn: 4,
+    facts: { steps: 2, startedAt: now - 90_000, endedAt: now - 60_000, ms: 30_000, status: 'completed' },
+    items: [
+      { kind: 'reasoning', text: 'Read the issue, then patch the loader.', key: 's1.0', turn: 4, step: 1, at: now - 88_000 },
+      { kind: 'tool', name: 'edit', detail: 'loader.ts', args: '{"path":"src/loader.ts"}', key: 's2.0', turn: 4, step: 2, at: now - 80_000, ms: 120 },
+    ],
+    count: 2,
+  };
+  // Ada is idle and has a finished turn: the line says what it did, and still unfolds.
+  await withLive({ state: { at: now, chatRun: { 'bot-a': DONE } }, bots: [{ status: 'idle' }, { status: 'idle' }, { status: 'idle' }] }, () =>
+    withFixtures(DELEGATIONS, async () => {
+      const v = await openTab('chat', 'bot-a', {}, nativePrimitives());
+      await v.rerender();
+      const [settled] = findAll(v.tree, (n) => n.props['data-dsh-bots-run-done'] === 'bot-a');
+      assert.ok(settled, 'the settled line');
+      const words = collect(settled).join(' ');
+      assert.match(words, /Ada/);
+      assert.match(words, /step 2 · finished/);
+      settled.props.onClick();
+      await v.rerender();
+      const [panel] = findAll(v.tree, (n) => n.props['data-dsh-bots-process'] === 'bot-a');
+      assert.deepEqual(findAll(panel, (n) => n.props['data-dsh-bots-process-step']).map((n) => n.props['data-dsh-bots-process-step']), ['reasoning', 'tool']);
+      assert.match(collect(panel).join(' '), /patch the loader/);
+      v.hooks.runCleanups();
+    }),
+  );
+  // A chat whose bot has no run at all keeps exactly the chat it had: no line, nothing to unfold.
+  await withLive({ state: { at: now, chatRun: {} }, bots: [{ status: 'idle' }, { status: 'idle' }, { status: 'idle' }] }, () =>
+    withFixtures(DELEGATIONS, async () => {
+      const v = await openTab('chat', 'bot-a');
+      await v.rerender();
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-run-wrap']).length, 0, 'no line without a run');
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-run-done']).length, 0);
+      v.hooks.runCleanups();
+    }),
+  );
 });
 
 test('threads: a Host that runs another Bots than this page says to restart Harness', async () => {
