@@ -2484,6 +2484,47 @@ export function apply(ctx, config, deps = {}) {
   }
 
   /**
+   * Issue #113: the `/` menu of a Bots chat composer. A line the person sends that begins with `/name`
+   * naming a Harness command of this bot's conversation runs the command (the command registry's own
+   * `execute`) instead of reaching the model — the same thing the native composer's `/` menu does.
+   * Returns `{sessionId, message}` with the person's line and the command's result in the chat, or
+   * null when the line is no command (a skill line and plain text stay ordinary messages).
+   */
+  async function runSlash(bot, agent, body) {
+    const m = /^\/([a-z0-9][a-z0-9_-]*)(?=\s|$)/.exec(body);
+    if (!m) return null;
+    const commands = service(ctx, 'commands');
+    if (typeof commands?.find !== 'function' || typeof commands?.execute !== 'function') return null;
+    let def;
+    try {
+      def = commands.find(agent, m[1]);
+    } catch {
+      def = undefined;
+    }
+    if (!def) return null;
+    const sid = agent.session.id;
+    const id = newPanelId();
+    store.log({ id, from: 'user', to: bot.id, chat: bot.id, kind: 'user', text: body, thread: panelThreadKey(sid), sid });
+    let outcome;
+    let failed = false;
+    try {
+      outcome = await commands.execute(agent, body, [], AbortSignal.timeout(120_000));
+    } catch (error) {
+      failed = true;
+      ctx.logger?.warn?.(`bots: the /${m[1]} command failed: ${error?.message ?? error}`);
+    }
+    // The registry settles a failed handler or a timeout by throwing, and answers undefined for a line it
+    // does not admit: only a settled success gets the ✓.
+    const result = outcome?.result;
+    const said = String(result?.text ?? '').trim();
+    const ok = !failed && result?.kind === 'success';
+    const text = said || (ok ? `/${m[1]} ✓` : `/${m[1]} failed`);
+    const reply = newPanelId();
+    store.log({ id: reply, from: bot.id, to: 'user', chat: bot.id, kind: 'reply', text, thread: panelThreadKey(sid), sid });
+    return { sessionId: sid, message: messageView(store.message(id)) };
+  }
+
+  /**
    * The user writes to a bot from the panel. `/new` (or `/clear`, `/新话题`) first starts a new
    * topic of its conversation; text after it goes there. Every message is logged before it is
    * handed over (the panel shows it at once, `pending` until a model takes it). A message goes
@@ -2507,6 +2548,12 @@ export function apply(ctx, config, deps = {}) {
     const bot = store.get(target.id) ?? target;
     const agent = await agentOf(bot);
     const sid = agent.session.id;
+    // Issue #113: a `/命令 …` line naming a command of this conversation runs through the command registry,
+    // as the native composer's `/` menu does, instead of reaching the model.
+    if (!card && !about) {
+      const ran = await runSlash(bot, agent, body);
+      if (ran) return ran;
+    }
     // A message to the dispatcher that starts with a card's reference goes to that card's task (Bots 0.13).
     const lead = !card && !about && isRouterHome(bot, sid) ? leadingCard(body) : null;
     if (lead) {
@@ -6759,6 +6806,43 @@ export function apply(ctx, config, deps = {}) {
     return out;
   }
 
+  /**
+   * Issue #113: what the `/` menu of a bot's chat composer offers — the Harness commands that bot's
+   * conversation answers to (its command registry), then the skills it can use (its own enabled
+   * skills, then the Harness skills). A name both a command and a skill take belongs to the command,
+   * as in the native composer's `/` menu.
+   */
+  async function slashItems(bot) {
+    const commands = [];
+    const agent = bot.sessionId ? agents()?.get?.(bot.sessionId) : undefined;
+    if (agent) {
+      try {
+        for (const c of service(ctx, 'commands')?.list?.(agent) ?? []) {
+          if (c && c.name) commands.push({ kind: 'command', name: String(c.name), description: String(c.description ?? ''), ...(c.input?.hint ? { hint: String(c.input.hint) } : {}) });
+        }
+      } catch {
+        // A registry that cannot list leaves skills only.
+      }
+    }
+    // The Bots chat's own new-topic line (`/new`, also /clear, /reset): no Harness command covers it.
+    if (!commands.some((c) => c.name === 'new')) commands.push({ kind: 'command', name: 'new', description: '' });
+    const taken = new Set(commands.map((c) => c.name));
+    const skills = [];
+    const add = (name, description) => {
+      const n = String(name ?? '').trim();
+      if (!n || taken.has(n)) return;
+      taken.add(n);
+      skills.push({ kind: 'skill', name: n, description: String(description ?? '').replace(/\s+/g, ' ').slice(0, 400) });
+    };
+    for (const s of bot.skills ?? []) if (s.enabled !== false) add(s.name, s.description || dshSkillInfo.get(s.name) || '');
+    try {
+      for (const s of await dshSkills()) add(s.name, s.description);
+    } catch {
+      // The bot's own skills still show.
+    }
+    return [...commands, ...skills];
+  }
+
   async function catalog() {
     const toolRows = [];
     try {
@@ -8093,10 +8177,13 @@ export function apply(ctx, config, deps = {}) {
     'prs/pending': {
       get: async () => {
         // Only projects with a repo and a configured token can have PRs; each repo is cached.
-        const rows = await Promise.all(projects.list().map((p) => (p.repo ? projectPrs(p) : null)));
+        const all = projects.list();
+        const rows = await Promise.all(all.map((p) => (p.repo ? projectPrs(p) : null)));
         const pending = rows.reduce((n, r) => n + (r?.pending ?? 0), 0);
         const approved = rows.reduce((n, r) => n + (r?.approved ?? 0), 0);
-        return { pending, approved };
+        // Issue #108: by project too, so each row of the project list shows its own 待审核 count.
+        const byProject = Object.fromEntries(all.map((p, i) => [p.id, { pending: rows[i]?.pending ?? 0, approved: rows[i]?.approved ?? 0 }]));
+        return { pending, approved, byProject };
       },
     },
     // Issue #69 rewrite: a need's 通过审核 merges the PR that closes its issue. The token stays here;
@@ -8497,6 +8584,16 @@ export function apply(ctx, config, deps = {}) {
         const bot = store.get(String(body.id ?? ''));
         if (!bot) return { ok: false, reason: 'no such bot' };
         return { ok: true, sessionId: await ensureSession(bot) };
+      },
+    },
+    // The `/` menu of a bot's chat composer (issue #113): the commands and skills that conversation can use.
+    slash: {
+      get: async (url) => {
+        const bot = store.get(String(url.searchParams.get('id') ?? ''));
+        if (!bot) return { ok: false, reason: 'no such bot' };
+        const q = String(url.searchParams.get('q') ?? '').trim().toLowerCase();
+        const items = await slashItems(bot);
+        return { ok: true, items: q === '' ? items : items.filter((it) => it.name.toLowerCase().includes(q) || String(it.description ?? '').toLowerCase().includes(q)) };
       },
     },
     send: {

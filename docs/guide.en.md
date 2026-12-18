@@ -931,6 +931,9 @@ and the team takes it:
 - **GitHub Enterprise**: write the repositories as their addresses (`https://github.example.com/owner/repo`), and make
   the token on that server. The app then talks to the server's API (`/api/v3`, or `api.<name>.ghe.com` on GHE.com). One
   app watches one server; add it once more for another. A project's **GitHub repository** takes the same address.
+- **Merging a PR from a need (通过审核)**: the same token is used to merge, which GitHub only allows with **Contents:
+  read and write** added to it (Issues: read and write alone answers `GitHub 403: Resource not accessible by personal
+  access token`). Add it under the fine-grained token's Repository permissions.
 
 ## How it works
 

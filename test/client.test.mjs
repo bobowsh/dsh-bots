@@ -458,6 +458,17 @@ const NEED_HISTORY = {
   ],
 };
 
+// Issue #113: the `/` menu of the chat composer (GET /__dsh_bots/slash).
+const SLASH = {
+  ok: true,
+  items: [
+    { kind: 'command', name: 'goal', description: 'Set or view the goal for a long-running task', hint: '[<objective>]' },
+    { kind: 'command', name: 'compact', description: 'Compact older conversation history' },
+    { kind: 'command', name: 'new', description: '' },
+    { kind: 'skill', name: 'deep-research', description: 'Research a topic' },
+  ],
+};
+
 function mockFetch(posts = []) {
   globalThis.fetch = async (url, init) => {
     const path = String(url);
@@ -538,7 +549,7 @@ function mockFetch(posts = []) {
     if (path.startsWith('/__dsh_bots/needs')) return { ok: true, json: async () => ({ items: STATE.needRows ?? NEEDS, next_offset: null }) };
     if (path.startsWith('/__dsh_bots/projects')) return { ok: true, json: async () => ({ items: PROJECTS }) };
     // Issue #69: the projects panel's PR tab and the rail's 待审批 count. Tests can override via STATE.
-    if (path.startsWith('/__dsh_bots/prs/pending')) return { ok: true, json: async () => ({ pending: STATE.prPending ?? 0, approved: STATE.prApproved ?? 0 }) };
+    if (path.startsWith('/__dsh_bots/prs/pending')) return { ok: true, json: async () => ({ pending: STATE.prPending ?? 0, approved: STATE.prApproved ?? 0, byProject: STATE.prByProject ?? {} }) };
     if (path.startsWith('/__dsh_bots/prs')) {
       const q = new URL(path, 'http://x').searchParams;
       if (q.get('project') !== 'pjopc00001') return { ok: true, json: async () => ({ items: [], approved: 0, pending: 0, reason: 'no-project' }) };
@@ -565,6 +576,7 @@ function mockFetch(posts = []) {
       return { ok: true, json: async () => STATE.chatRun?.[id] ?? { ok: true, bot: id, running: false, facts: { steps: 0 }, items: [], count: 0 } };
     }
     if (path.startsWith('/__dsh_bots/state')) return { ok: true, json: async () => STATE };
+    if (path.startsWith('/__dsh_bots/slash')) return { ok: true, json: async () => STATE.slash ?? SLASH };
     if (path.startsWith('/__dsh_bots/catalog')) return { ok: true, json: async () => CATALOG };
     if (path.startsWith('/__dsh_bots/computer-use')) return { ok: true, json: async () => COMPUTER_USE };
     if (path.startsWith('/__dsh_bots/messages')) return { ok: true, json: async () => ({ items: MESSAGES }) };
@@ -618,18 +630,16 @@ test('the client registers its tool views, the panel, the badges and /bots', asy
     ['sidebar.panellist', 'bots'],
     ['main', 'bots'],
     // The task page's embedded Conversation (#41): the panel declares a session-scope child slot,
-    // that slot's body renders the host's conversation.content, and the composer chain shields it.
+    // and that slot's body renders the host's conversation.content (the native composer included).
     ['bots.ticket.embed', undefined],
-    ['conversation.composer', undefined],
     ['conversation.session.header.utilities', 'bots'],
     ['sidebar.session.row.leading', 'bots'],
   ]);
   const panelEntry = seen.slots.find((s) => s.options.name === 'main');
   assert.deepEqual(panelEntry.options.children, { 'bots.ticket.embed': { kind: 'single', scope: 'session' } }, 'the panel asks for the session seat');
-  const shield = seen.slots.find((s) => s.options.name === 'conversation.composer');
-  assert.equal(shield.options.priority, -20);
-  assert.equal(typeof shield.options.select, 'function');
-  assert.equal(shield.options.select({ sessionId: 'not-embedded' }), null);
+  // #111: no `conversation.composer` chain entry is registered, so the embedded Conversation keeps
+  // Harness's own composer bar — the input box and the line under it (token speed, context, cache hit).
+  assert.equal(seen.slots.find((s) => s.options.name === 'conversation.composer'), undefined);
   const embedBody = seen.slots.find((s) => s.options.name === 'bots.ticket.embed');
   assert.equal(typeof embedBody.component, 'function');
   const icon = seen.slots.find((s) => s.options.name === 'sidebar.panellist');
@@ -4208,16 +4218,15 @@ function embedSeats(seen, { session = { blank: false, running: true } } = {}) {
   return { props, calls };
 }
 
-test('tasks: 展开过程 embeds the task\'s own conversation read-only when the host hands the panel its seats', async () => {
+test('tasks: 展开过程 embeds the task\'s own conversation with the native composer when the host hands the panel its seats', async () => {
   const sessions = fakeSessionController();
   // The panel is the panel on screen (that is when an embedded view can exist at all).
-  let shownPanelId = 'bots';
+  const shownPanelId = 'bots';
   const layout = { selectPanel: () => {}, panelInfo: { getSnapshot: () => ({ activePanelId: shownPanelId }) } };
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext({ services: { sessions, layout } });
   exports.apply(ctx);
   mockFetch();
-  const shield = seen.slots.find((s) => s.options.name === 'conversation.composer');
   const panel = seen.slots.find((s) => s.options.name === 'main').component;
   const { props: seats, calls } = embedSeats(seen);
   let tree = await renderSettled(panel, seats, hooks);
@@ -4233,7 +4242,6 @@ test('tasks: 展开过程 embeds the task\'s own conversation read-only when the
   };
   // Nothing is retained before the view is opened.
   assert.deepEqual(sessions.calls, []);
-  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null, 'no shield while nothing is embedded');
   click(tree, 'data-dsh-bots-tasks-entry');
   await rerender();
   click(tree, 'data-dsh-bots-task', 'tworking1');
@@ -4256,18 +4264,12 @@ test('tasks: 展开过程 embeds the task\'s own conversation read-only when the
   assert.equal(typeof built.options.slots.views, 'function');
   // The step timeline gave way to the live view (not shown beside it).
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0);
-  // The read-only shield elects a stand-in for this Session's composer while the view holds it.
-  assert.deepEqual(shield.options.select({ sessionId: 'ticket-tworking1' }), { reason: 'embedded' });
-  assert.equal(shield.options.select({ sessionId: 'another-session' }), null);
-  // It is scoped to the panel being on screen: with a conversation in the main window instead, the
-  // main window's composer is left alone.
-  shownPanelId = null;
-  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null);
-  shownPanelId = 'bots';
-  // Closing the view releases the hold and drops the shield.
+  // No `conversation.composer` chain entry (#111): the embedded Conversation keeps the host's
+  // native composer bar, so the line under its input (token speed, context, cache hit) renders too.
+  assert.equal(seen.slots.find((s) => s.options.name === 'conversation.composer'), undefined);
+  // Closing the view releases the hold.
   hooks.runCleanups();
   assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
-  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null);
 });
 
 test('tasks: 展开过程 falls back to the step timeline when the host cannot retain the Session', async () => {
@@ -4360,14 +4362,15 @@ test('the embedded conversation shim: a blank Session reads as hero, an opening 
   assert.equal(missing.props['data-dsh-bots-embed-unavailable'], true);
 });
 
-test('the CSS composer shield only ever applies inside the embedded view', () => {
+test('#111: the embedded view no longer hides the composer — the native composer bar renders in it', () => {
   const start = source.indexOf('const CSS = `');
   const css = source.slice(start, source.indexOf('\n`,', start));
-  assert.match(css, /\[data-dsh-bots-embed\] \[data-chain-overlay-fallback="conversation\.composer"\]\{display:none!important\}/);
-  // Nothing hides a composer outside an embedded view.
-  const hiding = css.split('\n').filter((line) => /conversation\.composer/.test(line) && /display\s*:\s*none/.test(line));
-  assert.equal(hiding.length, 1);
-  assert.ok(hiding[0].startsWith('[data-dsh-bots-embed]'), hiding[0]);
+  // No rule hides a composer bar: the embedded Conversation shows Harness's own composer.
+  const hiding = css.split('\n').filter((line) => /conversation\.composer|chain-overlay-fallback/.test(line) && /display\s*:\s*none/.test(line));
+  assert.equal(hiding.length, 0);
+  // And the old read-only stand-in is gone from the client source.
+  assert.doesNotMatch(source, /data-dsh-bots-embed-readonly/);
+  assert.doesNotMatch(source, /taskEmbedReadonly/);
 });
 
 test('tasks: a task without a Session offers no process entry (there is nothing to unfold)', async () => {
@@ -6789,7 +6792,7 @@ test('chat: the activity line above the composer unfolds the run behind it (thin
   );
 });
 
-test('chat: unfolded with the session seats, the run is the native read-only Conversation — the task page\'s own body', async () => {
+test('chat: unfolded with the session seats, the run is the native Conversation — the task page\'s own body', async () => {
   const now = Date.now();
   const home = { kind: 'tool', tool: 'bash', detail: 'npm test', startedAt: now - 65_000, stepAt: now - 42_000, steps: 3 };
   const RUN = { ok: true, bot: 'bot-a', running: true, turn: 7, facts: { steps: 3 }, items: [{ kind: 'tool', name: 'bash', detail: 'npm test', args: '{}', key: 's1.0', turn: 7, step: 1 }], count: 1 };
@@ -6826,7 +6829,7 @@ test('chat: unfolded with the session seats, the run is the native read-only Con
     const [body] = findAll(tree, (n) => n.props['data-dsh-bots-run'] === 'bot-a');
     assert.ok(body, 'the run unfolded');
     assert.equal(findAll(body, (n) => n.props['data-dsh-bots-process']).length, 0, 'no step timeline beside the conversation');
-    // The chat's own Session is the one retained, read-only, under the task page's own source.
+    // The chat's own Session is the one retained, under the task page's own source.
     assert.deepEqual(sessions.calls.map((c) => [c.kind, c.sessionId, c.source]), [['retain', 'sess-a', 'botsTaskView']]);
     // Leaving the view gives the hold back: being on the chat does not keep the Session alive.
     hooks.runCleanups();
@@ -7279,6 +7282,64 @@ test('projects view: 待审核 shows only on a need whose issue is closed by a d
     const badges = findAll(v.tree, (n) => n.props['data-dsh-bots-need-pending-review']);
     assert.deepEqual(badges.map((n) => n.props['data-dsh-bots-need-pending-review']), ['nworking1'], 'only the approved PR’s need is 待审核');
     assert.match(collect(badges[0]).join(''), /Awaiting approval/);
+    v.hooks.runCleanups();
+  });
+});
+
+test('projects view: each row of the project list shows how many of its PRs await review', async () => {
+  await withTaskState({ state: { prByProject: { pjopc00001: { pending: 2, approved: 1 } } } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const row = findAll(v.tree, (n) => n.props['data-dsh-bots-project'] === 'pjopc00001')[0];
+    const chip = findAll(row, (n) => n.props['data-dsh-bots-project-pr-pending'] !== undefined)[0];
+    assert.ok(chip, 'the 待审核 count is on the project list row');
+    assert.equal(chip.props['data-dsh-bots-project-pr-pending'], 2);
+    assert.equal(collect(chip).join(''), '2');
+    assert.match(chip.props.title, /2 PRs awaiting approval/);
+    v.hooks.runCleanups();
+  });
+  // Zero: no chip, the row is as it was.
+  await withTaskState({ state: { prByProject: { pjopc00001: { pending: 0, approved: 0 } } } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const row = findAll(v.tree, (n) => n.props['data-dsh-bots-project'] === 'pjopc00001')[0];
+    assert.equal(findAll(row, (n) => n.props['data-dsh-bots-project-pr-pending'] !== undefined).length, 0);
+    v.hooks.runCleanups();
+  });
+});
+
+test('projects view: the need list narrows to one status on a click, each chip carrying its count', async () => {
+  const rows = [
+    { ...NEEDS[1] }, // nworking1, OPC-1, working
+    { ...NEEDS[4] }, // ntodo0001, OPC-2, todo
+    { id: 'nwaitx01', title: 'Waiting one', ref: 'OPC-5', projectId: 'pjopc00001', number: 5, status: 'waiting', done: 0, total: 1, bots: ['bot-b'], createdAt: 1, updatedAt: 1 },
+    { id: 'ndonex01', title: 'Done one', ref: 'OPC-6', projectId: 'pjopc00001', number: 6, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: 1, updatedAt: 1 },
+  ];
+  await withTaskState({ state: { needRows: rows } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const chip = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-project-need-status'] === id)[0];
+    const listed = () => findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']);
+    const count = (id) => findAll(chip(id), (n) => n.props['data-dsh-bots-project-need-status-count'] !== undefined)[0].props['data-dsh-bots-project-need-status-count'];
+    assert.equal(chip('all').props['data-active'], true, 'no status picked at first');
+    assert.deepEqual(listed().sort(), ['ndonex01', 'nworking1', 'ntodo0001', 'nwaitx01'].sort());
+    assert.deepEqual([count('all'), count('todo'), count('working'), count('needs'), count('done'), count('stopped')], [4, 1, 1, 1, 1, 0]);
+    // Pick In progress: only OPC-1 is left and the chip is active.
+    click(v.tree, 'data-dsh-bots-project-need-status', 'working');
+    await v.rerender();
+    assert.deepEqual(listed(), ['nworking1']);
+    assert.equal(chip('working').props['data-active'], true);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-needs'] !== undefined)[0].props['data-shown'], 1);
+    // Waiting for you maps to waiting and failed cards.
+    click(v.tree, 'data-dsh-bots-project-need-status', 'needs');
+    await v.rerender();
+    assert.deepEqual(listed(), ['nwaitx01']);
+    // 全部 puts every card back.
+    click(v.tree, 'data-dsh-bots-project-need-status', 'all');
+    await v.rerender();
+    assert.equal(listed().length, 4);
+    // A group with no card says so instead of an empty card list.
+    click(v.tree, 'data-dsh-bots-project-need-status', 'stopped');
+    await v.rerender();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).length, 0);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-needs-none'] !== undefined).length, 1);
     v.hooks.runCleanups();
   });
 });
@@ -8621,6 +8682,132 @@ test('issue #94: a path change is not blocked by the request of the path before 
   } finally {
     globalThis.fetch = base;
     hooks.runCleanups();
+  }
+});
+
+test('issue #113: typing `/` in the chat composer lists the commands and skills and a pick fills the draft', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    const menu = findAll(v.tree, (n) => n.props['data-dsh-bots-slash'] === 'chat');
+    assert.equal(menu.length, 1, 'the / menu opens');
+    const items = findAll(menu[0], (n) => n.props['data-dsh-bots-slash-item'] !== undefined);
+    assert.deepEqual(items.map((n) => n.props['data-dsh-bots-slash-item']), ['goal', 'compact', 'new', 'deep-research']);
+    assert.deepEqual(items.map((n) => n.props['data-kind']), ['command', 'command', 'command', 'skill']);
+    // A click picks: the token becomes `/goal ` and the menu closes.
+    items[0].props.onMouseDown({ preventDefault() {} });
+    await v.rerender();
+    assert.equal(box().props.value, '/goal ');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0);
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #113: the `/` menu filters by query and Enter/Tab picks the highlighted row instead of sending', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    box().props.onChange({ target: { value: '/go', selectionStart: 3 } });
+    await v.rerender(4);
+    const names = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash-item'] !== undefined).map((n) => n.props['data-dsh-bots-slash-item']);
+    assert.deepEqual(names(), ['goal'], 'the query filters the menu');
+    let prevented = false;
+    box().props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault: () => { prevented = true; } });
+    await v.rerender();
+    assert.equal(prevented, true);
+    assert.equal(box().props.value, '/goal ');
+    assert.equal(v.posts.filter((p) => p.path.endsWith('/send')).length, 0, 'Enter picked the row, it did not send');
+    // Arrow keys move the highlight and Tab takes it.
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    box().props.onKeyDown({ key: 'ArrowDown', preventDefault() {} });
+    await v.rerender();
+    const active = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash-item'] !== undefined).filter((n) => n.props['data-active'] === true).map((n) => n.props['data-dsh-bots-slash-item']);
+    assert.deepEqual(active(), ['compact']);
+    box().props.onKeyDown({ key: 'Tab', shiftKey: false, preventDefault() {} });
+    await v.rerender();
+    assert.equal(box().props.value, '/compact ');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #113: Escape closes the `/` menu, and a `/` inside a word or a URL is not a trigger', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 1);
+    box().props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+    await v.rerender();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0, 'Escape closes the menu');
+    box().props.onChange({ target: { value: 'hello /go' } });
+    await v.rerender(3);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0, 'only a leading token opens the menu');
+    box().props.onChange({ target: { value: 'see https://example.com/goal' } });
+    await v.rerender(3);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0, 'a URL is not a trigger');
+    box().props.onChange({ target: { value: 'a/go', selectionStart: 4 } });
+    await v.rerender(3);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0, 'not at a word boundary');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #113: after Escape a fresh `/` opens the menu again, and a new query re-arms it', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    const menu = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length;
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(menu(), 1);
+    box().props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+    await v.rerender();
+    assert.equal(menu(), 0, 'Escape closes it');
+    // Typing a new query re-arms the menu.
+    box().props.onChange({ target: { value: '/g', selectionStart: 2 } });
+    await v.rerender(2);
+    assert.equal(menu(), 1, 'a new query re-arms the menu');
+    box().props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+    await v.rerender();
+    assert.equal(menu(), 0);
+    // Clearing the draft and typing a fresh `/` opens it again (the dismissed token is gone).
+    box().props.onChange({ target: { value: '' } });
+    await v.rerender(2);
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(3);
+    assert.equal(menu(), 1, 'a fresh / opens the menu again');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #113: after Escape, sending the draft and typing `/` again opens the menu (clear resets it)', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    const menu = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length;
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(menu(), 1);
+    box().props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+    await v.rerender();
+    assert.equal(menu(), 0);
+    // Sending clears the draft (clear() bypasses onChange): the dismissed token is gone with it.
+    findAll(v.tree, (n) => n.props['data-dsh-bots-send'] === true)[0].props.onClick();
+    await v.rerender(2);
+    assert.equal(box().props.value, '', 'the draft is cleared after sending');
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(3);
+    assert.equal(menu(), 1, 'a fresh / after sending opens the menu again');
+  } finally {
+    v.hooks.runCleanups();
   }
 });
 

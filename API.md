@@ -1208,12 +1208,20 @@ PrRow = { number, title, url, author, branch, draft, merged,
 | Method | Path | Body | Answer |
 |---|---|---|---|
 | GET | `prs` | `?project=<project id>` | `{ items: PrRow[], approved, pending }` for that project's repo; `pending` counts the dispatcher-approved PRs (待审核). `{}` with `reason: 'no-project' \| 'no-repo' \| 'no-token'`, or `error` when GitHub cannot be read |
-| GET | `prs/pending` | – | `{ pending, approved }`: the 待审核 PR count across every project with a repo and a configured token (used by the 项目 rail tile) |
+| GET | `prs/pending` | – | `{ pending, approved, byProject: { [projectId]: { pending, approved } } }`: the 待审核 PR count across every project with a repo and a configured token (used by the 项目 rail tile, and `byProject` by each project list row, issue #108) |
 | POST | `prs/merge` | `{ need, pr }` | The need's 通过审核: only after the dispatcher's approval, the server re-reads the open PR, checks it closes an issue linked to that need, then merges it (GitHub closes the issue), marks the need done and clears the approval. `{ ok, merged, issue, need }`. Refuses with `no such need`, `no-token`, `no-repo`, `bad PR number`, `PR is not approved by the dispatcher yet`, `PR does not close the issue linked to this need`, or `PR is not open`. The GitHub token never leaves the server. |
 
 The dispatcher approves a PR with the `bot_pr_approve` tool (`{ pr, need? , repo? }`, one of `need`/`repo` required, only
 from its own conversation). The approval is kept in `pr-approvals.json` under DSH home, survives a restart and can be
 redone with a later time. Only approved PRs show the 待审核 flag and the 通过审核 button on their need.
+
+Merging a PR is the one GitHub write the `github-issues` token does that needs more than Issues: read and write:
+`PUT repos/<repo>/pulls/<n>/merge` needs the token's **Contents: read and write** repository permission. Without it GitHub
+answers 403 `Resource not accessible by personal access token` (its `x-accepted-github-permissions` header names
+`contents=write`); the route's `reason` then carries GitHub's message and that permission, e.g. `GitHub 403: Resource not
+accessible by personal access token — the GitHub token needs Contents: read and write (Repository permissions in the
+fine-grained token)`. A refused merge changes nothing: the need stays open and the approval stays set, so the button
+works once the permission is added.
 
 A ticket the router opens is counted toward its need before it starts, so it gets the need's project then; a sub-task
 takes its parent's. The assignment adds `It is for card OPC-12 ("…") of project OPC (…).` after its origin line. A

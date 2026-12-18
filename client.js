@@ -852,9 +852,6 @@ select.dshb-input{padding-right:6px}
    the whole row, so it wraps instead of being cut off at half a row. */
 .dshb-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:7px 22px;align-items:baseline}
 .dshb-facts > [data-wide=true]{grid-column:1/-1}
-/* The embedded Conversation (issue #41): the read-only shield is the conversation.composer chain
-   entry; this only keeps a real composer bar out of sight if a host ever elects none there. */
-[data-dsh-bots-embed] [data-chain-overlay-fallback="conversation.composer"]{display:none!important}
 .dshb-board-card{background:${C.base};transition:border-color .12s,box-shadow .12s}
 .dshb-board-card:hover{border-color:${tint(C.label, 45)}}
 .dshb-board-card:focus-visible{outline:2px solid ${C.label};outline-offset:1px}
@@ -970,7 +967,14 @@ button.dshb-tline:hover{background:${C.hover}}
 .dshb-chatedge[data-dsh-bots-chat-edge=right]{left:calc(50% + var(--dshb-chat-width) / 2 + 4px)}
 .dshb-chatedge::after{content:'';position:absolute;top:0;bottom:0;left:3px;width:2px;border-radius:2px;background:${C.label};opacity:0;transition:opacity .12s}
 .dshb-chatedge:is(:hover,:focus-visible,:active)::after{opacity:1}
-.dshb-composer{display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:14px;border:1px solid ${C.border};background:${C.layer1};min-width:0}
+.dshb-composer{display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:14px;border:1px solid ${C.border};background:${C.layer1};min-width:0;position:relative}
+.dshb-slashmenu{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:20;display:flex;flex-direction:column;max-height:280px;overflow:auto;padding:4px;border-radius:10px;border:1px solid ${C.border};background:${C.layer1};box-shadow:0 6px 24px rgba(0,0,0,.18)}
+.dshb-slashrow{display:flex;align-items:baseline;gap:8px;min-width:0;padding:5px 8px;border:none;border-radius:7px;background:transparent;color:${C.primary};font:inherit;font-size:12px;text-align:left;cursor:pointer;flex:none}
+.dshb-slashrow[data-active=true]{background:${tint(C.label, 12)}}
+.dshb-slashname{font-weight:600;white-space:nowrap}
+.dshb-slashkind{font-size:${TINY};color:${C.faint};white-space:nowrap;flex:none}
+.dshb-slashdesc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${C.muted};flex:1}
+.dshb-slashhint{font-size:${TINY};color:${C.faint};white-space:nowrap;flex:none}
 .dshb-quote{display:flex;align-items:center;gap:6px;min-width:0;padding:5px 8px;border-radius:9px;background:${tint(C.label, 9)};border-left:3px solid ${C.label};font-size:${TINY}}
 .dshb-msg{position:relative;min-width:0}
 .dshb-msg-act{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:7px;border:1px solid ${C.border1};background:${C.base};color:${C.muted};font:inherit;font-size:${TINY};cursor:pointer;opacity:0;transition:opacity .12s;flex:none;white-space:nowrap}
@@ -3428,20 +3432,61 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /**
+     * The `/token` under the caret of a Bots chat composer (issue #113), as the native input-trigger
+     * detects it: a `/` at the draft's start, after whitespace or after punctuation (never a URL's).
+     * @returns `{ start, query, leading }`, or null when no `/` token is live at `caret`.
+     */
+    function slashTokenAt(text, caret) {
+      const s = String(text ?? '');
+      const at = typeof caret === 'number' && caret >= 0 && caret <= s.length ? caret : s.length;
+      for (let i = at - 1; i >= 0; i -= 1) {
+        const ch = s.charAt(i);
+        if (/\s/.test(ch)) return null;
+        if (ch !== '/') continue;
+        if (i > 0) {
+          const prev = s.charAt(i - 1);
+          if (/[\p{L}\p{N}_]/u.test(prev)) continue;
+          if (prev === '/' || (prev === ':' && i >= 2 && !/\s/.test(s.charAt(i - 2)))) continue;
+        }
+        return { start: i, query: s.slice(i + 1, at), leading: s.slice(0, i).trim() === '' };
+      }
+      return null;
+    }
+
+    /** The `/` menu candidates matching `query` (empty lists all): prefix hits first, then the rest. */
+    function slashMatches(items, query) {
+      const q = String(query ?? '').toLowerCase();
+      const all = Array.isArray(items) ? items : [];
+      if (q === '') return all;
+      const hits = all.filter((it) => String(it.name ?? '').toLowerCase().includes(q) || String(it.description ?? '').toLowerCase().includes(q));
+      return [...hits.filter((it) => String(it.name ?? '').toLowerCase().startsWith(q)), ...hits.filter((it) => !String(it.name ?? '').toLowerCase().startsWith(q))];
+    }
+
     function ComposerLinkPreview({ t, text }) {
       const url = linksIn(useDebounced(text, 400))[0];
       return url && !oaaOrigin(url) ? h('div', { 'data-dsh-bots-composer-preview': url, style: { marginBottom: 8, maxHeight: 260, overflow: 'auto' } }, h(LinkCard, { t, url })) : null;
     }
 
     /** Keep draft updates, including IME preedit, out of the message list and task reports. */
-    function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, workspaceDraft, quote, onCancelQuote, sending, onSend }) {
+    function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, workspaceDraft, quote, onCancelQuote, sending, onSend, slashId }) {
       const [text, setText] = useState('');
       const att = useAttachments(t, toast);
       const dropper = useImageDrop(att);
+      // The `/` menu of a chat composer (issue #113): a `/` token at the caret lists the commands and
+      // skills this bot's conversation can use, as the native composer's menu does.
+      const [caret, setCaret] = useState(null);
+      const [slashItems, setSlashItems] = useState(null);
+      const [slashIndex, setSlashIndex] = useState(0);
+      const [slashClosed, setSlashClosed] = useState('');
       // The suggestions in an empty chat can fill the draft from outside the composer.
       useEffect(() => {
         if (!draftRef) return;
-        draftRef.current = setText;
+        draftRef.current = (v) => {
+          setText(v);
+          setCaret(null);
+          setSlashClosed('');
+        };
         return () => { draftRef.current = null; };
       }, [draftRef]);
       const ownInput = useRef(null);
@@ -3480,10 +3525,45 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // Chat and thread sends clear at once; a task keeps the draft until the Host accepts it.
       const clear = () => {
         setText('');
+        setCaret(null);
+        setSlashClosed('');
         att.clear();
       };
       const send = () => {
         if (canSend) onSend(body, att.images, att.files, clear);
+      };
+      // The `/` menu under the caret (issue #113): its candidates come from the Host once per bot.
+      // Only a leading token opens it — a picked `/name` must still be the start of what is sent.
+      const slashToken = slashId ? slashTokenAt(text, caret) : null;
+      const slashLive = slashToken && slashToken.leading ? slashToken : null;
+      const slashList = slashLive ? slashMatches(slashItems ?? [], slashLive.query) : [];
+      const slashAt = slashList.length ? ((slashIndex % slashList.length) + slashList.length) % slashList.length : 0;
+      const slashOpen = Boolean(slashLive && slashList.length > 0 && `${slashLive.start}:${slashLive.query}` !== slashClosed);
+      useEffect(() => {
+        if (!slashId || !slashLive || slashItems !== null) return undefined;
+        let live = true;
+        Promise.resolve(getJson(`slash?id=${encodeURIComponent(slashId)}`)).then((r) => {
+          if (live && r && r.ok && Array.isArray(r.items)) setSlashItems(r.items);
+        }, () => {});
+        return () => {
+          live = false;
+        };
+      }, [slashId, slashLive ? `${slashLive.start}:${slashLive.query}` : '', slashItems]);
+      const pickSlash = (it) => {
+        if (!slashLive || !it) return;
+        const end = typeof caret === 'number' ? caret : text.length;
+        const before = text.slice(0, slashLive.start);
+        const insert = `/${it.name} `;
+        setText(before + insert + text.slice(end));
+        const pos = before.length + insert.length;
+        setCaret(pos);
+        setSlashIndex(0);
+        try {
+          input?.current?.focus?.();
+          input?.current?.setSelectionRange?.(pos, pos);
+        } catch {
+          // Caret placement is a nicety.
+        }
       };
       const box = h(
         'div',
@@ -3491,6 +3571,36 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         quote ? h(QuoteBar, { t, m: quote, onCancel: onCancelQuote, attr: `${prefix}quote` }) : null,
         h(AttachStrip, { t, att }),
         h(FilePicker, { t, att, env, scope, attr: kind }),
+        slashOpen
+          ? h(
+              'div',
+              { className: 'dshb-slashmenu', role: 'listbox', 'data-dsh-bots-slash': kind },
+              slashList.map((it, i) =>
+                h(
+                  'button',
+                  {
+                    key: `${it.kind}:${it.name}`,
+                    type: 'button',
+                    role: 'option',
+                    'aria-selected': i === slashAt,
+                    'data-dsh-bots-slash-item': it.name,
+                    'data-kind': it.kind,
+                    'data-active': i === slashAt || undefined,
+                    className: 'dshb-slashrow',
+                    onMouseDown: (e) => {
+                      e.preventDefault();
+                      pickSlash(it);
+                    },
+                    onMouseEnter: () => setSlashIndex(i),
+                  },
+                  h('span', { className: 'dshb-slashname' }, `/${it.name}`),
+                  h('span', { className: 'dshb-slashkind' }, it.kind === 'command' ? t('slashCommand') : t('slashSkill')),
+                  h('span', { className: 'dshb-slashdesc' }, str(it.description) || (it.kind === 'command' && it.name === 'new' ? t('slashNewDesc') : '')),
+                  it.hint ? h('span', { className: 'dshb-slashhint' }, str(it.hint)) : null,
+                ),
+              ),
+            )
+          : null,
         h(
           'div',
           { style: { display: 'flex', alignItems: 'flex-end', gap: 8 } },
@@ -3504,9 +3614,42 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             rows: Math.min(chat ? 8 : 6, text.split('\n').length),
             'aria-label': kind === 'ticket' ? t('taskMessageLabel') : kind === 'need' ? t('needMessageLabel') : undefined,
             placeholder,
-            onChange: (e) => setText(e.target.value),
+            onChange: (e) => {
+              const v = e.target.value;
+              const pos = typeof e.target.selectionStart === 'number' ? e.target.selectionStart : v.length;
+              setText(v);
+              setCaret(pos);
+              // A dismissed menu re-arms once its token is gone; a new query re-arms by the key itself.
+              if (slashClosed !== '' && !(slashId ? slashTokenAt(v, pos) : null)) setSlashClosed('');
+            },
+            onSelect: (e) => {
+              const p = e?.currentTarget?.selectionStart;
+              if (typeof p === 'number') setCaret(p);
+            },
             onPaste: dropper.onPaste,
             onKeyDown: (e) => {
+              if (slashOpen) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSlashIndex((i) => (e.key === 'ArrowDown' ? (Math.min(i, slashList.length - 1) + 1) % slashList.length : (Math.max(i, 0) - 1 + slashList.length) % slashList.length));
+                  return;
+                }
+                if (e.key === 'Tab' && !e.shiftKey) {
+                  e.preventDefault();
+                  pickSlash(slashList[slashAt]);
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing) {
+                  e.preventDefault();
+                  pickSlash(slashList[slashAt]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.stopPropagation?.();
+                  setSlashClosed(`${slashLive.start}:${slashLive.query}`);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing) {
                 e.preventDefault();
                 send();
@@ -3706,7 +3849,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               h(AskCards, { t, sessionId: bot.sessionId, env, onAnswered: () => void reload() }),
               h(MessageComposer, {
                 t, env, toast, workspaceDraft, kind: 'chat', scope: `bot=${encodeURIComponent(bot.id)}`, placeholder: t('composer', { handle: bot.handle }),
-                input, draftRef, quote, onCancelQuote: () => setQuote(null), onSend: send,
+                input, draftRef, quote, onCancelQuote: () => setQuote(null), onSend: send, slashId: bot.id,
               }),
               h(
                 'div',
@@ -4231,7 +4374,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // The row above a chat's composer (「Ada 思考中 · 1 秒 ●●●」, then the step and the turn's time)
     // is the handle of the run it reports. Unfolded it shows the same thing a task page shows when
     // its process is unfolded, by the same means — no second renderer of the work:
-    //   · the conversation itself, read-only, through `TicketEmbed` (the native Conversation, #41), and
+    //   · the conversation itself, through `TicketEmbed` (the native Conversation, #41), and
     //   · when the host hands no session seats, the step timeline of `ProcessItem` (the same native
     //     DisclosureRow / CodeBlock atoms), read from GET /chat/<bot>/process.
     // While the turn runs the steps are read again on a timer; once it ends the row stays as a
@@ -4245,7 +4388,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /**
      * A chat's activity line and, unfolded under it, the run it reports (issue #93). The line is
      * exactly what it was — who, what it does now, the time, the step and the turn's time — plus a
-     * chevron. The body is the task page's own: the bot Session read-only when the host hands the
+     * chevron. The body is the task page's own: the bot Session when the host hands the
      * seats, else its steps. `ticket` names the task whose conversation the chat shows, when the
      * bot handed itself the work.
      */
@@ -4323,21 +4466,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
-    // --- the task's own Conversation, embedded read-only (issue #41, route B) -------------------
+    // --- the task's own Conversation, embedded (issue #41, route B; #111: the native composer) ---
     //
     // The task page's 「展开过程」 shows its conversation with Harness's own components instead of a
     // list of steps: the Session is retained for as long as the view is on screen, and
     // `conversation.content` renders it inside a SessionProvider.
     //
-    // Three rules the rest of this block exists to keep (they were measured in the spike):
-    // 1. ONE Session has ONE composer: one `SessionInputShell`, one Lexical editor instance, and
-    //    `ComposerContentEditable` claims the editor root (the last mount wins). A second live
-    //    composer therefore loses what the user types — so the embedded side must never own one.
-    // 2. The composer is read-only by a `conversation.composer` chain entry (an elected read-only
-    //    stand-in), NOT by `conversation.blocks.set()`: that is per Session, so it also locks the
-    //    main window's composer. A DOM attribute selector (the spike's
-    //    `[data-conversation-region="composer"]`) is only the CSS backstop, never the shield.
-    // 3. The hold is reference-counted by source and its release is idempotent (lib/embed.mjs).
+    // The whole body is the host's own, the composer included (#111): the native composer bar
+    // renders as-is, so the line under its input (token speed, context, cache hit) comes with it.
+    // The hold is reference-counted by source and its release is idempotent (lib/embed.mjs).
 
     /** The slot the panel declares as a session-scope child, so the framework hands it the seats. */
     const EMBED_SLOT = 'bots.ticket.embed';
@@ -4397,28 +4534,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     // <<< embed-core
 
-    /**
-     * Sessions whose read-only embedded view is mounted right now, by view token (a Session may be
-     * shown in more than one embed over time; the Set makes a re-mark a no-op and a stale one go).
-     */
-    const embedMarks = new Map();
-    function markEmbedded(sessionId, token) {
-      const set = embedMarks.get(sessionId) ?? new Set();
-      embedMarks.set(sessionId, set);
-      set.add(token);
-    }
-    function unmarkEmbedded(sessionId, token) {
-      const set = embedMarks.get(sessionId);
-      if (!set) return;
-      set.delete(token);
-      if (set.size === 0) embedMarks.delete(sessionId);
-    }
-    /** Whether some embedded view holds this Session read-only right now. */
-    function isEmbeddedReadonly(sessionId) {
-      const set = embedMarks.get(sessionId);
-      return Boolean(set && set.size > 0);
-    }
-
     /** The phases `conversation.content` accepts (the host's unpublished Factory contract). */
     const EMBED_CONTENT_PHASES = ['settling', 'hero', 'active'];
     /** The keys the Factory's input carries; asserted so a host change fails here, not as a blank view. */
@@ -4468,41 +4583,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
 
     /**
-     * The read-only stand-in the `conversation.composer` chain elects inside an embedded view: it
-     * keeps the real composer (and its Lexical editor root) out of the embed entirely.
-     */
-    function EmbeddedReadOnlyComposer({ t }) {
-      const say = typeof t === 'function' ? t : fallbackT;
-      return h(
-        'div',
-        { 'data-dsh-bots-embed-readonly': true, role: 'note', style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderRadius: 10, border: `1px solid ${C.border1}`, background: C.layer1, color: C.muted, fontSize: TINY } },
-        h('span', { style: { display: 'inline-flex', color: C.faint } }, Icon.eye(13)),
-        h('span', { style: { minWidth: 0 } }, say('taskEmbedReadonly')),
-      );
-    }
-
-    /**
-     * One Session's own Conversation, read-only, for the task page. The caller owns `embed`: the
+     * One Session's own Conversation for the task page. The caller owns `embed`: the
      * seats the panel registration was handed (`SessionProvider`, `renderSlot`), or null on a host
      * without the session seats — then `onGiveUp` sends the page back to its step timeline.
      */
     function TicketEmbed({ t, sessionId, embed, onGiveUp }) {
       const [hold, setHold] = useState(null);
-      const token = useRef(null);
-      if (token.current === null) token.current = {};
-      const view = token.current;
       useEffect(() => {
         const opened = embedSession(embed?.sessions?.() ?? null, sessionId);
         if (!opened.ok) {
           onGiveUp?.(opened);
           return undefined;
         }
-        // Marked before the content renders (the effect runs before the render that mounts it), so
-        // the composer chain elects the read-only stand-in from the very first frame.
-        markEmbedded(sessionId, view);
         setHold(opened);
         return () => {
-          unmarkEmbedded(sessionId, view);
           opened.release();
         };
       }, [sessionId]);
@@ -4518,7 +4612,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
     /**
      * The live block on a task's page (Bots 0.26): what it does right now, and — unfolded — the
-     * task's own conversation, embedded read-only when the host hands the panel its session seats,
+     * task's own conversation, embedded when the host hands the panel its session seats,
      * else the steps its conversation has taken so far (read from the same stored Session events
      * the main chat's process view uses). A link at the foot opens the conversation natively.
      */
@@ -5391,6 +5485,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     function ProjectsView({ t, bots, primaryId, env, toast, onOpenNeed, onOpenTask, onChanged }) {
       const { data, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       const projects = projectRows(data);
+      // Issue #108: how many PRs of each project await review (待审核); the same aggregate the rail tile uses.
+      const { data: prSummary } = useJson('prs/pending', STATE_POLL_MS * 6);
+      const prPendingOf = (id) => Number(prSummary?.byProject?.[id]?.pending) || 0;
       const [selectedId, setSelectedId] = useState(null);
       const [editing, setEditing] = useState(null); // null, {} for a new one, or the project being changed
       const [newNeedFor, setNewNeedFor] = useState(null); // the project id whose new-need form is open (issue #66)
@@ -5522,6 +5619,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.name),
                     h('span', { className: p.dir ? 'dshb-mono' : '', style: { fontSize: TINY, color: C.faint, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, [p.dir || t('projectNoDir'), p.repo ? `GitHub ${p.repo}` : ''].filter(Boolean).join(' · ')),
                   ),
+                  // Issue #108: how many PRs of this project await review (待审核).
+                  prPendingOf(p.id) > 0
+                    ? h('span', { style: { alignSelf: 'center', display: 'inline-flex', flex: 'none' } }, h(NeedCountChip, { kind: 'todo', n: prPendingOf(p.id), label: t('projectsPrPendingHint', { n: prPendingOf(p.id) }), attr: 'data-dsh-bots-project-pr-pending' }))
+                    : null,
                 ),
               ),
             ),
@@ -5580,6 +5681,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const { data: prdata } = useJson(`prs?project=${encodeURIComponent(project.id)}`, STATE_POLL_MS);
       // Defensive: keep only this project's cards (the Host filters, but an older answer must not leak another's).
       const needs = needRows(ndata).filter((n) => n.projectId === project.id).sort(byCardNumber);
+      // Issue #108: a click picks one status group, as the board's own status filter does.
+      const [needStatus, setNeedStatus] = useState('');
+      const needStatusCount = (id) => (id ? needs.filter((n) => needGroupOf(n) === id).length : needs.length);
+      const shownNeeds = needStatus ? needs.filter((n) => needGroupOf(n) === needStatus) : needs;
       // Issue #69: PRs are only read to mark the needs whose issue they close as 待审核 — no PR tab.
       const prs = (Array.isArray(prdata?.items) ? prdata.items : []).filter((r) => r && Number(r.number) > 0);
       // Compact: label and value share a line, wrapping only when there is no room, instead of one row per field.
@@ -5632,20 +5737,36 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needs.length
           ? h(
               'div',
-              { 'data-dsh-bots-project-needs': needs.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
-              needs.map((n) => {
-                const pr = needPr(n, prs);
-                return h(
+              { 'data-dsh-bots-project-need-status-tools': true, style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              BOARD_STATUS_FILTERS.map((f) =>
+                h(
                   'button',
-                  { key: n.id, type: 'button', className: 'dshb-row', 'data-dsh-bots-project-need': n.id, onClick: () => onOpenNeed?.(n.id), style: { alignItems: 'center', padding: '8px 10px' } },
-                  h(CardRef, { text: n.ref }),
-                  h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, n.title),
-                  pr?.atlasApproved ? h(Badge, { color: C.warn, 'data-dsh-bots-need-pending-review': n.id, title: t('needPendingReviewHint') }, t('needPendingReview')) : null,
-                  h(NeedChip, { t, row: n }),
-                  h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
-                );
-              }),
+                  { key: f.id || 'all', type: 'button', className: 'dshb-chip', 'data-dsh-bots-project-need-status': f.id || 'all', 'data-active': needStatus === f.id, onClick: () => setNeedStatus(f.id), style: { flex: 'none' } },
+                  t(`boardStatus_${f.key}`),
+                  h('span', { 'data-dsh-bots-project-need-status-count': needStatusCount(f.id), style: { color: C.faint } }, needStatusCount(f.id)),
+                ),
+              ),
             )
+          : null,
+        needs.length
+          ? shownNeeds.length
+            ? h(
+                'div',
+                { 'data-dsh-bots-project-needs': needs.length, 'data-shown': shownNeeds.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
+                shownNeeds.map((n) => {
+                  const pr = needPr(n, prs);
+                  return h(
+                    'button',
+                    { key: n.id, type: 'button', className: 'dshb-row', 'data-dsh-bots-project-need': n.id, onClick: () => onOpenNeed?.(n.id), style: { alignItems: 'center', padding: '8px 10px' } },
+                    h(CardRef, { text: n.ref }),
+                    h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, n.title),
+                    pr?.atlasApproved ? h(Badge, { color: C.warn, 'data-dsh-bots-need-pending-review': n.id, title: t('needPendingReviewHint') }, t('needPendingReview')) : null,
+                    h(NeedChip, { t, row: n }),
+                    h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
+                  );
+                }),
+              )
+            : h('div', { 'data-dsh-bots-project-needs-none': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('boardNoMatches'))
           : h('div', { 'data-dsh-bots-project-needs-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectNeedsEmpty')),
       );
     }
@@ -14006,6 +14127,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         act_tool: 'Using {detail}',
         composer: 'Message @{handle}',
         composerHint: 'Enter to send · Shift+Enter for a new line · paste or drop images',
+        slashCommand: 'Command',
+        slashSkill: 'Skill',
+        slashNewDesc: 'Start a new topic',
         attachImage: 'Attach images (or paste / drop them here)',
         removeImage: 'Remove this image',
         imageFailed: 'The image could not be stored',
@@ -15066,7 +15190,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         runDoneBare: 'last run · finished',
         runWaiting: 'Waiting for its first step…',
         taskEmbedOpening: 'Opening the conversation…',
-        taskEmbedReadonly: 'Read-only view — type in the main window to reply.',
         taskEmbedFallback: 'This host cannot embed the conversation; showing its steps instead.',
         taskEmbedUnavailable: 'This host does not provide the native conversation view.',
         taskAsked: 'What was asked',
@@ -15534,6 +15657,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         act_tool: '使用 {detail}',
         composer: '给 @{handle} 发消息',
         composerHint: 'Enter 发送 · Shift+Enter 换行 · 可粘贴或拖入图片',
+        slashCommand: '命令',
+        slashSkill: '技能',
+        slashNewDesc: '开始新话题',
         attachImage: '添加图片（也可以直接粘贴、拖进来）',
         removeImage: '移除这张图片',
         imageFailed: '图片没能保存',
@@ -16582,7 +16708,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         runDoneBare: '上一轮 · 已完成',
         runWaiting: '等待第一步…',
         taskEmbedOpening: '正在打开会话…',
-        taskEmbedReadonly: '只读视图——要回复请在主窗口输入。',
         taskEmbedFallback: '当前主机无法在此嵌入会话视图，改为显示步骤。',
         taskEmbedUnavailable: '当前主机没有提供原生会话视图。',
         taskAsked: '交代的内容',
@@ -18026,23 +18151,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         );
         // The body of the embedded Conversation: the host's own `conversation.content` Factory.
         ctx.slots.inject(EMBED_SLOT, () => ctx.slots.register({ name: EMBED_SLOT, locale: NS }, withT(TicketEmbedBody)));
-        // The read-only shield of an embedded Conversation: a chain entry that elects a stand-in for
-        // the composer while an embedded view holds that Session. The host's chain contract carries
-        // only the Session (no occurrence identity), so the election also requires the Bots panel to
-        // be the panel on screen: a Session shown in the panel cannot be the main window's at the
-        // same time, and the panel goes inactive before the main conversation mounts again — so this
-        // never leaves the main window's composer read-only.
-        ctx.slots.inject('conversation.composer', () =>
-          ctx.slots.register(
-            {
-              name: 'conversation.composer',
-              priority: -20,
-              locale: NS,
-              select: (owner) => (shownPanel() === PANEL_ID && isEmbeddedReadonly(owner?.sessionId) ? { reason: 'embedded' } : null),
-            },
-            withT(EmbeddedReadOnlyComposer),
-          ),
-        );
+        // No `conversation.composer` chain entry (#111): the embedded Conversation keeps the host's
+        // native composer bar — input box plus the line under it (token speed, context, cache hit).
         // Which bot a conversation belongs to.
         ctx.slots.inject('conversation.session.header.utilities', () =>
           ctx.slots.register({ name: 'conversation.session.header.utilities', id: 'bots', key: 'bots', order: 40, locale: NS }, withT(SessionBadge)),

@@ -7,6 +7,13 @@ version is out ([Updates](docs/guide.en.md#updates)).
 
 ## Unreleased
 
+- **通过审核 needs a GitHub token with Contents: read and write.** Merging a PR through the server calls GitHub's merge
+  endpoint, which the fine-grained token of the GitHub Issues app could not do with Issues: read and write alone: GitHub
+  answered 403 `Resource not accessible by personal access token`. Give that token **Contents: read and write**
+  (Repository permissions); the error now carries GitHub's own message and names the missing permission instead of just
+  `GitHub 403`. A refused merge leaves the need and the approval in place, so the same button works once the permission
+  is added.
+
 - **The project view lists only need cards; review and merge now live on the need, with no PR tab.** Pick a project:
   its fields still sit in a compact block, then the requests filed under it. When a PR whose body closes the GitHub
   issue linked to a card is approved by the dispatcher (@atlas), that card shows **待审核** and the number beside

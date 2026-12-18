@@ -3824,6 +3824,8 @@ test('projects: the PR list and the rail’s 待审核 count read the project re
   const before = called.length;
   const summary = await api.request('GET', '/prs/pending');
   assert.deepEqual([summary.pending, summary.approved], [1, 1]);
+  // Issue #108: the same answer says, per project, how many PRs await review.
+  assert.deepEqual(summary.byProject[project.id], { pending: 1, approved: 1 });
   assert.equal(called.length, before, 'the second read uses the cache');
   dispose();
 });
@@ -3886,6 +3888,42 @@ test('projects: 通过审核 merges the PR that closes the need’s issue, with 
     ['PATCH', 'repos/acme/site/issues/69'],
   ]);
   assert.ok(writes.every((c) => c.auth === 'Bearer github_pat_secret'), 'the merge uses the configured app token');
+  dispose();
+});
+
+test('projects: 通过审核 that GitHub refuses (403) says why, and leaves the need open with the approval set', async () => {
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (/\/pulls\/81$/.test(u)) return { ok: true, status: 200, json: async () => ({ number: 81, state: 'open', merged: false, body: 'closes #69' }) };
+    if (/\/pulls\/81\/merge$/.test(u)) {
+      return {
+        ok: false,
+        status: 403,
+        headers: { get: (k) => (String(k).toLowerCase() === 'x-accepted-github-permissions' ? 'contents=write' : null) },
+        json: async () => ({ message: 'Resource not accessible by personal access token' }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const env = boot({ fetch: fetchImpl });
+  const { api, dispose } = env;
+  const atlas = api.store.find('atlas');
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_secret', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  const need = api.needs.create({ title: 'Ship #69', projectId: project.id, links: [{ kind: 'github', ref: 'acme/site#69' }] });
+  api.prApprovals.approve({ repo: 'acme/site', number: 81, by: atlas.id });
+  await assert.rejects(
+    api.request('POST', '/prs/merge', { need: need.id, pr: 81 }),
+    (error) => {
+      assert.match(error.message, /GitHub 403/);
+      assert.match(error.message, /Resource not accessible by personal access token/);
+      assert.match(error.message, /Contents: read and write/);
+      return true;
+    },
+  );
+  assert.equal(api.needs.get(need.id).closed, undefined, 'a refused merge leaves the need open');
+  assert.notEqual((await api.request('GET', `/needs/${need.id}`)).status, 'done', 'the need view is not done either');
+  assert.equal(api.prApprovals.has('acme/site', 81), true, 'the approval is kept, so the button can be retried');
   dispose();
 });
 
@@ -4272,5 +4310,101 @@ test('notifications: an approval and a bot’s answer reach a subscribed phone, 
   } finally {
     env.dispose();
     relay.close();
+  }
+});
+
+// --- issue #113: the `/` menu of a Bots chat composer -------------------------------------------
+
+/** The Harness commands registry stand-in: an argued command and a bare one, each execute recorded. */
+function fakeCommands() {
+  const calls = [];
+  const state = { throwOn: '' };
+  const defs = {
+    goal: { name: 'goal', description: 'Set or view the goal for a long-running task', input: { hint: '[<objective>]' } },
+    compact: { name: 'compact', description: 'Compact older conversation history' },
+  };
+  return {
+    calls,
+    state,
+    list: () => Object.values(defs).map((d) => ({ name: d.name, description: d.description, ...(d.input ? { input: d.input } : {}) })),
+    find: (_agent, name) => defs[name],
+    execute: async (agent, line, attachments) => {
+      calls.push({ sessionId: agent.session.id, line, attachments });
+      const name = /^\/([a-z0-9_-]+)/.exec(line)[1];
+      // As the real registry does: a failed handler (or an aborted signal) settles by throwing.
+      if (state.throwOn === name) throw new Error('boom');
+      return { commandId: `c-${calls.length}`, result: name === 'goal' ? { kind: 'success', text: `goal set: ${line.slice(6).trim()}` } : { kind: 'success' } };
+    },
+  };
+}
+
+test('issue #113: the `/` menu lists the commands and skills a bot conversation can use', async () => {
+  const commands = fakeCommands();
+  const env = boot({ services: { commands } });
+  const { api } = env;
+  try {
+    api.store.save({ name: 'Forge', bio: 'Engineer', skills: [{ name: 'deploy', description: 'Ship the release', enabled: true }, { name: 'off-skill', description: 'Off', enabled: false }] });
+    const forge = api.store.find('forge');
+    await api.userSend(forge, 'Hello');
+    // A bot with no conversation yet: only the Bots own /new line, no Harness commands.
+    const fresh = api.store.save({ name: 'Scout' });
+    assert.deepEqual((await api.request('GET', `/__dsh_bots/slash?id=${fresh.id}`)).items.map((i) => i.name), ['new']);
+    const view = await api.request('GET', `/__dsh_bots/slash?id=${forge.id}`);
+    assert.equal(view.ok, true);
+    const names = view.items.map((i) => `${i.kind}:${i.name}`);
+    assert.ok(names.includes('command:goal'), names.join(','));
+    assert.ok(names.includes('command:compact'));
+    assert.ok(names.includes('command:new'));
+    assert.equal(view.items.find((i) => i.name === 'goal').hint, '[<objective>]');
+    assert.deepEqual(view.items.filter((i) => i.kind === 'skill').map((i) => i.name), ['deploy'], 'enabled skills only');
+    assert.deepEqual((await api.request('GET', `/__dsh_bots/slash?id=${forge.id}&q=goal`)).items.map((i) => i.name), ['goal']);
+    assert.equal((await api.request('GET', `/__dsh_bots/slash?id=missing`)).ok, false);
+    assert.equal(commands.calls.length, 0, 'listing runs nothing');
+  } finally {
+    env.dispose();
+  }
+});
+
+test('issue #113: a `/command` line from the Bots chat runs the command instead of a model prompt', async () => {
+  const commands = fakeCommands();
+  const env = boot({ services: { commands } });
+  const { api, h } = env;
+  try {
+    const atlas = api.store.find('atlas');
+    const sid = await api.userSend(atlas, 'Hello');
+    const agent = h.agentsById.get(sid);
+    agent.inbox.nextTurn.length = 0;
+    agent.deliveries.length = 0;
+    const before = api.store.messages({ bot: atlas.id }).length;
+
+    await api.userSend(atlas, '/goal Ship the release');
+    assert.equal(commands.calls.length, 1);
+    assert.equal(commands.calls[0].line, '/goal Ship the release');
+    assert.deepEqual(commands.calls[0].attachments, []);
+    assert.equal(agent.deliveries.length, 0, 'not sent to the model');
+    const added = api.store.messages({ bot: atlas.id }).slice(before);
+    assert.equal(added[0].kind, 'user');
+    assert.equal(added[0].text, '/goal Ship the release');
+    assert.equal(added[1].kind, 'reply');
+    assert.equal(added[1].text, 'goal set: Ship the release');
+
+    // A bare command runs too; an unknown /word stays an ordinary message to the model.
+    await api.userSend(atlas, '/compact');
+    assert.equal(commands.calls.length, 2);
+    assert.equal(agent.deliveries.length, 0);
+    await api.userSend(atlas, '/my-skill do the thing');
+    assert.equal(commands.calls.length, 2, 'not a command');
+    assert.equal(agent.deliveries.length, 1, 'a skill line goes to the model as before');
+
+    // A command that throws (its handler failed, or the signal aborted): the chat says so, never ✓.
+    commands.state.throwOn = 'compact';
+    const beforeFail = api.store.messages({ bot: atlas.id }).length;
+    await api.userSend(atlas, '/compact');
+    const failedMsgs = api.store.messages({ bot: atlas.id }).slice(beforeFail);
+    assert.equal(failedMsgs[1].kind, 'reply');
+    assert.equal(failedMsgs[1].text, '/compact failed');
+    assert.doesNotMatch(failedMsgs[1].text, /✓/);
+  } finally {
+    env.dispose();
   }
 });

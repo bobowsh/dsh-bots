@@ -6,6 +6,11 @@ Bots 每个版本改了什么、升级后要做什么，新版本在前。有新
 
 ## 未发布
 
+- **「通过审核」合并 PR 需要 GitHub Issues 令牌的 Contents：读写权限。** 服务端合并调用 GitHub 的合并接口，
+  只开了 Issues：读写的细粒度令牌会被 GitHub 拒绝：403 `Resource not accessible by personal access token`。
+  给这个令牌加上 **Contents：读写**（Repository permissions）即可；报错现在会带上 GitHub 的原话和缺的权限，
+  不再只说 `GitHub 403`。被拒的合并不会改动需求与审批，补好权限后再点同一个按钮就行。
+
 - **项目面板只显示需求卡；审核与合并都放进需求页，不再单独做 PR Tab。** 选一个项目，顶部项目信息仍然紧凑；
   下面只列归在这个项目下的需求卡。某个需求关联的 PR（PR 正文用 `closes #编号` 关掉需求上链接的 issue）
   经小明审核通过后，需求卡上显示「待审核」，左侧导航「项目」旁的数字也换成「待审核 PR 数量」。

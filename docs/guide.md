@@ -699,6 +699,8 @@ Slack 走 Socket Mode：由 Harness 主动连到 Slack，电脑不需要公网�
 - 评论用的是令牌所属的账号，最好用一个专门的机器人账号。它自己的评论（以及带 `<!-- dsh-bots -->` 标记的内容）不会被当成新消息读回来。
 - **GitHub Enterprise**：仓库写成地址（`https://github.example.com/owner/repo`），令牌在那台服务器上生成。应用会连那台服务器的 API
   （`/api/v3`；GHE.com 是 `api.<名字>.ghe.com`）。一个应用只连一台服务器，另一台就再添加一次。项目的 **GitHub 仓库** 也填这个地址。
+- **在需求页「通过审核」合并 PR**：合并也用这个令牌，GitHub 要求它另外有 **Contents：读写** 权限（只开 Issues：读写时点
+  「通过审核」会报 `GitHub 403: Resource not accessible by personal access token`）。在细粒度令牌的 Repository permissions 里补上。
 
 ## 原理
 
