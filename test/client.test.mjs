@@ -7377,6 +7377,52 @@ test('need detail: a PR awaiting the dispatcher’s review has no 通过审核 b
   });
 });
 
+test('need detail: a report’s handed-over files show as cards and preview in the right pane, and so does what was delivered', async () => {
+  const file = { path: '/work/result.md', name: 'result.md', sessionId: 'ticket-tworking1', seq: 12, index: 0, description: 'what I checked' };
+  const savedReports = NEED_DETAIL.nworking1.reports;
+  const savedResults = NEED_DETAIL.ndone0001.results;
+  NEED_DETAIL.nworking1.reports = [{ ...savedReports[0], files: [file] }, savedReports[1]];
+  NEED_DETAIL.ndone0001.results = [{ ...savedResults[0], files: [file] }];
+  try {
+    const reads = [];
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext({ services: { remote: { workspaceFiles: { readBytes: async (sid, path, options, signal) => { reads.push([sid, path]); assert.ok(signal instanceof AbortSignal); return { ok: true, value: { data: new TextEncoder().encode('# result'), eof: true } }; } } } } });
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) { hooks.rewind(); tree = panel({}); await flush(); }
+      hooks.rewind(); tree = panel({}); return tree;
+    };
+    findAll(tree, (n) => n.props['data-dsh-bots-needs-entry'])[0].props.onClick();
+    await rerender();
+    click(tree, 'data-dsh-bots-need', 'nworking1');
+    await rerender();
+    const detail = () => findAll(tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1')[0];
+    const card = () => findAll(detail(), (n) => n.props['data-dsh-bots-delivered-file'] === 'result.md')[0];
+    assert.ok(card(), 'the report shows the file its worker handed over');
+    assert.match(collect(card()).join(' '), /what I checked/);
+    findAll(detail(), (n) => n.props['data-dsh-bots-delivered-preview'] === 'result.md')[0].props.onClick();
+    await rerender();
+    const pane = () => findAll(tree, (n) => n.props['data-dsh-bots-preview-pane'] !== undefined)[0];
+    assert.ok(pane(), 'the file opens in the preview pane beside the page');
+    assert.match(collect(pane()).join(' '), /result\.md/);
+    assert.deepEqual(reads, [['ticket-tworking1', '/work/result.md']]);
+    // What was delivered shows the same file card.
+    click(tree, 'data-dsh-bots-needs-back');
+    await rerender();
+    click(tree, 'data-dsh-bots-need', 'ndone0001');
+    await rerender();
+    const delivered = () => findAll(tree, (n) => n.props['data-dsh-bots-need-detail'] === 'ndone0001')[0];
+    assert.equal(findAll(delivered(), (n) => n.props['data-dsh-bots-delivered-file'] === 'result.md').length, 1, 'the delivered result shows its file');
+    hooks.runCleanups();
+  } finally {
+    NEED_DETAIL.nworking1.reports = savedReports;
+    NEED_DETAIL.ndone0001.results = savedResults;
+  }
+});
+
 /** Like openView, but the GET /needs list returns `items`, so rendered card order can be asserted. */
 async function openViewWithNeeds(attr, items) {
   const { exports, hooks } = await loadClient();
