@@ -8710,6 +8710,35 @@ test('issue #113: Escape closes the `/` menu, and a `/` inside a word or a URL i
   }
 });
 
+test('issue #113: after Escape a fresh `/` opens the menu again, and a new query re-arms it', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    const menu = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length;
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(menu(), 1);
+    box().props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+    await v.rerender();
+    assert.equal(menu(), 0, 'Escape closes it');
+    // Typing a new query re-arms the menu.
+    box().props.onChange({ target: { value: '/g', selectionStart: 2 } });
+    await v.rerender(2);
+    assert.equal(menu(), 1, 'a new query re-arms the menu');
+    box().props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+    await v.rerender();
+    assert.equal(menu(), 0);
+    // Clearing the draft and typing a fresh `/` opens it again (the dismissed token is gone).
+    box().props.onChange({ target: { value: '' } });
+    await v.rerender(2);
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(3);
+    assert.equal(menu(), 1, 'a fresh / opens the menu again');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
 test('issue #94: a task the Host says does not exist (HTTP 200 + ok:false, as serveJson answers) keeps the "not available" words, with no retry button', async () => {
   const v = await mountTaskDetail('tquestion', (base) => (url, init) => {
     if (String(url) === '/__dsh_bots/tickets/tquestion' && init?.method !== 'POST') {

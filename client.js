@@ -3424,7 +3424,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [caret, setCaret] = useState(null);
       const [slashItems, setSlashItems] = useState(null);
       const [slashIndex, setSlashIndex] = useState(0);
-      const [slashClosedAt, setSlashClosedAt] = useState(null);
+      const [slashClosed, setSlashClosed] = useState('');
       // The suggestions in an empty chat can fill the draft from outside the composer.
       useEffect(() => {
         if (!draftRef) return;
@@ -3451,7 +3451,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const slashLive = slashToken && slashToken.leading ? slashToken : null;
       const slashList = slashLive ? slashMatches(slashItems ?? [], slashLive.query) : [];
       const slashAt = slashList.length ? ((slashIndex % slashList.length) + slashList.length) % slashList.length : 0;
-      const slashOpen = Boolean(slashLive && slashList.length > 0 && slashLive.start !== slashClosedAt);
+      const slashOpen = Boolean(slashLive && slashList.length > 0 && `${slashLive.start}:${slashLive.query}` !== slashClosed);
       useEffect(() => {
         if (!slashId || !slashLive || slashItems !== null) return undefined;
         let live = true;
@@ -3528,8 +3528,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             'aria-label': kind === 'ticket' ? t('taskMessageLabel') : kind === 'need' ? t('needMessageLabel') : undefined,
             placeholder,
             onChange: (e) => {
-              setText(e.target.value);
-              setCaret(typeof e.target.selectionStart === 'number' ? e.target.selectionStart : e.target.value.length);
+              const v = e.target.value;
+              const pos = typeof e.target.selectionStart === 'number' ? e.target.selectionStart : v.length;
+              setText(v);
+              setCaret(pos);
+              // A dismissed menu re-arms once its token is gone; a new query re-arms by the key itself.
+              if (slashClosed !== '' && !(slashId ? slashTokenAt(v, pos) : null)) setSlashClosed('');
             },
             onSelect: (e) => {
               const p = e?.currentTarget?.selectionStart;
@@ -3555,7 +3559,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 }
                 if (e.key === 'Escape') {
                   e.stopPropagation?.();
-                  setSlashClosedAt(slashLive.start);
+                  setSlashClosed(`${slashLive.start}:${slashLive.query}`);
                   return;
                 }
               }
