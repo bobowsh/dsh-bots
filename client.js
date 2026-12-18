@@ -6854,10 +6854,22 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setList(live.current);
         for (const row of rows) {
           const settle = (patch) => setList((l) => l.map((a) => (a.key === row.key ? { ...a, ...patch } : a)));
+          // A refused image used to leave only the "无法发送" badge, its reason hidden in a tooltip.
+          // Say why in a toast and leave a line in the console too, so a broken image service (e.g.
+          // the runtime's sharp module missing) is not a dead end (issue #102).
+          const refused = (reason) => {
+            settle({ status: 'error', reason });
+            toast?.(t('imageRefusedReason', { reason: str(reason).split('\n')[0].trim().slice(0, 200) }), 'error');
+            try {
+              console.warn('[dsh-bots] image:', reason);
+            } catch {
+              // A console that cannot log leaves the toast.
+            }
+          };
           readDataUrl(row.file)
             .then((data) => postJson('images', { mediaType: row.file.type, data, name: row.name }))
-            .then((r) => settle(r?.ok && r.image && typeof r.image.id === 'string' ? { status: 'ready', image: r.image } : { status: 'error', reason: str(r?.reason) || t('imageFailed') }))
-            .catch((e) => settle({ status: 'error', reason: str(e?.message) || t('imageFailed') }));
+            .then((r) => (r?.ok && r.image && typeof r.image.id === 'string' ? settle({ status: 'ready', image: r.image }) : refused(str(r?.reason) || t('imageFailed'))))
+            .catch((e) => refused(str(e?.message) || t('imageFailed')));
         }
         return true;
       };
@@ -13510,6 +13522,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         removeImage: 'Remove this image',
         imageFailed: 'The image could not be stored',
         imageRefused: 'Not sent',
+        imageRefusedReason: 'The image could not be sent: {reason}',
         imagesMax: 'A message takes at most {n} images',
         attachFile: 'Reference a file',
         shotTip: 'Take a screenshot (left-click: keep the window · right-click: hide it while capturing)',
@@ -14996,6 +15009,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         removeImage: '移除这张图片',
         imageFailed: '图片没能保存',
         imageRefused: '无法发送',
+        imageRefusedReason: '图片无法发送：{reason}',
         imagesMax: '一条消息最多带 {n} 张图片',
         attachFile: '引用文件',
         shotTip: '截图（左键保留窗口 · 右键截图时隐藏窗口）',
