@@ -618,18 +618,16 @@ test('the client registers its tool views, the panel, the badges and /bots', asy
     ['sidebar.panellist', 'bots'],
     ['main', 'bots'],
     // The task page's embedded Conversation (#41): the panel declares a session-scope child slot,
-    // that slot's body renders the host's conversation.content, and the composer chain shields it.
+    // and that slot's body renders the host's conversation.content (the native composer included).
     ['bots.ticket.embed', undefined],
-    ['conversation.composer', undefined],
     ['conversation.session.header.utilities', 'bots'],
     ['sidebar.session.row.leading', 'bots'],
   ]);
   const panelEntry = seen.slots.find((s) => s.options.name === 'main');
   assert.deepEqual(panelEntry.options.children, { 'bots.ticket.embed': { kind: 'single', scope: 'session' } }, 'the panel asks for the session seat');
-  const shield = seen.slots.find((s) => s.options.name === 'conversation.composer');
-  assert.equal(shield.options.priority, -20);
-  assert.equal(typeof shield.options.select, 'function');
-  assert.equal(shield.options.select({ sessionId: 'not-embedded' }), null);
+  // #111: no `conversation.composer` chain entry is registered, so the embedded Conversation keeps
+  // Harness's own composer bar — the input box and the line under it (token speed, context, cache hit).
+  assert.equal(seen.slots.find((s) => s.options.name === 'conversation.composer'), undefined);
   const embedBody = seen.slots.find((s) => s.options.name === 'bots.ticket.embed');
   assert.equal(typeof embedBody.component, 'function');
   const icon = seen.slots.find((s) => s.options.name === 'sidebar.panellist');
@@ -4208,16 +4206,15 @@ function embedSeats(seen, { session = { blank: false, running: true } } = {}) {
   return { props, calls };
 }
 
-test('tasks: 展开过程 embeds the task\'s own conversation read-only when the host hands the panel its seats', async () => {
+test('tasks: 展开过程 embeds the task\'s own conversation with the native composer when the host hands the panel its seats', async () => {
   const sessions = fakeSessionController();
   // The panel is the panel on screen (that is when an embedded view can exist at all).
-  let shownPanelId = 'bots';
+  const shownPanelId = 'bots';
   const layout = { selectPanel: () => {}, panelInfo: { getSnapshot: () => ({ activePanelId: shownPanelId }) } };
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext({ services: { sessions, layout } });
   exports.apply(ctx);
   mockFetch();
-  const shield = seen.slots.find((s) => s.options.name === 'conversation.composer');
   const panel = seen.slots.find((s) => s.options.name === 'main').component;
   const { props: seats, calls } = embedSeats(seen);
   let tree = await renderSettled(panel, seats, hooks);
@@ -4233,7 +4230,6 @@ test('tasks: 展开过程 embeds the task\'s own conversation read-only when the
   };
   // Nothing is retained before the view is opened.
   assert.deepEqual(sessions.calls, []);
-  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null, 'no shield while nothing is embedded');
   click(tree, 'data-dsh-bots-tasks-entry');
   await rerender();
   click(tree, 'data-dsh-bots-task', 'tworking1');
@@ -4256,18 +4252,12 @@ test('tasks: 展开过程 embeds the task\'s own conversation read-only when the
   assert.equal(typeof built.options.slots.views, 'function');
   // The step timeline gave way to the live view (not shown beside it).
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process']).length, 0);
-  // The read-only shield elects a stand-in for this Session's composer while the view holds it.
-  assert.deepEqual(shield.options.select({ sessionId: 'ticket-tworking1' }), { reason: 'embedded' });
-  assert.equal(shield.options.select({ sessionId: 'another-session' }), null);
-  // It is scoped to the panel being on screen: with a conversation in the main window instead, the
-  // main window's composer is left alone.
-  shownPanelId = null;
-  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null);
-  shownPanelId = 'bots';
-  // Closing the view releases the hold and drops the shield.
+  // No `conversation.composer` chain entry (#111): the embedded Conversation keeps the host's
+  // native composer bar, so the line under its input (token speed, context, cache hit) renders too.
+  assert.equal(seen.slots.find((s) => s.options.name === 'conversation.composer'), undefined);
+  // Closing the view releases the hold.
   hooks.runCleanups();
   assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
-  assert.equal(shield.options.select({ sessionId: 'ticket-tworking1' }), null);
 });
 
 test('tasks: 展开过程 falls back to the step timeline when the host cannot retain the Session', async () => {
@@ -4360,14 +4350,15 @@ test('the embedded conversation shim: a blank Session reads as hero, an opening 
   assert.equal(missing.props['data-dsh-bots-embed-unavailable'], true);
 });
 
-test('the CSS composer shield only ever applies inside the embedded view', () => {
+test('#111: the embedded view no longer hides the composer — the native composer bar renders in it', () => {
   const start = source.indexOf('const CSS = `');
   const css = source.slice(start, source.indexOf('\n`,', start));
-  assert.match(css, /\[data-dsh-bots-embed\] \[data-chain-overlay-fallback="conversation\.composer"\]\{display:none!important\}/);
-  // Nothing hides a composer outside an embedded view.
-  const hiding = css.split('\n').filter((line) => /conversation\.composer/.test(line) && /display\s*:\s*none/.test(line));
-  assert.equal(hiding.length, 1);
-  assert.ok(hiding[0].startsWith('[data-dsh-bots-embed]'), hiding[0]);
+  // No rule hides a composer bar: the embedded Conversation shows Harness's own composer.
+  const hiding = css.split('\n').filter((line) => /conversation\.composer|chain-overlay-fallback/.test(line) && /display\s*:\s*none/.test(line));
+  assert.equal(hiding.length, 0);
+  // And the old read-only stand-in is gone from the client source.
+  assert.doesNotMatch(source, /data-dsh-bots-embed-readonly/);
+  assert.doesNotMatch(source, /taskEmbedReadonly/);
 });
 
 test('tasks: a task without a Session offers no process entry (there is nothing to unfold)', async () => {
@@ -6789,7 +6780,7 @@ test('chat: the activity line above the composer unfolds the run behind it (thin
   );
 });
 
-test('chat: unfolded with the session seats, the run is the native read-only Conversation — the task page\'s own body', async () => {
+test('chat: unfolded with the session seats, the run is the native Conversation — the task page\'s own body', async () => {
   const now = Date.now();
   const home = { kind: 'tool', tool: 'bash', detail: 'npm test', startedAt: now - 65_000, stepAt: now - 42_000, steps: 3 };
   const RUN = { ok: true, bot: 'bot-a', running: true, turn: 7, facts: { steps: 3 }, items: [{ kind: 'tool', name: 'bash', detail: 'npm test', args: '{}', key: 's1.0', turn: 7, step: 1 }], count: 1 };
@@ -6826,7 +6817,7 @@ test('chat: unfolded with the session seats, the run is the native read-only Con
     const [body] = findAll(tree, (n) => n.props['data-dsh-bots-run'] === 'bot-a');
     assert.ok(body, 'the run unfolded');
     assert.equal(findAll(body, (n) => n.props['data-dsh-bots-process']).length, 0, 'no step timeline beside the conversation');
-    // The chat's own Session is the one retained, read-only, under the task page's own source.
+    // The chat's own Session is the one retained, under the task page's own source.
     assert.deepEqual(sessions.calls.map((c) => [c.kind, c.sessionId, c.source]), [['retain', 'sess-a', 'botsTaskView']]);
     // Leaving the view gives the hold back: being on the chat does not keep the Session alive.
     hooks.runCleanups();
