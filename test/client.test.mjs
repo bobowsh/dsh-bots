@@ -3478,6 +3478,90 @@ test('settings: topics and memory controls save as one patch', async () => {
   v.hooks.runCleanups();
 });
 
+test('issue #119: Bots settings no longer carries the export / import section', async () => {
+  const v = await openView('data-dsh-bots-settings');
+  const text = collect(v.tree).join(' ');
+  assert.match(text, /Bots settings/);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-export-bot']).length, 0);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-export']).length, 0);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-file']).length, 0);
+  assert.doesNotMatch(text, /Export \/ import/);
+  v.hooks.runCleanups();
+});
+
+test('issue #119: the dispatcher group header menu carries export / import, and export downloads the chosen bot', async () => {
+  await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
+    const v = await mountPanel();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-desk-menu']).length, 1);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-desk-menu'])[0].props.style.opacity, 1, 'the menu button stays visible (not hover-only)');
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    const items = findAll(v.tree, (n) => n.props.role === 'menuitem');
+    assert.deepEqual(items.map((n) => collect(n).join(' ')), ['Export bot…', 'Import bot…']);
+    items[0].props.onClick();
+    await v.rerender(3);
+    // The dialog carries the controls that used to sit in Bots settings.
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-export-bot']).length, 1);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-file']).length, 1);
+    const exportBtn = () => findAll(v.tree, (n) => n.props['data-dsh-bots-export'])[0];
+    assert.equal(exportBtn().props.disabled, true, 'no bot chosen, no export');
+    findAll(v.tree, (n) => n.props['data-dsh-bots-export-bot'])[0].props.onChange({ target: { value: 'bot-b' } });
+    await v.rerender(1);
+    click(v.tree, 'data-dsh-bots-export-tickets');
+    await v.rerender(1);
+    const plain = globalThis.fetch;
+    const gets = [];
+    globalThis.fetch = async (url, init) => {
+      const path = String(url);
+      if (path.startsWith('/__dsh_bots/export?')) { gets.push(path); return { ok: true, json: async () => ({ ok: true, bot: { handle: 'bot-b', name: 'Bob' } }) }; }
+      return plain(url, init);
+    };
+    const savedDoc = globalThis.document;
+    const savedUrl = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    const clicked = [];
+    globalThis.document = { createElement: () => ({ click() { clicked.push(this.download); }, remove() {} }), body: { appendChild() {} } };
+    URL.createObjectURL = () => 'blob:export';
+    URL.revokeObjectURL = () => {};
+    try {
+      exportBtn().props.onClick();
+      await flush();
+      await flush();
+      assert.deepEqual(gets, ['/__dsh_bots/export?bot=bot-b&tickets=1']);
+      assert.deepEqual(clicked, ['bot-b-bot.json']);
+    } finally {
+      globalThis.fetch = plain;
+      if (savedDoc === undefined) delete globalThis.document; else globalThis.document = savedDoc;
+      URL.createObjectURL = savedUrl.create;
+      URL.revokeObjectURL = savedUrl.revoke;
+    }
+    v.hooks.runCleanups();
+  });
+});
+
+test('issue #119: the dispatcher group header menu also opens the import dialog and posts the package', async () => {
+  await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
+    const v = await mountPanel();
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Import bot'))[0].props.onClick();
+    await v.rerender(3);
+    const importBtn = () => findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0];
+    assert.equal(importBtn().props.disabled, true);
+    const pkg = { v: 1, bot: { handle: 'newbie', name: 'Newbie' } };
+    const file = { name: 'newbie-bot.json', text: async () => JSON.stringify(pkg) };
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import-file'])[0].props.onChange({ target: { files: [file] } });
+    await v.rerender(1);
+    assert.equal(importBtn().props.disabled, false);
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import-strategy'])[0].props.onChange({ target: { value: 'copy' } });
+    await v.rerender(1);
+    importBtn().props.onClick();
+    await flush();
+    await flush();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/import')).body, { pkg, strategy: 'copy' });
+    v.hooks.runCleanups();
+  });
+});
+
 test('chat: a topic divider and a new-topic button; the profile groups models and offers model sources', async () => {
   MESSAGES.push({ id: 'm4', from: 'system', to: 'bot-a', text: 'context', at: Date.now(), kind: 'topic' });
   BOTS[0].topic = { startedAt: Date.now() - 60_000, tasks: 2, context: 12_000 };

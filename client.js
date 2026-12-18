@@ -1675,7 +1675,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         inlineBadge ? null : badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
     };
-    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, onImportOld, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {}, prPending = 0 }) {
+    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, onImportOld, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {}, prPending = 0, onExportImport }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
       // The two the person asked to see apart: To do cards (no task yet) and cards under way.
       const needsTodo = Number(needCounts?.todo) || 0;
@@ -1691,6 +1691,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const lang = langOf(t);
       const [q, setQ] = useState('');
       const [menu, setMenu] = useState(false);
+      // The dispatcher group header's own menu: export / import a bot (issue #119).
+      const [deskMenu, setDeskMenu] = useState(false);
       const needle = q.trim().toLowerCase();
       const shown = bots
         .filter((b) => !needle || [b.name, b.handle, b.bio].some((s) => str(s).toLowerCase().includes(needle)))
@@ -1832,7 +1834,28 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                           // A team's name, description and colour are yours to change (Bots 0.17).
                           g.team && onEditTeam ? h('button', { type: 'button', className: 'dshb-groupedit', 'data-dsh-bots-team-edit': g.id, title: t('editTeam'), 'aria-label': t('editTeam'), onClick: () => onEditTeam(g.id) }, Icon.edit(12)) : null,
                         )
-                      : h('div', { style: headStyle }, label),
+                      : h(
+                          'div',
+                          { style: { ...headStyle, position: 'relative' } },
+                          label,
+                          // The dispatcher group header's menu: export / import a bot (issue #119).
+                          g.id === 'desk' && onExportImport
+                            ? h(
+                                'span',
+                                { key: 'x', style: { position: 'relative', display: 'inline-flex', flex: 'none' } },
+                                h('button', { type: 'button', className: 'dshb-groupedit', style: { opacity: 1 }, 'data-dsh-bots-desk-menu': true, title: t('setExportImport'), 'aria-label': t('setExportImport'), 'aria-haspopup': true, 'aria-expanded': deskMenu, onClick: () => setDeskMenu((v) => !v) }, Icon.dots(14)),
+                                deskMenu
+                                  ? h(Menu, {
+                                      onClose: () => setDeskMenu(false),
+                                      items: [
+                                        { id: 'export', label: t('exportBotMenu'), icon: Icon.download(13), run: () => onExportImport('export') },
+                                        { id: 'import', label: t('importBotMenu'), icon: Icon.upload(13), run: () => onExportImport('import') },
+                                      ],
+                                    })
+                                  : null,
+                              )
+                            : null,
+                        ),
                     rows.map(row),
                   );
                 })
@@ -11636,12 +11659,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     function SettingsModal({ t, catalog, bots = [], onClose, toast }) {
       const [form, setForm] = useState(null);
       const [busy, setBusy] = useState(false);
-      const [exportBot, setExportBot] = useState('');
-      const [withTickets, setWithTickets] = useState(false);
-      const [withNeeds, setWithNeeds] = useState(false);
-      const [strategy, setStrategy] = useState('merge');
-      const [file, setFile] = useState(null);
-      const fileRef = useRef(null);
       useEffect(() => {
         void getJson('settings').then((r) => r?.settings && setForm({ ...r.settings, tickets: { ...TICKET_DEFAULTS, ...(r.settings.tickets ?? {}) }, display: { botMessages: 'line', ...(r.settings.display ?? {}) } }));
       }, []);
@@ -11659,43 +11676,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               onClose();
             } else toast(r?.reason || t('saveFailed'), 'error');
           })
-          .finally(() => setBusy(false));
-      };
-      const doExport = () => {
-        setBusy(true);
-        const q = `bot=${encodeURIComponent(exportBot)}${withTickets ? '&tickets=1' : ''}${withNeeds ? '&needs=1' : ''}`;
-        getJson(`export?${q}`)
-          .then((pkg) => {
-            if (!pkg || pkg.ok === false) { toast(pkg?.reason || t('exportFailed'), 'error'); return; }
-            const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `${pkg.bot.handle}-bot.json`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-            toast(t('exported', { name: pkg.bot.name }));
-          })
-          .catch(() => toast(t('exportFailed'), 'error'))
-          .finally(() => setBusy(false));
-      };
-      const doImport = () => {
-        if (!file) return;
-        setBusy(true);
-        file.text()
-          .then((raw) => JSON.parse(raw))
-          .then((pkg) => postJson('import', { pkg, strategy }))
-          .then((r) => {
-            if (!r?.ok) { toast(r?.reason || t('importBotFailed'), 'error'); return; }
-            toast(t('imported', { name: r.bot?.name ?? '' }));
-            setFile(null);
-            if (fileRef.current) fileRef.current.value = '';
-            void refreshState();
-            onClose();
-          })
-          .catch((e) => toast(e?.message || t('importBotFailed'), 'error'))
           .finally(() => setBusy(false));
       };
       const row = (label, hint, control) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } }, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600, fontSize: SMALL } }, label), hint ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 2 } }, hint) : null), control);
@@ -11768,40 +11748,102 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 row(t('setDream'), t('setDreamHint'), h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } }, h(Input, { type: 'time', value: form.memory.dreamTime, disabled: !form.memory.dream, onChange: (e) => set('memory', { dreamTime: e.target.value }), style: { width: 136 } }), h(Switch, { on: form.memory.dream, onChange: (v) => set('memory', { dream: v }), title: t('setDream'), 'data-dsh-bots-setting': 'dream' }))),
               ),
               h(PhoneSection, { key: 'phone', t, toast, row }),
-              h(
-                Section,
-                { key: 'export', title: t('setExportImport') },
-                row(
-                  t('setExportBot'),
-                  t('setExportBotHint'),
-                  h(
-                    'select',
-                    { className: 'dshb-input', value: exportBot, style: { width: 230 }, onChange: (e) => setExportBot(e.target.value), 'data-dsh-bots-export-bot': true },
-                    h('option', { value: '' }, t('chooseBot')),
-                    bots.map((b) => h('option', { key: b.id, value: b.id }, `@${b.handle} — ${b.name}`)),
-                  ),
-                ),
-                row(t('setExportTickets'), t('setExportTicketsHint'), h(Switch, { on: withTickets, onChange: setWithTickets, title: t('setExportTickets'), 'data-dsh-bots-export-tickets': true })),
-                row(t('setExportNeeds'), t('setExportNeedsHint'), h(Switch, { on: withNeeds, onChange: setWithNeeds, title: t('setExportNeeds'), 'data-dsh-bots-export-needs': true })),
-                h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 4 } }, t('importHint')),
-                h(
-                  'div',
-                  { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginTop: 8 } },
-                  h(Btn, { size: 'sm', disabled: !exportBot || busy, onClick: doExport, 'data-dsh-bots-export': true }, t('exportBot')),
-                  h('input', { type: 'file', accept: '.json,application/json', ref: fileRef, style: { display: 'none' }, 'data-dsh-bots-import-file': true, onChange: (e) => setFile(e.target.files?.[0] ?? null) }),
-                  h(Btn, { size: 'sm', kind: 'ghost', onClick: () => fileRef.current?.click(), 'data-dsh-bots-choose-file': true }, t('chooseFile')),
-                  h('span', { style: { fontSize: TINY, color: C.faint } }, file ? file.name : t('noFile')),
-                  h(
-                    'select',
-                    { className: 'dshb-input', value: strategy, style: { width: 130 }, onChange: (e) => setStrategy(e.target.value), 'data-dsh-bots-import-strategy': true, title: t('conflict') },
-                    h('option', { value: 'merge' }, t('importMerge')),
-                    h('option', { value: 'overwrite' }, t('importOverwrite')),
-                    h('option', { value: 'copy' }, t('importCopy')),
-                  ),
-                  h(Btn, { size: 'sm', disabled: !file || busy, onClick: doImport, 'data-dsh-bots-import': true }, t('importBot')),
-                ),
-              ),
             ],
+      );
+    }
+
+    /**
+     * Export one bot (with its memory) as a JSON package, or import such a package (issue #119).
+     * It opens from the rail's dispatcher group header menu, not from Bots settings any more.
+     */
+    function ExportImportModal({ t, bots = [], toast, onClose }) {
+      const [busy, setBusy] = useState(false);
+      const [exportBot, setExportBot] = useState('');
+      const [withTickets, setWithTickets] = useState(false);
+      const [withNeeds, setWithNeeds] = useState(false);
+      const [strategy, setStrategy] = useState('merge');
+      const [file, setFile] = useState(null);
+      const fileRef = useRef(null);
+      const row = (label, hint, control) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } }, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600, fontSize: SMALL } }, label), hint ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 2 } }, hint) : null), control);
+      const doExport = () => {
+        setBusy(true);
+        const q = `bot=${encodeURIComponent(exportBot)}${withTickets ? '&tickets=1' : ''}${withNeeds ? '&needs=1' : ''}`;
+        getJson(`export?${q}`)
+          .then((pkg) => {
+            if (!pkg || pkg.ok === false) { toast(pkg?.reason || t('exportFailed'), 'error'); return; }
+            const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `${pkg.bot.handle}-bot.json`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            toast(t('exported', { name: pkg.bot.name }));
+          })
+          .catch(() => toast(t('exportFailed'), 'error'))
+          .finally(() => setBusy(false));
+      };
+      const doImport = () => {
+        if (!file) return;
+        setBusy(true);
+        file.text()
+          .then((raw) => JSON.parse(raw))
+          .then((pkg) => postJson('import', { pkg, strategy }))
+          .then((r) => {
+            if (!r?.ok) { toast(r?.reason || t('importBotFailed'), 'error'); return; }
+            toast(t('imported', { name: r.bot?.name ?? '' }));
+            setFile(null);
+            if (fileRef.current) fileRef.current.value = '';
+            void refreshState();
+            onClose();
+          })
+          .catch((e) => toast(e?.message || t('importBotFailed'), 'error'))
+          .finally(() => setBusy(false));
+      };
+      return h(
+        Modal,
+        { title: t('setExportImport'), onClose, width: 560, closeLabel: t('close') },
+        [
+          h(
+            Section,
+            { key: 'export', title: t('exportTitle') },
+            row(
+              t('setExportBot'),
+              t('setExportBotHint'),
+              h(
+                'select',
+                { className: 'dshb-input', value: exportBot, style: { width: 230 }, onChange: (e) => setExportBot(e.target.value), 'data-dsh-bots-export-bot': true },
+                h('option', { value: '' }, t('chooseBot')),
+                bots.map((b) => h('option', { key: b.id, value: b.id }, `@${b.handle} — ${b.name}`)),
+              ),
+            ),
+            row(t('setExportTickets'), t('setExportTicketsHint'), h(Switch, { on: withTickets, onChange: setWithTickets, title: t('setExportTickets'), 'data-dsh-bots-export-tickets': true })),
+            row(t('setExportNeeds'), t('setExportNeedsHint'), h(Switch, { on: withNeeds, onChange: setWithNeeds, title: t('setExportNeeds'), 'data-dsh-bots-export-needs': true })),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h(Btn, { size: 'sm', disabled: !exportBot || busy, onClick: doExport, 'data-dsh-bots-export': true }, t('exportBot'))),
+          ),
+          h(
+            Section,
+            { key: 'import', title: t('importTitle') },
+            h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5 } }, t('importHint')),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('input', { type: 'file', accept: '.json,application/json', ref: fileRef, style: { display: 'none' }, 'data-dsh-bots-import-file': true, onChange: (e) => setFile(e.target.files?.[0] ?? null) }),
+              h(Btn, { size: 'sm', kind: 'ghost', onClick: () => fileRef.current?.click(), 'data-dsh-bots-choose-file': true }, t('chooseFile')),
+              h('span', { style: { fontSize: TINY, color: C.faint } }, file ? file.name : t('noFile')),
+              h(
+                'select',
+                { className: 'dshb-input', value: strategy, style: { width: 130 }, onChange: (e) => setStrategy(e.target.value), 'data-dsh-bots-import-strategy': true, title: t('conflict') },
+                h('option', { value: 'merge' }, t('importMerge')),
+                h('option', { value: 'overwrite' }, t('importOverwrite')),
+                h('option', { value: 'copy' }, t('importCopy')),
+              ),
+              h(Btn, { size: 'sm', disabled: !file || busy, onClick: doImport, 'data-dsh-bots-import': true }, t('importBot')),
+            ),
+          ),
+        ],
       );
     }
 
@@ -12984,6 +13026,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [teamEdit, setTeamEdit] = useState(null); // {id} a team whose name, description and colour are edited; {} a new one (Bots 0.17)
       const [importOld, setImportOld] = useState(false); // the new-bot menu's 「导入 bot」 (issue #90)
       const [settings, setSettings] = useState(false);
+      const [exportImport, setExportImport] = useState(null); // the dispatcher group header's export / import menu (issue #119)
       const [preview, setPreview] = useState(null);
       const [ticketId, setTicketId] = useState(null); // the task shown in the Tasks view
       const [needId, setNeedId] = useState(null); // the request shown in the Requests view
@@ -13144,6 +13187,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           },
           needCounts: s.state?.needs ?? {},
           prPending,
+          onExportImport: (mode) => setExportImport(mode),
         }),
         h(
           'div',
@@ -13208,6 +13252,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           : null,
         hire ? h(HireModal, { t, lang, hire, setHire, toast: showToast, catalog, onDone: openBotTab, onOpenBot: openBotTab, onOpenApps: openApps }) : null,
         settings ? h(SettingsModal, { t, catalog, bots, toast: showToast, onClose: () => setSettings(false) }) : null,
+        exportImport ? h(ExportImportModal, { key: 'exportImport', t, bots, toast: showToast, onClose: () => setExportImport(null) }) : null,
         teamEdit ? h(TeamEditModal, { key: teamEdit.id ?? 'new', t, lang, id: teamEdit.id ?? '', toast: showToast, onClose: () => setTeamEdit(null) }) : null,
         importOld
           ? h(LegacyImportModal, {
@@ -14885,6 +14930,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setDream: 'Consolidate every day',
         setDreamHint: 'Merges repeated notes, drops stale ones and writes the team’s daily digest.',
         setExportImport: 'Export / import',
+        exportTitle: 'Export bot',
+        importTitle: 'Import bot',
+        exportBotMenu: 'Export bot…',
+        importBotMenu: 'Import bot…',
         setExportBot: 'Bot',
         setExportBotHint: 'Download one bot with its memory as a JSON package.',
         setExportTickets: 'Include tasks',
@@ -16362,6 +16411,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setDream: '每天整理一次',
         setDreamHint: '合并重复的笔记、删掉过时的，并写团队每日摘要。',
         setExportImport: '导出 / 导入',
+        exportTitle: '导出 Bot',
+        importTitle: '导入 Bot',
+        exportBotMenu: '导出 bot…',
+        importBotMenu: '导入 bot…',
         setExportBot: 'Bot',
         setExportBotHint: '把一个 bot 连同它的记忆下载成 JSON 包。',
         setExportTickets: '包含任务',
