@@ -17214,6 +17214,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           return openPanel();
         };
         /**
+         * Fold Harness's left sidebar away when the Bots view shows (#104). Its frame carries the
+         * `data-sidebar-collapsed` flag while the sidebar is collapsed (a closed rail or a shut drawer);
+         * a sidebar already collapsed, or a layout without the toggle, is left alone.
+         */
+        const foldSidebar = (layout) => {
+          try {
+            if (typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+            if (document.querySelector('[data-sidebar-collapsed]') !== null) return;
+            if (typeof layout?.toggleSidebar !== 'function') return;
+            layout.toggleSidebar();
+          } catch {
+            // The sidebar belongs to Harness; a layout without the toggle is simply left alone.
+          }
+        };
+        /**
          * A new topic archives the bot's last conversation, and when that is the conversation behind the
          * panel Harness closes the panel to show nothing (PLAN-0.10 §2.4). Closed within a moment of a
          * topic starting (from here, or one the Host started: the state's `rotatedAt`), it comes back.
@@ -17239,6 +17254,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             const now = v && typeof v === 'object' && 'activePanelId' in v ? v.activePanelId : shownPanel();
             const was = last;
             last = now;
+            // Showing the Bots view folds Harness's left sidebar away (#104). Deferred a tick so the
+            // frame has applied the change: a narrow drawer the layout already closed reads as
+            // collapsed and is left alone. On the way in only — reopening the sidebar while the
+            // Bots view stays up is the person's call; and only if the Bots view is still the one
+            // on screen when the tick lands.
+            if (was !== PANEL_ID && now === PANEL_ID) later(() => { if (shownPanel() === PANEL_ID) foldSidebar(layout); }, 0);
             if (was !== PANEL_ID || now !== null) return;
             const at = Date.now();
             if (at - (Number(store.rotatingAt) || 0) < ROTATE_WINDOW_MS) return void bringBack(store.lastChat);

@@ -6880,6 +6880,87 @@ test('threads: Harness closing the panel over a new topic opens it again; closin
   x.hooks.runCleanups();
 });
 
+test('threads: showing the Bots view folds Harness\'s left sidebar away (#104)', async () => {
+  // Harness's frame carries data-sidebar-collapsed while its sidebar is closed; toggleSidebar flips it.
+  const layoutWith = (st0 = {}) => {
+    const subs = new Set();
+    const st = { activePanelId: null, collapsed: false, toggles: 0, ...st0 };
+    const l = {
+      st,
+      selectPanel(id) { st.activePanelId = id; l.notify(); },
+      toggleSidebar() { st.toggles += 1; st.collapsed = !st.collapsed; },
+      notify() { for (const fn of [...subs]) fn({ activePanelId: st.activePanelId }); },
+      panelInfo: { getSnapshot: () => ({ activePanelId: st.activePanelId }), subscribe(fn) { subs.add(fn); return () => subs.delete(fn); } },
+    };
+    return l;
+  };
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  let shown = null; // the sidebar state the frame draws
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { querySelector: (sel) => (sel === '[data-sidebar-collapsed]' ? (shown?.st.collapsed ? {} : null) : null) },
+  });
+  const mount = async (layout) => {
+    const { exports } = await loadClient();
+    const { ctx } = fakeContext({ services: { layout } });
+    exports.apply(ctx);
+  };
+  try {
+    // Entering the Bots view folds the open sidebar once.
+    const a = layoutWith();
+    shown = a;
+    await mount(a);
+    a.selectPanel('bots');
+    await flush();
+    assert.equal(a.st.toggles, 1);
+    assert.equal(a.st.collapsed, true);
+    // Reopening it while the Bots view stays up is left alone, and so is leaving the view.
+    a.st.collapsed = false;
+    a.notify();
+    await flush();
+    assert.equal(a.st.toggles, 1, 'a still-Bots change does not fold again');
+    a.selectPanel(null);
+    await flush();
+    assert.equal(a.st.toggles, 1, 'leaving the view leaves the sidebar');
+    a.selectPanel('plugins');
+    await flush();
+    assert.equal(a.st.toggles, 1, 'another panel does not fold the sidebar');
+    // Already collapsed — a closed rail, or a narrow drawer the layout closed with the panel — stays put.
+    const b = layoutWith({ collapsed: true });
+    shown = b;
+    await mount(b);
+    b.selectPanel('bots');
+    await flush();
+    assert.equal(b.st.toggles, 0);
+    const c = layoutWith();
+    c.selectPanel = (id) => { c.st.activePanelId = id; if (id === 'bots') c.st.collapsed = true; c.notify(); };
+    shown = c;
+    await mount(c);
+    c.selectPanel('bots');
+    await flush();
+    assert.equal(c.st.toggles, 0, 'a sidebar the layout collapsed itself is left alone');
+    // Leaving the Bots view before the deferred tick lands folds nothing.
+    const e = layoutWith();
+    shown = e;
+    await mount(e);
+    e.selectPanel('bots');
+    e.selectPanel(null);
+    await flush();
+    assert.equal(e.st.toggles, 0, 'a Bots view already left does not fold the sidebar');
+    // A layout without the toggle (an older Harness) is no error.
+    const d = layoutWith();
+    delete d.toggleSidebar;
+    shown = d;
+    await mount(d);
+    d.selectPanel('bots');
+    await flush();
+    assert.equal(d.st.collapsed, false);
+  } finally {
+    if (old) Object.defineProperty(globalThis, 'document', old);
+    else delete globalThis.document;
+  }
+});
+
 test('threads: every new word has English and Chinese', async () => {
   const { exports } = await loadClient();
   const { ctx, seen } = fakeContext();
