@@ -4236,6 +4236,12 @@ test('0.22: a task hands its files over with its report: the person sees them wh
   // A download finds it on the task's report too.
   const f = view.reports[1].files[0];
   assert.equal((await fetchRaw(api.serveDelivered, `/__dsh_bots/delivered/${encodeURIComponent(f.sessionId)}/${f.seq}/${f.index}`)).status, 200);
+  // The request's own view carries the same files on its report rounds and on what was delivered.
+  const nv = await api.request('GET', `/needs/${r.need.id}`);
+  assert.deepEqual(nv.reports.map((x) => [x.status, (x.files ?? []).map((f) => [f.name, f.description ?? ''])]), [['progress', []], ['done', [['发布清单.md', ''], ['notes.txt', 'what I checked']]]]);
+  assert.deepEqual(nv.results.map((x) => (x.files ?? []).map((f) => f.name)), [['发布清单.md', 'notes.txt']]);
+  const nf = nv.reports[1].files[0];
+  assert.equal((await fetchRaw(api.serveDelivered, `/__dsh_bots/delivered/${encodeURIComponent(nf.sessionId)}/${nf.seq}/${nf.index}`)).status, 200);
   env.dispose();
 });
 

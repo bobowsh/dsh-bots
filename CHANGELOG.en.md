@@ -7,6 +7,10 @@ version is out ([Updates](docs/guide.en.md#updates)).
 
 ## Unreleased
 
+- **A request's Reports show the files a task handed over, previewable in the right pane.** The Reports and What was
+  delivered sections of a need now show the delivered files as cards, like a task's Reports: click one to preview it
+  in the pane beside the page, or open or download it with its own app.
+
 - **通过审核 needs a GitHub token with Contents: read and write.** Merging a PR through the server calls GitHub's merge
   endpoint, which the fine-grained token of the GitHub Issues app could not do with Issues: read and write alone: GitHub
   answered 403 `Resource not accessible by personal access token`. Give that token **Contents: read and write**

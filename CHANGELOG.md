@@ -6,6 +6,9 @@ Bots 每个版本改了什么、升级后要做什么，新版本在前。有新
 
 ## 未发布
 
+- **需求页的「汇报」也显示产物和证据，可点开在右侧边栏预览。** 需求的「汇报」和「交付的结果」里，任务汇报时交出的文件
+  现在和任务页的「汇报」一样显示成文件卡片：点一下在右侧边栏预览，也能用本机应用打开或下载。
+
 - **「通过审核」合并 PR 需要 GitHub Issues 令牌的 Contents：读写权限。** 服务端合并调用 GitHub 的合并接口，
   只开了 Issues：读写的细粒度令牌会被 GitHub 拒绝：403 `Resource not accessible by personal access token`。
   给这个令牌加上 **Contents：读写**（Repository permissions）即可；报错现在会带上 GitHub 的原话和缺的权限，

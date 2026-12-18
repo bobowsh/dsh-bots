@@ -3328,10 +3328,10 @@ export function apply(ctx, config, deps = {}) {
     const list = needTasks(n);
     // Issue #69: all report rounds live only on the detail view — the 5-second board poll must not carry them.
     const reports = list
-      .flatMap((t) => t.reports.map((r) => ({ at: r.at, botId: t.botId, ticket: t.id, status: r.status, text: clip(String(r.text ?? ''), 4000).text })))
+      .flatMap((t) => t.reports.map((r) => ({ at: r.at, botId: t.botId, ticket: t.id, status: r.status, text: clip(String(r.text ?? ''), 4000).text, ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}) })))
       .sort((a, b) => a.at - b.at);
     const results = list
-      .flatMap((t) => t.reports.filter((r) => r.status === 'done').map((r) => ({ at: r.at, botId: t.botId, ticket: t.id, text: clip(String(r.text ?? ''), 4000).text })))
+      .flatMap((t) => t.reports.filter((r) => r.status === 'done').map((r) => ({ at: r.at, botId: t.botId, ticket: t.id, text: clip(String(r.text ?? ''), 4000).text, ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}) })))
       .sort((a, b) => a.at - b.at);
     return {
       ...needRow(n),
