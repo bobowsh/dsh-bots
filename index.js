@@ -7989,10 +7989,13 @@ export function apply(ctx, config, deps = {}) {
     'prs/pending': {
       get: async () => {
         // Only projects with a repo and a configured token can have PRs; each repo is cached.
-        const rows = await Promise.all(projects.list().map((p) => (p.repo ? projectPrs(p) : null)));
+        const all = projects.list();
+        const rows = await Promise.all(all.map((p) => (p.repo ? projectPrs(p) : null)));
         const pending = rows.reduce((n, r) => n + (r?.pending ?? 0), 0);
         const approved = rows.reduce((n, r) => n + (r?.approved ?? 0), 0);
-        return { pending, approved };
+        // Issue #108: by project too, so each row of the project list shows its own 待审核 count.
+        const byProject = Object.fromEntries(all.map((p, i) => [p.id, { pending: rows[i]?.pending ?? 0, approved: rows[i]?.approved ?? 0 }]));
+        return { pending, approved, byProject };
       },
     },
     // Issue #69 rewrite: a need's 通过审核 merges the PR that closes its issue. The token stays here;

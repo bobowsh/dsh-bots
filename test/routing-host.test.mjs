@@ -3746,6 +3746,8 @@ test('projects: the PR list and the rail’s 待审核 count read the project re
   const before = called.length;
   const summary = await api.request('GET', '/prs/pending');
   assert.deepEqual([summary.pending, summary.approved], [1, 1]);
+  // Issue #108: the same answer says, per project, how many PRs await review.
+  assert.deepEqual(summary.byProject[project.id], { pending: 1, approved: 1 });
   assert.equal(called.length, before, 'the second read uses the cache');
   dispose();
 });
