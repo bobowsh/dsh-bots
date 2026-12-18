@@ -158,6 +158,13 @@ widths. The Harness sidebar stays as you left it.
   the rest show in the main chat, marked **Not sent to a topic**. A reply to Feishu / Lark brings the files themselves
   (pictures as images, other files as attachments; see [Feishu / Lark](#feishu--lark)); other chat apps get only the
   words, and the cards show in the Bots panel.
+- **Review and revise in Outputs.** Toggle **Outputs** at the top right of the chat or in the header of a thread, task
+  or request history. The list shows files in the loaded history, latest delivery first, once per source session
+  and path. With more than five files you can search paths and descriptions. Click an image to toggle actual size.
+  Right-click a file or use **…** to copy its path, reference it or ask for changes. Select text in a Markdown or
+  plain-text preview and choose **Revise selection** to append it to the original draft with a file reference.
+  Review and send when ready. A new delivery of the same path in the same session offers to reload the file.
+  Use Refresh for edits made on disk. A relative path with an unknown source folder cannot cross sessions.
 - **Reply to any message.** Hover over a message and click **Reply**: it is quoted above the box (**×** or Esc drops
   it), and what you send answers it. The bot answers in a conversation of its own, **forked from its conversation at
   that message**: it sees that message and everything before it, and nothing the main chat said after it. So when
@@ -188,6 +195,49 @@ widths. The Harness sidebar stays as you left it.
   does it ask for their reports back and answer you itself.
 - A thread quiet for a day leaves the Harness sidebar; a new reply brings it back, and the thread goes on where it was.
 
+### Local interactive artifacts
+
+**Apps → Added → Open Artifacts** is a global switch, on by default for new and upgraded installations.
+Bots are instructed to deliver downloadable files unless you expressly request an interactive artifact or a revision.
+You can request both. Turning it off preserves existing artifacts for when you turn it back on. File previews,
+downloads and separately configured external services keep working.
+
+On Desktop or local Web, choose **Outputs → Create interactive artifact** at the top right of the chat, describe what you want and send.
+You can also ask a bot directly. Open the card beside chat, use the clock to inspect earlier versions or
+choose **Ask for changes** to reference the current artifact in the draft. All bots, including the dispatcher, can use this plugin subject to existing file permissions.
+
+No app setup, server address, account or agent token is required. Bots starts its local Open Agent Artifacts engine
+on demand. Each artifact is self-contained HTML (up to 512 KiB, inline CSS and JS). The team shares the library
+under `$DSH_HOME/bots/artifacts`. Bots with the corresponding permissions can work on an artifact by id.
+Deleting a chat does not remove the artifact. Never include credentials. Storage and viewing are local;
+generation and revisions still send the prompt and any content the bot reads to the configured model.
+
+Use the local DSH Web listener on the same computer. OAA 0.7.0 ships native modules for macOS and Linux on
+arm64 and x64. Hosts without the module or with a restrictive native code policy can still use static HTML.
+Local previews are unavailable on mobile and in remote browsers.
+
+### Optional external Open Agent Artifacts server
+
+Local files keep their existing preview behavior, including scriptless HTML. For interactive pages and versions you
+can optionally connect [Open Agent Artifacts](https://github.com/kadaliao/open-agent-artifacts) (OAA).
+Adding the app does not upload existing files.
+
+1. Set `OAA_PUBLIC_URL` to the server origin, e.g. `https://studio.example.org`. Add the exact origin of the DSH Web
+   client (scheme, host and port) to `OAA_ALLOWED_ORIGINS`. Use separate trusted origins, preferably two HTTPS
+   subdomains of the same site.
+2. Create a dedicated OAA agent with access to the relevant pages and write permission to publish. Add **Open Agent
+   Artifacts** under **Apps**, enter the server origin without `/mcp` and the agent token, and connect the bot.
+   Use separate agents and connections if each author should have an identity of its own.
+3. Ask the bot to publish an interactive page to OAA and reply with a titled link in the form
+   `https://studio.example.org/p/<id>`. Publishing sends the page to that server. Creating a public share is separate.
+4. Click the card in a reply or in **Outputs**. The clock switches versions; **Live** returns to the latest page.
+   Switching versions reloads the embedded page and can discard unsaved input. **Reference page** and **Ask for
+   changes** stage a link in the current draft, including the selected version. Read the latest version before editing.
+
+The frame and version list use your browser's OAA login, never the agent token. If necessary, open the page externally
+and sign in. Check the allowed origins and third-party cookie policy if it only works outside Bots. No automatic SSO.
+Version switching applies to artifacts; documents and databases use their own native views.
+
 ## The board: every request as a card, filed under projects
 
 A **task** is a bot's view: one piece of work it took on. A **request** is yours: one thing you want. A request often
@@ -202,7 +252,7 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   researches North American pricing"). Tasks for the same request count toward it, and what you add later joins it.
   When the dispatcher did not restate one, the title is your own words, and the page says so.
 - **Its column comes from its tasks**: **To do** (filed for later, nobody took it yet), **In progress** (with how many
-  tasks are done and the latest word), **Waiting for you** (a task asks you something or cannot go on, or the work did not get done)
+  tasks are done and the latest word), **Waiting for you** (a task asks you something, waits for you to allow a tool, or cannot go on, or the work did not get done)
   and **Done**. Dropped cards fold away below. A follow-up reopens the task, and the card is in progress again. The
   first three columns show the latest change on top; Done, the dropped cards (and **Archived**) show the card finished
   last on top, and its tasks archived or a new title after that do not move it. You
@@ -213,7 +263,7 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   for it count toward the card. Given to one teammate, it goes straight to that bot as a task, opened on the
   dispatcher's behalf: the card shows in the dispatcher's chat with the bot's answers under it, a reply to it goes to
   the task, and the dispatcher is told without being woken. **Add to To do** keeps it for later; **Start** on the
-  card's page (or a drag) hands it out then. Paste or drop screenshots into the card, or pick files of this computer
+  card's page (or a drag) hands it out then, to the bot you chose. Paste or drop screenshots into the card, or pick files of this computer
   (the project's folder first, the dispatcher's without one; files are named by path, not copied): they go out with it
   whenever it starts, to the dispatcher, who passes them on, or straight to the teammate. If a file is moved or
   deleted before a card in To do starts, the card stays there and says which; take it off on the card's page.
@@ -435,7 +485,8 @@ A bot works in ordinary Harness conversations, so everything Harness can do, a b
 
 - **Abilities**: web search, files, running commands and code, Office documents, image generation,
   sub-agents and workflows, handing over files… switched per bot on its Profile tab (a reviewer bot
-  that cannot run commands, for instance). In a team of more than one bot, the dispatcher has no Harness sub-agents or
+  that cannot run commands, for instance). A new bot has every one on except **Manage Harness plugins** (marked
+  **Use with care**), which you turn on when it needs it. In a team of more than one bot, the dispatcher has no Harness sub-agents or
   workflows: work in parallel goes to teammates, so the panel shows it as their tasks (even when a skill says to start
   sub-agents). The other bots keep them.
 - **Skills**:
@@ -552,7 +603,7 @@ A bot's own conversation is a **topic**. A new topic is a fresh conversation (th
 bot's scheduled tasks move along); what the bot knows carries over in its memory. A new topic starts:
 
 - when you send `/new` (or `/clear`, `/新话题`) in the panel or from a chat app — text after it goes to the
-  new topic — or click **New topic** under the composer;
+  new topic — or click **New topic** at the top right of the chat;
 - by itself before the next request, after **6 hours** of quiet, or once the conversation's prompt reached
   **128K tokens** (Settings; 0 turns either off). A big conversation is never cut while a teammate's
   answer may still be coming.
@@ -1047,7 +1098,8 @@ on its card under **Apps**.
 
 The plugin checks whether a newer version of itself is out once when Harness starts (or the window
 reloads), and again each time you open the Bots panel; opening it again within a minute reuses the
-answer, and nothing checks in the background. The check goes through Harness's own plugin manager, the
+answer. When the window comes back to the front and the last check is an hour old, it checks again, so a
+window left open for days still hears of a new version; nothing runs on a timer. The check goes through Harness's own plugin manager, the
 same check as the Versions section in **Plugins**, and asks the npm registry only about this package.
 A newer version shows as **Update** at the right end of Bots's row in the left sidebar (a dot on its
 icon while the sidebar is folded; the same spot says when an update is running or has failed), and as
