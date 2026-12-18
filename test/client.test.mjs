@@ -4077,8 +4077,8 @@ test('tasks: the detail shows who, where from, the reports and usage; each actio
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-fact'] === 'from').length, 0, 'no source row');
   assert.doesNotMatch(collect(tree).join(' '), /Telegram · Kada/, 'nor its words');
   assert.match(text, /Draw two logo options/);
-  // One time-ordered timeline: the person's additions ("note") sit between the reports.
-  assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-bots-report-item']).map((n) => n.props['data-dsh-bots-report-item']), ['progress', 'note', 'note', 'question']);
+  // One time-ordered timeline, newest first: the person's additions ("note") sit between the reports.
+  assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-bots-report-item']).map((n) => n.props['data-dsh-bots-report-item']), ['question', 'note', 'note', 'progress']);
   assert.ok(findAll(tree, (n) => n.type === 'strong' && collect(n).join('') === 'Blue').length === 1);
   // Usage: the Host's totals, and the number of runs.
   const tile = (attr) => collect(findAll(tree, (n) => n.props['data-dsh-bots-tile'] === attr)[0]).join(' ');
@@ -4196,11 +4196,11 @@ test('tasks: the detail shows the project, the person\'s additions in the timeli
   assert.match(projectFact('project-name'), /One-person company/);
   assert.match(projectFact('project-dir'), /\/Users\/me\/opc/);
   assert.match(projectFact('project-branch'), /main/);
-  // The reports timeline is time-ordered; the person's additions appear as "note" entries, the one
-  // that led to the question sitting just above it. The newest entry is last and marked latest.
+  // The reports timeline is newest first; the person's additions appear as "note" entries, the one
+  // that led to the question sitting just below it. The newest entry is first and marked latest.
   const items = findAll(tree, (n) => n.props['data-dsh-bots-report-item']);
-  assert.deepEqual(items.map((n) => n.props['data-dsh-bots-report-item']), ['progress', 'note', 'note', 'question']);
-  assert.equal(items.at(-1).props['data-latest'], 'true');
+  assert.deepEqual(items.map((n) => n.props['data-dsh-bots-report-item']), ['question', 'note', 'note', 'progress']);
+  assert.equal(items[0].props['data-latest'], 'true');
   assert.match(collect(tree).join(' '), /Also make it square\./);
   assert.match(collect(tree).join(' '), /Blue, please/);
   // Neither the old "your message" block nor a separate "supplements" block is rendered.
@@ -4982,7 +4982,7 @@ test('requests: everything said about a request shows beside its page, oldest fi
   w.hooks.runCleanups();
 });
 
-test('tasks: the timeline reads oldest first, the newest report reads in full and older ones fold; related tasks open their own conversations; a card\'s task keeps the message in the dispatcher\'s chat', async () => {
+test('tasks: the timeline reads newest first, the newest report reads in full and older ones fold; related tasks open their own conversations; a card\'s task keeps the message in the dispatcher\'s chat', async () => {
   const saved = TICKET_DETAIL.tquestion;
   const lines = (word) => Array.from({ length: 20 }, (_, i) => `${word} ${i + 1}`).join('\n');
   TICKET_DETAIL.tquestion = {
@@ -4999,12 +4999,12 @@ test('tasks: the timeline reads oldest first, the newest report reads in full an
     click(v.tree, 'data-dsh-bots-task', 'tquestion');
     await v.rerender();
     const items = findAll(v.tree, (n) => n.props['data-dsh-bots-report-item']);
-    assert.deepEqual(items.map((n) => [n.props['data-dsh-bots-report-item'], n.props['data-latest']]), [['progress', undefined], ['question', 'true']]);
+    assert.deepEqual(items.map((n) => [n.props['data-dsh-bots-report-item'], n.props['data-latest']]), [['question', 'true'], ['progress', undefined]]);
     const folded = (n) => findAll(n, (x) => x.props['data-dsh-bots-folded'] === 'true').length;
-    assert.equal(folded(items[1]), 0, 'the newest reads in full');
-    assert.match(collect(items[1]).join(' '), /Latest line 20 Show less/);
-    assert.equal(folded(items[0]), 1, 'an older one folds');
-    assert.match(collect(items[0]).join(' '), /Show more/);
+    assert.equal(folded(items[0]), 0, 'the newest reads in full');
+    assert.match(collect(items[0]).join(' '), /Latest line 20 Show less/);
+    assert.equal(folded(items[1]), 1, 'an older one folds');
+    assert.match(collect(items[1]).join(' '), /Show more/);
     // The parent and the sub-task: each opens its own conversation from beside its card.
     click(v.tree, 'data-dsh-bots-task-open', 'tworking1');
     click(v.tree, 'data-dsh-bots-task-open', 'tqueued01');
