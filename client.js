@@ -5299,6 +5299,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     function ProjectsView({ t, bots, primaryId, env, toast, onOpenNeed, onOpenTask, onChanged }) {
       const { data, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       const projects = projectRows(data);
+      // Issue #108: how many PRs of each project await review (待审核); the same aggregate the rail tile uses.
+      const { data: prSummary } = useJson('prs/pending', STATE_POLL_MS * 6);
+      const prPendingOf = (id) => Number(prSummary?.byProject?.[id]?.pending) || 0;
       const [selectedId, setSelectedId] = useState(null);
       const [editing, setEditing] = useState(null); // null, {} for a new one, or the project being changed
       const [newNeedFor, setNewNeedFor] = useState(null); // the project id whose new-need form is open (issue #66)
@@ -5430,6 +5433,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, p.name),
                     h('span', { className: p.dir ? 'dshb-mono' : '', style: { fontSize: TINY, color: C.faint, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, [p.dir || t('projectNoDir'), p.repo ? `GitHub ${p.repo}` : ''].filter(Boolean).join(' · ')),
                   ),
+                  // Issue #108: how many PRs of this project await review (待审核).
+                  prPendingOf(p.id) > 0
+                    ? h('span', { style: { alignSelf: 'center', display: 'inline-flex', flex: 'none' } }, h(NeedCountChip, { kind: 'todo', n: prPendingOf(p.id), label: t('projectsPrPendingHint', { n: prPendingOf(p.id) }), attr: 'data-dsh-bots-project-pr-pending' }))
+                    : null,
                 ),
               ),
             ),
@@ -5488,6 +5495,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const { data: prdata } = useJson(`prs?project=${encodeURIComponent(project.id)}`, STATE_POLL_MS);
       // Defensive: keep only this project's cards (the Host filters, but an older answer must not leak another's).
       const needs = needRows(ndata).filter((n) => n.projectId === project.id).sort(byCardNumber);
+      // Issue #108: a click picks one status group, as the board's own status filter does.
+      const [needStatus, setNeedStatus] = useState('');
+      const needStatusCount = (id) => (id ? needs.filter((n) => needGroupOf(n) === id).length : needs.length);
+      const shownNeeds = needStatus ? needs.filter((n) => needGroupOf(n) === needStatus) : needs;
       // Issue #69: PRs are only read to mark the needs whose issue they close as 待审核 — no PR tab.
       const prs = (Array.isArray(prdata?.items) ? prdata.items : []).filter((r) => r && Number(r.number) > 0);
       // Compact: label and value share a line, wrapping only when there is no room, instead of one row per field.
@@ -5540,20 +5551,36 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needs.length
           ? h(
               'div',
-              { 'data-dsh-bots-project-needs': needs.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
-              needs.map((n) => {
-                const pr = needPr(n, prs);
-                return h(
+              { 'data-dsh-bots-project-need-status-tools': true, style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              BOARD_STATUS_FILTERS.map((f) =>
+                h(
                   'button',
-                  { key: n.id, type: 'button', className: 'dshb-row', 'data-dsh-bots-project-need': n.id, onClick: () => onOpenNeed?.(n.id), style: { alignItems: 'center', padding: '8px 10px' } },
-                  h(CardRef, { text: n.ref }),
-                  h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, n.title),
-                  pr?.atlasApproved ? h(Badge, { color: C.warn, 'data-dsh-bots-need-pending-review': n.id, title: t('needPendingReviewHint') }, t('needPendingReview')) : null,
-                  h(NeedChip, { t, row: n }),
-                  h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
-                );
-              }),
+                  { key: f.id || 'all', type: 'button', className: 'dshb-chip', 'data-dsh-bots-project-need-status': f.id || 'all', 'data-active': needStatus === f.id, onClick: () => setNeedStatus(f.id), style: { flex: 'none' } },
+                  t(`boardStatus_${f.key}`),
+                  h('span', { 'data-dsh-bots-project-need-status-count': needStatusCount(f.id), style: { color: C.faint } }, needStatusCount(f.id)),
+                ),
+              ),
             )
+          : null,
+        needs.length
+          ? shownNeeds.length
+            ? h(
+                'div',
+                { 'data-dsh-bots-project-needs': needs.length, 'data-shown': shownNeeds.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
+                shownNeeds.map((n) => {
+                  const pr = needPr(n, prs);
+                  return h(
+                    'button',
+                    { key: n.id, type: 'button', className: 'dshb-row', 'data-dsh-bots-project-need': n.id, onClick: () => onOpenNeed?.(n.id), style: { alignItems: 'center', padding: '8px 10px' } },
+                    h(CardRef, { text: n.ref }),
+                    h('span', { style: { flex: 1, minWidth: 0, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, n.title),
+                    pr?.atlasApproved ? h(Badge, { color: C.warn, 'data-dsh-bots-need-pending-review': n.id, title: t('needPendingReviewHint') }, t('needPendingReview')) : null,
+                    h(NeedChip, { t, row: n }),
+                    h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
+                  );
+                }),
+              )
+            : h('div', { 'data-dsh-bots-project-needs-none': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('boardNoMatches'))
           : h('div', { 'data-dsh-bots-project-needs-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectNeedsEmpty')),
       );
     }

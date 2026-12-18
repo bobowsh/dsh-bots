@@ -538,7 +538,7 @@ function mockFetch(posts = []) {
     if (path.startsWith('/__dsh_bots/needs')) return { ok: true, json: async () => ({ items: STATE.needRows ?? NEEDS, next_offset: null }) };
     if (path.startsWith('/__dsh_bots/projects')) return { ok: true, json: async () => ({ items: PROJECTS }) };
     // Issue #69: the projects panel's PR tab and the rail's 待审批 count. Tests can override via STATE.
-    if (path.startsWith('/__dsh_bots/prs/pending')) return { ok: true, json: async () => ({ pending: STATE.prPending ?? 0, approved: STATE.prApproved ?? 0 }) };
+    if (path.startsWith('/__dsh_bots/prs/pending')) return { ok: true, json: async () => ({ pending: STATE.prPending ?? 0, approved: STATE.prApproved ?? 0, byProject: STATE.prByProject ?? {} }) };
     if (path.startsWith('/__dsh_bots/prs')) {
       const q = new URL(path, 'http://x').searchParams;
       if (q.get('project') !== 'pjopc00001') return { ok: true, json: async () => ({ items: [], approved: 0, pending: 0, reason: 'no-project' }) };
@@ -7279,6 +7279,64 @@ test('projects view: 待审核 shows only on a need whose issue is closed by a d
     const badges = findAll(v.tree, (n) => n.props['data-dsh-bots-need-pending-review']);
     assert.deepEqual(badges.map((n) => n.props['data-dsh-bots-need-pending-review']), ['nworking1'], 'only the approved PR’s need is 待审核');
     assert.match(collect(badges[0]).join(''), /Awaiting approval/);
+    v.hooks.runCleanups();
+  });
+});
+
+test('projects view: each row of the project list shows how many of its PRs await review', async () => {
+  await withTaskState({ state: { prByProject: { pjopc00001: { pending: 2, approved: 1 } } } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const row = findAll(v.tree, (n) => n.props['data-dsh-bots-project'] === 'pjopc00001')[0];
+    const chip = findAll(row, (n) => n.props['data-dsh-bots-project-pr-pending'] !== undefined)[0];
+    assert.ok(chip, 'the 待审核 count is on the project list row');
+    assert.equal(chip.props['data-dsh-bots-project-pr-pending'], 2);
+    assert.equal(collect(chip).join(''), '2');
+    assert.match(chip.props.title, /2 PRs awaiting approval/);
+    v.hooks.runCleanups();
+  });
+  // Zero: no chip, the row is as it was.
+  await withTaskState({ state: { prByProject: { pjopc00001: { pending: 0, approved: 0 } } } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const row = findAll(v.tree, (n) => n.props['data-dsh-bots-project'] === 'pjopc00001')[0];
+    assert.equal(findAll(row, (n) => n.props['data-dsh-bots-project-pr-pending'] !== undefined).length, 0);
+    v.hooks.runCleanups();
+  });
+});
+
+test('projects view: the need list narrows to one status on a click, each chip carrying its count', async () => {
+  const rows = [
+    { ...NEEDS[1] }, // nworking1, OPC-1, working
+    { ...NEEDS[4] }, // ntodo0001, OPC-2, todo
+    { id: 'nwaitx01', title: 'Waiting one', ref: 'OPC-5', projectId: 'pjopc00001', number: 5, status: 'waiting', done: 0, total: 1, bots: ['bot-b'], createdAt: 1, updatedAt: 1 },
+    { id: 'ndonex01', title: 'Done one', ref: 'OPC-6', projectId: 'pjopc00001', number: 6, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: 1, updatedAt: 1 },
+  ];
+  await withTaskState({ state: { needRows: rows } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const chip = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-project-need-status'] === id)[0];
+    const listed = () => findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']);
+    const count = (id) => findAll(chip(id), (n) => n.props['data-dsh-bots-project-need-status-count'] !== undefined)[0].props['data-dsh-bots-project-need-status-count'];
+    assert.equal(chip('all').props['data-active'], true, 'no status picked at first');
+    assert.deepEqual(listed().sort(), ['ndonex01', 'nworking1', 'ntodo0001', 'nwaitx01'].sort());
+    assert.deepEqual([count('all'), count('todo'), count('working'), count('needs'), count('done'), count('stopped')], [4, 1, 1, 1, 1, 0]);
+    // Pick In progress: only OPC-1 is left and the chip is active.
+    click(v.tree, 'data-dsh-bots-project-need-status', 'working');
+    await v.rerender();
+    assert.deepEqual(listed(), ['nworking1']);
+    assert.equal(chip('working').props['data-active'], true);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-needs'] !== undefined)[0].props['data-shown'], 1);
+    // Waiting for you maps to waiting and failed cards.
+    click(v.tree, 'data-dsh-bots-project-need-status', 'needs');
+    await v.rerender();
+    assert.deepEqual(listed(), ['nwaitx01']);
+    // 全部 puts every card back.
+    click(v.tree, 'data-dsh-bots-project-need-status', 'all');
+    await v.rerender();
+    assert.equal(listed().length, 4);
+    // A group with no card says so instead of an empty card list.
+    click(v.tree, 'data-dsh-bots-project-need-status', 'stopped');
+    await v.rerender();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).length, 0);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-project-needs-none'] !== undefined).length, 1);
     v.hooks.runCleanups();
   });
 });

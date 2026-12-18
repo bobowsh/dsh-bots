@@ -1172,7 +1172,7 @@ PrRow = { number, title, url, author, branch, draft, merged,
 | Method | Path | Body | Answer |
 |---|---|---|---|
 | GET | `prs` | `?project=<project id>` | `{ items: PrRow[], approved, pending }` for that project's repo; `pending` counts the dispatcher-approved PRs (待审核). `{}` with `reason: 'no-project' \| 'no-repo' \| 'no-token'`, or `error` when GitHub cannot be read |
-| GET | `prs/pending` | – | `{ pending, approved }`: the 待审核 PR count across every project with a repo and a configured token (used by the 项目 rail tile) |
+| GET | `prs/pending` | – | `{ pending, approved, byProject: { [projectId]: { pending, approved } } }`: the 待审核 PR count across every project with a repo and a configured token (used by the 项目 rail tile, and `byProject` by each project list row, issue #108) |
 | POST | `prs/merge` | `{ need, pr }` | The need's 通过审核: only after the dispatcher's approval, the server re-reads the open PR, checks it closes an issue linked to that need, then merges it (GitHub closes the issue), marks the need done and clears the approval. `{ ok, merged, issue, need }`. Refuses with `no such need`, `no-token`, `no-repo`, `bad PR number`, `PR is not approved by the dispatcher yet`, `PR does not close the issue linked to this need`, or `PR is not open`. The GitHub token never leaves the server. |
 
 The dispatcher approves a PR with the `bot_pr_approve` tool (`{ pr, need? , repo? }`, one of `need`/`repo` required, only
