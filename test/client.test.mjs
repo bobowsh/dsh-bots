@@ -6475,6 +6475,77 @@ test('the chat column widens by both edges at once, is remembered, and a double 
   assert.equal(saved.get('dsh-bots:width:thread'), '500', 'the panes keep their own widths');
 });
 
+test('the Tasks and Needs content column is the chat column width and follows a drag of its edge (#120)', async (t) => {
+  const key = 'dsh-bots:width:chat';
+  const saved = new Map();
+  const shim = (name, value) => {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, name, old) : delete globalThis[name]);
+  };
+  shim('localStorage', { getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v), removeItem: (k) => saved.delete(k) });
+  shim('ResizeObserver', class {
+    constructor(measure) { this.measure = measure; }
+    observe(el) { el.resize = () => this.measure([{ contentRect: { width: el.clientWidth } }]); el.resize(); }
+    disconnect() {}
+  });
+  const v = await threadsChat();
+  const CHAT = 'var(--dshb-chat-width, 880px)';
+  const content = (attr) => findAll(v.tree, (n) => n.props[attr] !== undefined)[0];
+  const column = () => findAll(v.tree, (n) => n.props.id === 'dshb-chat-column')[0];
+
+  // Default: both pages use the chat column's default width.
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender();
+  assert.equal(content('data-dsh-bots-tasks-col').props.style.maxWidth, CHAT);
+  click(v.tree, 'data-dsh-bots-needs-entry');
+  await v.rerender();
+  assert.equal(content('data-dsh-bots-needs-col').props.style.maxWidth, CHAT);
+
+  // Drag the chat's edge: both pages follow the width the chat was set to.
+  click(v.tree, 'data-dsh-bots-row', 'bot-a');
+  await v.rerender();
+  column().props.ref({ clientWidth: 1600 });
+  await v.rerender();
+  const pointer = (x) => ({ pointerId: 1, isPrimary: true, button: 0, clientX: x, currentTarget: { setPointerCapture() {} } });
+  const right = () => findAll(v.tree, (n) => n.props['data-dsh-bots-chat-edge'] === 'right')[0].props;
+  right().onPointerDown(pointer(1200));
+  right().onPointerMove(pointer(1300));
+  await v.rerender(1);
+  right().onPointerUp(pointer(1300));
+  await v.rerender(1);
+  assert.equal(saved.get(key), '1080');
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender();
+  assert.equal(content('data-dsh-bots-tasks-col').props.style.maxWidth, '1080px');
+  click(v.tree, 'data-dsh-bots-needs-entry');
+  await v.rerender();
+  assert.equal(content('data-dsh-bots-needs-col').props.style.maxWidth, '1080px');
+  v.hooks.runCleanups();
+});
+
+test('a task and a need detail page also take the chat column width (#120)', async (t) => {
+  const saved = new Map([['dsh-bots:width:chat', '1080']]);
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v), removeItem: (k) => saved.delete(k) },
+  });
+  t.after(() => old ? Object.defineProperty(globalThis, 'localStorage', old) : delete globalThis.localStorage);
+
+  const v = await openView('data-dsh-bots-tasks-entry');
+  click(v.tree, 'data-dsh-bots-task', 'tquestion');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-col'] !== undefined)[0].props.style.maxWidth, '1080px');
+  v.hooks.runCleanups();
+
+  const w = await openView('data-dsh-bots-needs-entry');
+  click(w.tree, 'data-dsh-bots-need', 'nwaiting1');
+  await w.rerender();
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-need-col'] !== undefined)[0].props.style.maxWidth, '1080px');
+  w.hooks.runCleanups();
+});
+
 for (const area of ['chat', 'thread', 'ticket']) {
   test(`IME in ${area}: editing only updates the composer and Enter sends the committed text once`, async () => {
     const v = await threadsChat();
