@@ -6627,8 +6627,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const via = v.via ?? origin.via ?? (fromPanelThread ? '' : originThread?.kind);
       const parentId = typeof v.parentId === 'string' ? v.parentId : typeof v.parent === 'string' ? v.parent : v.parent?.id;
       const children = (Array.isArray(v.children) ? v.children : []).map((c) => (typeof c === 'string' ? c : c?.id)).filter((c) => typeof c === 'string');
-      // One timeline: the worker's reports and the person's own additions on this page, oldest first,
-      // so an addition reads just before the report it led to. A note wins a tie so it stays above it.
+      // One timeline: the worker's reports and the person's own additions on this page, newest first
+      // (the latest at the top): the old oldest-first order, reversed.
       const timelineReports = (Array.isArray(v.reports) ? v.reports : []).filter((r) => r && typeof r === 'object');
       const notes = (Array.isArray(v.supplements) ? v.supplements : [])
         .filter((s) => s && typeof s === 'object' && str(s.text).trim())
@@ -6642,6 +6642,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           const nb = b.e.status === 'note' ? 0 : 1;
           return na - nb || a.i - b.i;
         })
+        .reverse()
         .map((x) => x.e);
       const runs = (Array.isArray(v.runs) ? v.runs : []).filter((r) => r && typeof r === 'object');
       // The Host's totals also count calls outside a run (the task's memory summary); else the runs' sum.
@@ -6796,11 +6797,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     'div',
                     { 'data-dsh-bots-reports': timeline.length, style: { display: 'flex', flexDirection: 'column' } },
                     timeline.map((r, i) => {
-                      // The newest (last) one is read in full; older ones fold.
-                      const last = i === timeline.length - 1;
+                      // The newest (first) one is read in full; older ones fold.
+                      const newest = i === 0;
                       return h(
                         'div',
-                        { key: `${r.at}-${i}`, 'data-dsh-bots-report-item': r.status, 'data-latest': last ? 'true' : undefined, style: { display: 'flex', gap: 10 } },
+                        { key: `${r.at}-${i}`, 'data-dsh-bots-report-item': r.status, 'data-latest': newest ? 'true' : undefined, style: { display: 'flex', gap: 10 } },
                         h(
                           'div',
                           { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', width: 12, flex: 'none', paddingTop: 6 } },
@@ -6811,7 +6812,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                           'div',
                           { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5, paddingBottom: i < timeline.length - 1 ? 14 : 0 } },
                           h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.muted } }, h(ReportChip, { t, status: r.status }), h('span', { title: fmtDate(toMs(r.at)) }, fmtClock(toMs(r.at)))),
-                          h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { key: last ? 'latest' : 'older', t, text: r.text, lines: 14, defaultOpen: last })),
+                          h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { key: newest ? 'latest' : 'older', t, text: r.text, lines: 14, defaultOpen: newest })),
                           h(DeliveredFiles, { t, files: r.files, onPreview: outputs.preview }),
                           outputs.artifact ? artifactLinks(r.text).map((page) => h(ArtifactButton, { key: page.url, page, t, open: outputs.artifact })) : null,
                         ),
