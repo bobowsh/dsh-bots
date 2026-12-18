@@ -1641,11 +1641,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const countBadgeStyle = (background) => ({ minWidth: 14, height: 15, padding: '0 3px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background, color: '#fff', fontSize: '9px', lineHeight: 1, fontWeight: 700, fontVariantNumeric: 'tabular-nums', flex: 'none' });
     const chipTitle = (kind, n, word) => `${n > 99 ? '99+' : n} 个${word ?? (kind === 'working' ? '正在开发' : '待办')}`;
     /**
-     * `showZero`: draw the chip at 0 too (the tasks tile, so its width and content do not jump as tasks move
-     * between running and queued, or all finish); otherwise nothing is drawn at 0 (the requests tile).
+     * A count of nothing has nothing to say: at 0 no chip is drawn on any tile (issue #103).
      */
-    const NeedCountChip = ({ kind, n, label, attr, showZero = false }) => {
-      if (!(n > 0) && !showZero) return null;
+    const NeedCountChip = ({ kind, n, label, attr }) => {
+      if (!(n > 0)) return null;
       const title = label ?? chipTitle(kind, n);
       return h('span', { [attr]: n, title, 'aria-label': title, style: countBadgeStyle(CHIP_COLOR[kind] ?? CHIP_COLOR.todo) }, n > 99 ? '99+' : String(n));
     };
@@ -1885,8 +1884,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   badgeLabel: t('tasksNeedYou', { n: attention }),
                   badgeAttr: 'data-dsh-bots-tasks-badge',
                   extra: [
-                    h(NeedCountChip, { kind: 'working', n: taskRunning, label: chipTitle('working', taskRunning, '运行中'), attr: 'data-dsh-bots-task-running-count', showZero: true }),
-                    h(NeedCountChip, { kind: 'todo', n: taskQueued, label: chipTitle('todo', taskQueued, '排队'), attr: 'data-dsh-bots-task-queued-count', showZero: true }),
+                    h(NeedCountChip, { kind: 'working', n: taskRunning, label: chipTitle('working', taskRunning, '运行中'), attr: 'data-dsh-bots-task-running-count' }),
+                    h(NeedCountChip, { kind: 'todo', n: taskQueued, label: chipTitle('todo', taskQueued, '排队'), attr: 'data-dsh-bots-task-queued-count' }),
                   ],
                 })
               : null,
