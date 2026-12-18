@@ -2217,22 +2217,39 @@ test('0.16.1: the Tasks tile splits in-flight work into running and queued, each
   });
 });
 
-test('0.16.1: the Tasks tile shows 0 rather than hiding a bucket, so it never jumps (issue #42)', async () => {
+test('issue #103: the Tasks tile hides a count of 0 instead of drawing a 0 badge', async () => {
   const zero = { tickets: { working: 0, question: 0, stalled: 0, queued: 0 } };
   await withTaskState({ state: { attention: [] }, bots: [null, zero, zero] }, async () => {
     const v = await mountPanel();
     const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-entry'])[0];
-    const running = findAll(entry, (n) => n.props['data-dsh-bots-task-running-count'] !== undefined)[0];
-    const queued = findAll(entry, (n) => n.props['data-dsh-bots-task-queued-count'] !== undefined)[0];
-    // Both badges stay, reading 0 — unlike the requests tile, which hides an empty bucket.
-    assert.equal(running.props['data-dsh-bots-task-running-count'], 0);
-    assert.equal(queued.props['data-dsh-bots-task-queued-count'], 0);
-    assert.equal(collect(running).join(''), '0');
-    assert.equal(collect(queued).join(''), '0');
-    assert.equal(running.props.title, '0 个运行中');
-    assert.equal(queued.props.title, '0 个排队');
+    // No tasks at all: neither badge is drawn (no "0 个运行中", no "0 个排队").
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-task-running-count'] !== undefined).length, 0, 'the empty running bucket is not drawn');
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-task-queued-count'] !== undefined).length, 0, 'the empty queued bucket is not drawn');
     const requests = findAll(v.tree, (n) => n.props['data-dsh-bots-needs-entry'])[0];
     assert.equal(findAll(requests, (n) => n.props['data-dsh-bots-need-todo-count']).length, 0, 'a request bucket at 0 stays hidden');
+    v.hooks.runCleanups();
+  });
+});
+
+test('issue #103: the Tasks tile draws only the bucket that has tasks', async () => {
+  const runningOnly = { bots: [null, { tickets: { working: 1, question: 0, stalled: 0, queued: 0 } }, { tickets: { working: 0, question: 0, stalled: 0, queued: 0 } }] };
+  await withTaskState({ state: { attention: [] }, ...runningOnly }, async () => {
+    const v = await mountPanel();
+    const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-entry'])[0];
+    const running = findAll(entry, (n) => n.props['data-dsh-bots-task-running-count'] !== undefined)[0];
+    assert.equal(running.props['data-dsh-bots-task-running-count'], 1);
+    assert.equal(running.props.title, '1 个运行中');
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-task-queued-count'] !== undefined).length, 0, 'the empty queued bucket is not drawn');
+    v.hooks.runCleanups();
+  });
+  const queuedOnly = { bots: [null, { tickets: { working: 0, question: 0, stalled: 0, queued: 2 } }, { tickets: { working: 0, question: 0, stalled: 0, queued: 0 } }] };
+  await withTaskState({ state: { attention: [] }, ...queuedOnly }, async () => {
+    const v = await mountPanel();
+    const entry = findAll(v.tree, (n) => n.props['data-dsh-bots-tasks-entry'])[0];
+    const queued = findAll(entry, (n) => n.props['data-dsh-bots-task-queued-count'] !== undefined)[0];
+    assert.equal(queued.props['data-dsh-bots-task-queued-count'], 2);
+    assert.equal(queued.props.title, '2 个排队');
+    assert.equal(findAll(entry, (n) => n.props['data-dsh-bots-task-running-count'] !== undefined).length, 0, 'the empty running bucket is not drawn');
     v.hooks.runCleanups();
   });
 });
