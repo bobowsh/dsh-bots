@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     const NS = 'bots';
     const PANEL_ID = 'bots';
     /** The Bots this page is (package.json): the Host says which one it runs, and a stale Host is pointed out. */
-    const BOTS_VERSION = '0.26.1';
+    const BOTS_VERSION = '0.27.3';
     /** The version and GitHub link at the foot of the rail, from the shared update block once apply(ctx) has run. */
     let About = null;
     /** What the page can ask of Harness for a file card (`canPreview`, `previewFile`), once apply(ctx) has run. */
@@ -146,6 +146,8 @@ window.__ModuleLoader__.load({
     /** Pick the current language's side of a `{en, zh}` label. */
     const pick = (v, lang) => (v && typeof v === 'object' ? str(v[lang] ?? v.en ?? v.zh) : str(v));
     const langOf = (t) => (typeof t === 'function' && t('lang') === 'zh' ? 'zh' : 'en');
+    /** A card's latest word as the person reads it: a tool approval in their language when Harness gave one (0.27.2). */
+    const latestText = (t, latest) => (latest?.display ? str(latest.display[langOf(t)]) || str(latest.display.en) || str(latest.preview) : str(latest?.preview));
 
     // --- fetch -------------------------------------------------------------------------
 
@@ -826,6 +828,20 @@ select.dshb-input{padding-right:6px}
 .dshb-groupedit{flex:none;display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;margin-left:2px;border:none;border-radius:6px;background:transparent;color:${C.faint};cursor:pointer;opacity:0;transition:opacity .1s}
 .dshb-grouprow:hover .dshb-groupedit,.dshb-groupedit:focus-visible{opacity:1}
 .dshb-groupedit:hover{background:${C.hover};color:${C.primary}}
+.dshb-detail-header{padding:18px 24px 0;min-width:0;container:dshb-heading / inline-size}
+.dshb-detail-heading,.dshb-detail-actions{display:flex;align-items:center;gap:14px}
+.dshb-detail-actions{margin-left:auto;position:relative;gap:6px;justify-content:flex-end;flex-wrap:wrap}
+.dshb-detail-header>nav{overflow-x:auto;scrollbar-width:thin}
+.dshb-detail-header .dshb-tab{white-space:nowrap;flex:none}
+@container dshb-heading (max-width:670px){
+  .dshb-detail-actions :is([data-dsh-bots-open],[data-dsh-bots-primary])>span{display:none}
+  .dshb-detail-actions :is([data-dsh-bots-open],[data-dsh-bots-primary]){width:30px;padding:0}
+}
+@container dshb-heading (max-width:488px){
+  .dshb-detail-heading{flex-wrap:wrap;gap:9px}
+  .dshb-detail-actions{flex-basis:100%}
+  .dshb-detail-header .dshb-tab{margin-right:12px}
+}
 .dshb-tab{position:relative;height:38px;padding:0 2px;margin-right:18px;border:none;background:transparent;color:${C.muted};font:inherit;font-size:${SMALL};font-weight:600;cursor:pointer}
 .dshb-tab:hover{color:${C.primary}}
 .dshb-tab[data-active=true]{color:${C.primary}}
@@ -1008,7 +1024,37 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 .dshb-preview>.dshb-resizer{border-left:1px solid ${C.border}}
 .dshb-preview-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid ${C.border1};color:${C.muted}}
 .dshb-preview-path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:${TINY};color:${C.muted}}
-.dshb-preview-text{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:16px;font:inherit;line-height:1.65}
+.dshb-results-update{display:inline-flex;align-items:center;gap:5px;background:${tint(C.label, 8)};color:${C.label};border:none;border-radius:7px;font:inherit;font-size:${SMALL};font-weight:600;cursor:pointer;padding:4px 8px;white-space:nowrap}
+.dshb-results-update:hover{background:${tint(C.label, 15)}}
+.dshb-btn[data-dsh-bots-workspace] b{font-size:11px;font-variant-numeric:tabular-nums}
+.dshb-results-list{flex:1;padding:10px}
+.dshb-results-list>.dshb-input{width:100%;margin-bottom:8px}
+.dshb-results-empty{display:flex;flex-direction:column;align-items:center;gap:12px;color:${C.muted};font-size:${SMALL};text-align:center;padding:32px 18px}
+.dshb-result-row,.dshb-result-file,.dshb-result-actions{display:flex;align-items:center;gap:8px;min-width:0}
+.dshb-result-row{padding:4px 6px;border-radius:9px}
+.dshb-result-row:hover{background:${C.hover}}
+.dshb-result-file.dshb-oaa{display:flex;flex:none;max-width:100%;width:100%;padding:10px;border:1px solid ${C.border};border-radius:10px;background:${C.base}}
+.dshb-oaa .dshb-result-icon{background:${tint('#0d9488', 12)};color:#0d9488}
+.dshb-oaa:hover{background:${C.layer1}}
+.dshb-oa-versions{display:flex;align-items:center;gap:4px;overflow:auto;padding:7px 12px;flex:none;color:${C.muted};font-size:${SMALL};border-bottom:1px solid ${C.border1}}
+.dshb-oa-versions button{color:inherit;font:inherit;font-variant-numeric:tabular-nums;border:0;background:none;white-space:nowrap;border-radius:6px;padding:4px 9px;cursor:pointer}
+.dshb-oa-versions button:hover{background:${C.hover}}
+.dshb-oa-versions button[aria-pressed=true]{background:${C.label};color:${C.onLabel}}
+.dshb-results-list>.dshb-oaa{margin-bottom:6px}
+.dshb-result-file{flex:1;text-align:left;cursor:pointer;color:${C.primary};background:none;border:none;padding:6px 2px;font:inherit}
+.dshb-result-file b,.dshb-result-file .dshb-preview-path{display:block}
+.dshb-result-icon{display:grid;place-items:center;width:34px;height:38px;flex:none;border-radius:8px;color:${C.label};background:${tint(C.label, 9)}}
+.dshb-result-icon[data-kind="image"]{color:${C.ok};background:${tint(C.ok, 11)}}
+.dshb-result-actions{justify-content:flex-end;flex-wrap:wrap;padding:10px 14px;border-top:1px solid ${C.border1}}
+.dshb-result-actions>span{margin-right:auto}
+.dshb-result-image{display:block;width:100%;padding:12px;border:none;background:none;cursor:zoom-in;box-sizing:border-box}
+.dshb-result-image[aria-pressed=true]{cursor:zoom-out}
+.dshb-preview [data-dsh-bots-preview-folder]{max-height:40%;overflow:auto}
+.dshb-preview .dshb-mdf{font-size:14px;line-height:1.8;max-width:72ch;margin:0 auto;overflow-wrap:anywhere}
+.dshb-preview .dshb-mdf h3{font-size:1.4em;letter-spacing:-.02em;margin:6px 0 14px}
+.dshb-preview .dshb-mdf h4{font-size:1.1em;margin:20px 0 7px}
+.dshb-preview .dshb-mdf p{margin:0 0 12px}
+.dshb-preview-text{user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;margin:0;padding:16px;font:inherit;line-height:1.65}
 @container dshb-content (max-width: ${paneSizes.preview.compact}px){.dshb-preview-layout{flex-direction:column}.dshb-preview{flex-basis:44%;border-left:none;border-top:1px solid ${C.border}}}
 .dshb-dfiles{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
 .dshb-dfile{position:relative;display:flex;align-items:center;gap:10px;width:min(360px,100%);min-width:0;padding:10px 10px 10px 14px;border-radius:12px;border:1px solid ${C.border};background:${C.base};color:${C.primary};box-sizing:border-box}
@@ -1971,7 +2017,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * (a chat as it was said), a message with a thread gets a link to it under it (`fold`: `{index, onOpen}`).
      * `quoteOf(m, prev)`: the message `m` quotes, shown on top of it (null for none); `onQuote(m)` opens it.
      */
-    function MessageList({ t, items, botId, empty, onPreview, fold = null, onReply, onRetry, movedIn, quoteOf, onQuote }) {
+    function MessageList({ t, items, botId, empty, onPreview, onArtifact, fold = null, onReply, onRetry, movedIn, quoteOf, onQuote }) {
       const count = items.length;
       if (count === 0) return empty;
       const names = threadNamesOf(items);
@@ -2020,7 +2066,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         const quote = quoteOf ? quoteOf(m, prev) : null;
         // Answers to two chats of one turn keep their own headers (where each went), and so do two tasks; a quoted reply starts a run.
         const grouped = !quote && !prevBar && prev && !isTraffic(prev) && prev.from === m.from && prev.to === m.to && prev.kind === m.kind && prev.via === m.via && prev.thread === m.thread && messageTicket(prev) === messageTicket(m) && at - toMs(prev.at) < 5 * 60_000;
-        rows.push(h(MessageRow, { key: m.id ?? i, t, m, botId, grouped, names, onReply, onRetry, onPreview, moved: movedIn ? movedIn(m) : false, quote, onQuote }));
+        rows.push(h(MessageRow, { key: m.id ?? i, t, m, botId, grouped, names, onReply, onRetry, onPreview, onArtifact, moved: movedIn ? movedIn(m) : false, quote, onQuote }));
         if (fold && threadBarShows(fold, m.id)) rows.push(h(ThreadBar, { key: `tb${m.id}`, t, m, fold }));
       });
       const level = botMessagesLevel();
@@ -2291,7 +2337,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return null;
     }
 
-    function MessageRow({ t, m, botId, onPreview, grouped, names, onReply, onRetry, moved = false, quote = null, onQuote }) {
+    function MessageRow({ t, m, botId, onPreview, onArtifact, grouped, names, onReply, onRetry, moved = false, quote = null, onQuote }) {
       if (m.kind === 'topic') {
         const at = toMs(m.at);
         return h(
@@ -2378,6 +2424,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const choices = m.notSent === true && Array.isArray(m.choices) ? m.choices.filter(isChatThread) : [];
       // The files it handed over (Bots 0.22); ones no bot_reply sent to a topic of the turn show here, marked so.
       const handed = deliveredOf(m);
+      const localPages = onArtifact ? localLinks(m.text) : [];
+      const replyText = localPages.length ? str(m.text).replace(LOCAL_MARKER, '').trim()
+        : str(m.text).replace(LOCAL_MARKER, (_, id, title) => t('oaSaved', { title }));
       const unsent = m.notSent === true && !choices.length && handed.length > 0;
       // A teammate answering you itself, in this chat (the bot that did a task): its own face and name, the task.
       const worker = m.kind === 'reply' && m.from !== botId && from.kind === 'bot' && Boolean(ticketId);
@@ -2416,8 +2465,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 h('span', { style: { display: 'inline-flex', paddingTop: 3, flex: 'none' } }, Icon.alert(12)),
                 h('span', { style: { minWidth: 0, overflowWrap: 'anywhere' } }, str(m.text)),
               )
-            : str(m.text).trim() || !handed.length
-              ? h('div', { className: 'dshb-reply', 'data-dsh-bots-reply-text': true }, h(Clamp, { t, text: m.text, lines: 24, variant: 'body' }))
+            : str(replyText).trim() || (!handed.length && !localPages.length)
+              ? h('div', { className: 'dshb-reply', 'data-dsh-bots-reply-text': true }, h(Clamp, { t, text: replyText, lines: 24, variant: 'body' }))
               : null,
           h(MessageImages, { t, images: imagesOf(m) }),
           unsent ? h('div', { 'data-dsh-bots-files-not-sent': handed.length, style: { fontSize: TINY, color: C.muted } }, t('deliveredNotSent')) : null,
@@ -2430,7 +2479,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 t('notSentChats', { chats: choices.map((k) => threadName(t, k, names)).join(t('listSep')) }),
               )
             : null,
-          h(LinkCards, { t, text: m.text }),
+          localPages.map((page) => h(ArtifactButton, { key: page.url, page, t, open: onArtifact })),
+          h(LinkCards, { t, text: replyText, onArtifact }),
           worker && !grouped ? h('div', { 'data-dsh-bots-worker-task': ticketId }, h(TaskCard, { t, id: ticketId, botId: m.from })) : null,
         ),
       );
@@ -2473,13 +2523,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * single link, compact ones for two or three. Links that resolve to the same preview
      * (two pages of one site sharing a title and picture) show it once.
      */
-    function LinkCards({ t, text, align = 'flex-start' }) {
+    function LinkCards({ t, text, align = 'flex-start', onArtifact }) {
       const all = linksIn(text);
       const links = all.length > MAX_CARDS ? [] : all;
-      const cards = [useUnfurl(links[0] ?? ''), useUnfurl(links[1] ?? ''), useUnfurl(links[2] ?? '')];
+      const pages = links.map((u) => onArtifact && artifactLink(u, text));
+      const ordinary = (url) => url && !oaaOrigin(url) ? url : '';
+      const cards = [useUnfurl(ordinary(links[0])), useUnfurl(ordinary(links[1])), useUnfurl(ordinary(links[2]))];
       if (!links.length) return null;
       const seen = new Set();
       const shown = links.filter((u, i) => {
+        if (oaaOrigin(u)) return Boolean(pages[i]);
         const c = cards[i];
         if (!c || !c.ok) return true;
         const key = [c.kind, c.site || c.host || hostOf(u), c.title || '', c.image || ''].join('|');
@@ -2487,7 +2540,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         seen.add(key);
         return true;
       });
-      return h('div', { 'data-dsh-bots-cards': shown.length, style: { display: 'flex', flexDirection: 'column', gap: 8, alignItems: align, width: '100%', minWidth: 0 } }, shown.map((u) => h(LinkCard, { key: u, t, url: u, compact: links.length > 1 })));
+      if (!shown.length) return null;
+      return h('div', { 'data-dsh-bots-cards': shown.length, style: { display: 'flex', flexDirection: 'column', gap: 8, alignItems: align, width: '100%', minWidth: 0 } }, shown.map((u) => {
+        const page = pages[links.indexOf(u)];
+        return page ? h(ArtifactButton, { key: u, t, page, open: onArtifact }) : h(LinkCard, { key: u, t, url: u, compact: links.length > 1 });
+      }));
     }
 
     // --- Markdown -------------------------------------------------------------------------
@@ -3408,11 +3465,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
     function ComposerLinkPreview({ t, text }) {
       const url = linksIn(useDebounced(text, 400))[0];
-      return url ? h('div', { 'data-dsh-bots-composer-preview': url, style: { marginBottom: 8, maxHeight: 260, overflow: 'auto' } }, h(LinkCard, { t, url })) : null;
+      return url && !oaaOrigin(url) ? h('div', { 'data-dsh-bots-composer-preview': url, style: { marginBottom: 8, maxHeight: 260, overflow: 'auto' } }, h(LinkCard, { t, url })) : null;
     }
 
     /** Keep draft updates, including IME preedit, out of the message list and task reports. */
-    function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, quote, onCancelQuote, sending, onSend, slashId }) {
+    function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, workspaceDraft, quote, onCancelQuote, sending, onSend, slashId }) {
       const [text, setText] = useState('');
       const att = useAttachments(t, toast);
       const dropper = useImageDrop(att);
@@ -3432,6 +3489,33 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         };
         return () => { draftRef.current = null; };
       }, [draftRef]);
+      const ownInput = useRef(null);
+      const field = input ?? ownInput;
+      useEffect(() => {
+        if (!workspaceDraft) return;
+        workspaceDraft.current = (path, prompt) => {
+          if (sending) {
+            toast?.(t('wsBusy'), 'error');
+            return false;
+          }
+          if (path && !att.files.includes(path) && att.files.length >= MAX_ATTACH) {
+            toast?.(t('filesMax', { n: MAX_ATTACH }), 'error');
+            return false;
+          }
+          if (path) att.addFile(path);
+          if (prompt) setText((before) => (before ? before + '\n\n' : '') + prompt);
+          const el = field.current;
+          el?.focus?.();
+          if (prompt && el) requestAnimationFrame(() => {
+            if (field.current === el && document.activeElement === el) {
+              el.setSelectionRange(el.value.length, el.value.length);
+              el.scrollTop = el.scrollHeight;
+            }
+          });
+          return true;
+        };
+        return () => { workspaceDraft.current = null; };
+      }, [workspaceDraft, att.files, sending, t, toast, field]);
       const chat = kind === 'chat';
       const thread = kind === 'thread';
       const prefix = chat ? 'data-dsh-bots-' : `data-dsh-bots-${kind}-`;
@@ -3525,7 +3609,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h(ShotButton, { t, att, attr: kind, size, toast }),
           h('textarea', {
             [`${prefix}composer`]: id,
-            ref: input,
+            ref: field,
             value: text,
             rows: Math.min(chat ? 8 : 6, text.split('\n').length),
             'aria-label': kind === 'ticket' ? t('taskMessageLabel') : kind === 'need' ? t('needMessageLabel') : undefined,
@@ -3582,7 +3666,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return chat ? h(React.Fragment, null, h(ComposerLinkPreview, { t, text }), box) : box;
     }
 
-    function ChatTab({ t, bot, env, toast }) {
+    function ChatTab({ t, bot, env, toast, renderHeader }) {
       const { items: listed, threads, failed, reload } = useMessages(bot.id);
       const draftRef = useRef(null);
       // Messages sent from here: shown at once (queued), then the Host's own copy; a failed one stays to be sent again.
@@ -3597,6 +3681,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const running = live.status === 'running' || Boolean(live.activity);
       const items = mergeLocal(listed, local);
       const index = threadIndex(items ?? [], threads);
+      const workspaceDraft = useRef(null);
+      const outputs = useWorkspace(env, [...index.main].reverse(), bot.sessionId, workspaceDraft, 'chat');
       // A thread answering now, or work the bot handed itself: the chat shows the bot at work at its end, where the answer will be.
       const answering = !running && [...index.roots.values()].some((r) => threadFacts(r).answering);
       let ownWork = null;
@@ -3708,7 +3794,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         void sendText(body, to, '', '', imgs, files).then(() => thread.stick());
       };
       const fold = { index, onOpen: openThread };
-      return h(
+      const actions = h(React.Fragment, null,
+        outputs.button(t),
+        h(Btn, { icon: Icon.plus(14), title: t('newTopicHint'), 'aria-label': t('newTopic'), disabled: running || topicBusy || !bot.sessionId,
+          onClick: startTopic, 'data-dsh-bots-new-topic': 'chat' }, t('newTopic')));
+      const content = h(
         'div',
         { className: 'dshb-chatwrap', 'data-dsh-bots-chat': bot.id, 'data-thread-open': open || undefined },
         h(
@@ -3732,7 +3822,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               items === null
                 ? h('div', { style: { padding: 24, color: C.faint, fontSize: SMALL, textAlign: 'center' } }, failed ? t('unavailable') : t('loading'))
                 : h(MessageList, {
-                    t, onPreview: env.previewHere,
+                    t, onPreview: outputs.preview, onArtifact: outputs.artifact,
                     items,
                     botId: bot.id,
                     fold,
@@ -3758,7 +3848,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               // Questions of its own conversation; a task's wait in the task.
               h(AskCards, { t, sessionId: bot.sessionId, env, onAnswered: () => void reload() }),
               h(MessageComposer, {
-                t, env, toast, kind: 'chat', scope: `bot=${encodeURIComponent(bot.id)}`, placeholder: t('composer', { handle: bot.handle }),
+                t, env, toast, workspaceDraft, kind: 'chat', scope: `bot=${encodeURIComponent(bot.id)}`, placeholder: t('composer', { handle: bot.handle }),
                 input, draftRef, quote, onCancelQuote: () => setQuote(null), onSend: send, slashId: bot.id,
               }),
               h(
@@ -3767,8 +3857,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 h('span', null, t('composerHint')),
                 h('span', { style: { flex: 1 } }),
                 bot.topic ? h('span', { 'data-dsh-bots-topic': true, title: t('topicNow', { when: fmtAgo(t, bot.topic.startedAt), n: bot.topic.tasks, ctx: fmtNum(bot.topic.context) }) }, t('topicShort', { n: bot.topic.tasks, ctx: fmtNum(bot.topic.context) })) : null,
-                h('button', { type: 'button', className: 'dshb-link', title: t('newTopicHint'), disabled: running || topicBusy || !bot.sessionId, onClick: startTopic, 'data-dsh-bots-new-topic': 'chat', style: { fontSize: TINY, display: 'inline-flex', alignItems: 'center', gap: 4, opacity: running || !bot.sessionId ? 0.5 : 1 } }, Icon.plus(11), t('newTopic')),
-                env.canOpen() ? h('span', { style: { color: C.faint } }, '·') : null,
                 env.canOpen() ? h('button', { type: 'button', className: 'dshb-link', style: { fontSize: TINY, display: 'inline-flex', alignItems: 'center', gap: 4 }, onClick: openFull, 'data-dsh-bots-chat-open': bot.id }, Icon.open(11), t('fullTranscript')) : null,
               ),
             ),
@@ -3793,6 +3881,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             })
           : null,
       );
+      return h(React.Fragment, null, renderHeader(actions), content);
     }
 
     /**
@@ -3814,6 +3903,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const replies = list
         .filter((m) => inThread(m, rootId) && !seenIds.has(m.id) && seenIds.add(m.id))
         .sort((a, b) => (toMs(a.at) || 0) - (toMs(b.at) || 0));
+      const workspaceDraft = useRef(null);
+      const outputs = useWorkspace(env, [...replies].reverse().concat(root), bot.sessionId, workspaceDraft, 'thread');
       const summary = Array.isArray(items) ? summaryOf(threads, rootId) : known?.summary ?? null;
       const facts = threadFacts({ summary, replies: [] });
       const stick = useStickToBottom(`${replies.length}:${replies[replies.length - 1]?.id ?? ''}`);
@@ -3861,6 +3952,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             h('span', { style: { fontWeight: 700, fontSize: SMALL } }, t('threadPaneTitle')),
             h('span', { 'data-dsh-bots-thread-title': true, style: { fontSize: TINY, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, root ? excerpt(root.text, 80) : ''),
           ),
+          outputs.button(t),
           h('button', { type: 'button', className: 'dshb-btn dshb-btn-ghost dshb-btn-sm dshb-btn-icon', 'data-dsh-bots-thread-close': rootId, title: t('closeThread'), 'aria-label': t('closeThread'), onClick: onClose }, Icon.close(14)),
         ),
         facts.tickets.length ? h('div', { 'data-dsh-bots-thread-tasks': facts.tickets.length, style: { padding: '6px 10px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 2, maxHeight: '32%', overflow: 'auto' } }, facts.tickets.map((row) => h(TaskRow, { key: row.id, t, row }))) : null,
@@ -3870,7 +3962,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h(
             'div',
             { ref: stick.content },
-            root ? h(MessageList, { t, onPreview: env.previewHere, items: [root], botId: bot.id, onReply: pick, onRetry, empty: null }) : null,
+            root ? h(MessageList, { t, onPreview: outputs.preview, onArtifact: outputs.artifact, items: [root], botId: bot.id, onReply: pick, onRetry, empty: null }) : null,
             h(
               'div',
               { className: 'dshb-threaddiv', 'data-dsh-bots-thread-count': count },
@@ -3880,7 +3972,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             ),
             replies.length
               ? h(MessageList, {
-                  t, onPreview: env.previewHere,
+                  t, onPreview: outputs.preview, onArtifact: outputs.artifact,
                   items: replies,
                   botId: bot.id,
                   onReply: pick,
@@ -3904,7 +3996,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           'div',
           { style: { padding: '8px 12px 12px', borderTop: `1px solid ${C.border1}` } },
           h(MessageComposer, {
-            t, env, toast, kind: 'thread', id: rootId, scope: `bot=${encodeURIComponent(bot.id)}`, placeholder: t('threadComposer'),
+            t, env, toast, workspaceDraft, kind: 'thread', id: rootId, scope: `bot=${encodeURIComponent(bot.id)}`, placeholder: t('threadComposer'),
             quote, onCancelQuote: () => setQuote(null), onSend: send,
           }),
         ),
@@ -5065,7 +5157,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               { 'data-dsh-bots-need-latest': latest.status, style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.muted, minWidth: 0 } },
               // A delivered card says "done" by its column.
               row.status === 'done' ? null : h(ReportChip, { t, status: latest.status }),
-              h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } }, str(latest.preview)),
+              h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } }, latestText(t, latest)),
             )
           : null,
         Number(row.failed) > 0 && row.status !== 'failed' ? h('span', { 'data-dsh-bots-need-failed': row.failed, style: { fontSize: TINY, color: C.error } }, t('needSomeFailed', { n: Number(row.failed) })) : null,
@@ -5164,7 +5256,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         if (blocked) return;
         setBusy(true);
         const attached = { ...(att.images.length ? { images: att.images.map((i) => i.id) } : {}), ...(att.files.length ? { files: att.files } : {}) };
-        void postJson('needs/create', { title: title.trim(), description, projectId: pid, assignee: start ? who : '', start, ...(after && start ? { after: [after] } : {}), ...attached })
+        void postJson('needs/create', { title: title.trim(), description, projectId: pid, assignee: who, start, ...(after && start ? { after: [after] } : {}), ...attached })
           .then((r) => {
             if (r && r.ok !== false) {
               if (r.startError) toast(t('cardNotStarted', { reason: r.startError }), 'error');
@@ -5913,6 +6005,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const { data: ndata } = useJson('needs?limit=300', STATE_POLL_MS * 6);
       // Issue #69: the PR that closes this need's issue, to show the 通过审核 button once it is approved.
       const { data: prdata } = useJson(`prs?project=${encodeURIComponent(data?.projectId ?? '')}`, STATE_POLL_MS);
+      const workspaceDraft = useRef(null);
       const [confirm, setConfirm] = useState(false);
       const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState(false);
@@ -5969,10 +6062,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const open = v.status === 'waiting' || v.status === 'working' || v.status === 'failed';
       const projects = projectRows(pdata);
       const startable = v.status === 'todo' || v.status === 'stopped' || v.status === 'canceled' || v.status === 'paused';
-      // Who it starts with: the person's pick (`who`), else the card's own `start_with`; '' is the dispatcher.
-      const assignee = who === null ? (v.startWith || '') : who;
       const front = bots.find((b) => b.id === primaryId) ?? null;
       const mates = bots.filter((b) => b.id !== primaryId);
+      // Who takes it: the one chosen here, else the one it was filed for (0.27.2), else the dispatcher.
+      const whoNow = who !== null ? who : mates.some((b) => b.id === v.startWith) ? v.startWith : '';
       const saveDesc = () => void post('save', { description: str(desc) }, t('cardSaved')).then((ok) => ok && setDesc(null));
       const waits = afterList(v);
       const waitIds = waits.map((x) => x.id);
@@ -6085,12 +6178,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               startable && mates.length
                 ? h(
                     'select',
-                    { className: 'dshb-input', value: assignee, disabled: busy, 'aria-label': t('cardAssignee'), 'data-dsh-bots-need-assignee': v.id, onChange: (e) => setWho(e.target.value), style: { width: 'auto', maxWidth: 200, height: 30, fontSize: SMALL } },
+                    { className: 'dshb-input', value: whoNow, disabled: busy, 'aria-label': t('cardAssignee'), 'data-dsh-bots-need-assignee': v.id, onChange: (e) => setWho(e.target.value), style: { width: 'auto', maxWidth: 200, height: 30, fontSize: SMALL } },
                     h('option', { value: '' }, t('cardToDispatcher', { name: front?.name ?? t('dispatcher') })),
                     mates.map((b) => h('option', { key: b.id, value: b.id }, `${b.name} (@${b.handle})`)),
                   )
                 : null,
-              startable ? h(Btn, { kind: 'primary', icon: Icon.play(12), disabled: busy || !front, onClick: () => void post('start', { assignee }, t('cardStarted')), 'data-dsh-bots-need-start': v.id }, t('cardStart')) : null,
+              startable ? h(Btn, { kind: 'primary', icon: Icon.play(12), disabled: busy || !front, onClick: () => void post('start', { assignee: whoNow }, t('cardStarted')), 'data-dsh-bots-need-start': v.id }, t('cardStart')) : null,
               draft === null ? h(Btn, { icon: Icon.edit(13), disabled: busy, onClick: () => setDraft(str(v.title)), 'data-dsh-bots-need-rename': v.id }, t('needRename')) : null,
               open || v.status === 'todo' ? h(Btn, { icon: Icon.check(13), disabled: busy, onClick: () => (open ? setConfirmDone(true) : void post('done', {}, t('cardMarkedDone'))), 'data-dsh-bots-need-done': v.id }, t('cardMarkDone')) : null,
               open || v.status === 'todo' ? h(Btn, { kind: 'danger', icon: Icon.stop(12), disabled: busy, onClick: () => setConfirm(true), 'data-dsh-bots-need-drop': v.id }, t('needDrop')) : null,
@@ -6119,8 +6212,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   ? h(
                       'div',
                       { 'data-dsh-bots-need-asking': asking.ticket, className: 'dshb-card', style: { display: 'flex', flexDirection: 'column', gap: 8, borderColor: tint(C.warn, 45), background: tint(C.warn, 6) } },
-                      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: SMALL, fontWeight: 600 } }, h(BotFace, { id: asking.botId, size: 18 }), t('needQuestion', { name: botName(t, asking.botId) })),
-                      h(Clamp, { t, text: str(asking.preview), lines: 6, style: { fontSize: SMALL } }),
+                      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: SMALL, fontWeight: 600 } }, h(BotFace, { id: asking.botId, size: 18 }), t(asking.approval ? 'needApproval' : 'needQuestion', { name: botName(t, asking.botId) })),
+                      h(Clamp, { t, text: latestText(t, asking), lines: 6, style: { fontSize: SMALL } }),
                       h('div', null, h(Btn, { kind: 'primary', size: 'sm', onClick: () => onOpenTask(asking.ticket), 'data-dsh-bots-need-answer': asking.ticket }, t('needAnswer'))),
                     )
                   : null,
@@ -6285,14 +6378,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     'div',
                     { style: { maxWidth: 820 } },
                     h(MessageComposer, {
-                      t, env, toast, kind: 'need', id: v.id, scope: `card=1${v.projectId ? `&project=${encodeURIComponent(v.projectId)}` : ''}`,
+                      t, env, toast, workspaceDraft, kind: 'need', id: v.id, scope: `card=1${v.projectId ? `&project=${encodeURIComponent(v.projectId)}` : ''}`,
                       placeholder: t('needMessagePlaceholder'), sending, onSend: send,
                     }),
                     h('div', { style: { marginTop: 7, fontSize: TINY, color: C.faint } }, t('needMessageHint', { name: front?.name ?? t('dispatcher') })),
                   ),
                 ),
           ),
-          history ? h(NeedHistoryPane, { t, need: v, version: sent, env, onClose: () => setHistory(false), onOpenTask }) : null,
+          history ? h(NeedHistoryPane, { t, workspaceDraft: v.status === 'todo' ? null : workspaceDraft, need: v, version: sent, env, onClose: () => setHistory(false), onOpenTask }) : null,
         ),
         confirm
           ? h(Confirm, {
@@ -6327,12 +6420,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * Everything said about a request, oldest first, as a thread beside its page: the person's words, each task
      * handed out for it, and every report of those tasks. A task opens from its line; `version` loads it again.
      */
-    function NeedHistoryPane({ t, need, version, env, onClose, onOpenTask }) {
+    function NeedHistoryPane({ t, workspaceDraft, need, version, env, onClose, onOpenTask }) {
       const { data, failed, reload } = useJson(`needs/${encodeURIComponent(need.id)}/history`, STATE_POLL_MS);
       useEffect(() => {
         if (version) void reload();
       }, [version]);
       const items = (Array.isArray(data?.items) ? data.items : []).filter((x) => x && typeof x === 'object' && ['ask', 'task', 'report'].includes(x.kind));
+      const outputs = useWorkspace(env, [...items].reverse().filter((x) => x.kind === 'report'), null, workspaceDraft, 'need');
       const stick = useStickToBottom(`${items.length}:${items.at(-1)?.at ?? ''}`);
       const when = (at) => h('span', { title: fmtDate(toMs(at)) }, fmtAgo(t, at));
       const item = (x, i) => {
@@ -6372,7 +6466,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-need-history-report-task': x.ticket, onClick: () => onOpenTask(x.ticket), style: { fontSize: TINY } }, t('openTask')),
           ),
           h('div', { style: { maxWidth: '100%', minWidth: 0, padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT } }, h(Clamp, { t, text: str(x.text), lines: 10 })),
-          h(DeliveredFiles, { t, files: x.files, onPreview: env?.previewHere }),
+          h(DeliveredFiles, { t, files: x.files, onPreview: outputs.preview }),
+          outputs.artifact ? artifactLinks(x.text).map((page) => h(ArtifactButton, { key: page.url, page, t, open: outputs.artifact })) : null,
         );
       };
       return h(
@@ -6394,6 +6489,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             h('span', { style: { fontWeight: 700, fontSize: SMALL } }, t('needHistory')),
             h('span', { style: { fontSize: TINY, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, [need.ref, str(need.title)].filter(Boolean).join(' · ')),
           ),
+          outputs.button(t),
           h('button', { type: 'button', className: 'dshb-btn dshb-btn-ghost dshb-btn-sm dshb-btn-icon', 'data-dsh-bots-need-history-close': need.id, title: t('needHistoryClose'), 'aria-label': t('needHistoryClose'), onClick: onClose }, Icon.close(14)),
         ),
         h(
@@ -6432,6 +6528,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [busy, setBusy] = useState('');
       const [sending, setSending] = useState(false);
       const v = ticketViewOf(data);
+      const workspaceDraft = useRef(null);
+      const reports = (Array.isArray(v?.reports) ? v.reports : []).filter((r) => r && typeof r === 'object').sort((a, b) => (toMs(b.at) || 0) - (toMs(a.at) || 0));
+      const outputs = useWorkspace(env, reports,
+        v?.sessionId, v?.archived || v?.archivedAt ? null : workspaceDraft, 'ticket');
       const back = h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-tasks-back': true, onClick: onBack, style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: SMALL } }, Icon.back(12), t('allTasks'));
       if (!v) {
         // Issue #94: a failed or timed-out load says so, with a way to try again — it never spins forever.
@@ -6506,11 +6606,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const children = (Array.isArray(v.children) ? v.children : []).map((c) => (typeof c === 'string' ? c : c?.id)).filter((c) => typeof c === 'string');
       // One timeline: the worker's reports and the person's own additions on this page, oldest first,
       // so an addition reads just before the report it led to. A note wins a tie so it stays above it.
-      const reports = (Array.isArray(v.reports) ? v.reports : []).filter((r) => r && typeof r === 'object');
+      const timelineReports = (Array.isArray(v.reports) ? v.reports : []).filter((r) => r && typeof r === 'object');
       const notes = (Array.isArray(v.supplements) ? v.supplements : [])
         .filter((s) => s && typeof s === 'object' && str(s.text).trim())
         .map((s) => ({ at: s.at, status: 'note', text: s.text }));
-      const timeline = [...reports, ...notes]
+      const timeline = [...timelineReports, ...notes]
         .map((e, i) => ({ e, i }))
         .sort((a, b) => {
           const d = (toMs(a.e.at) || 0) - (toMs(b.e.at) || 0);
@@ -6561,7 +6661,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         h(
           'header',
           { style: { padding: '14px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 8 } },
-          h('div', null, back),
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, back, outputs.button(t)),
           h(
             'div',
             { style: { display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' } },
@@ -6689,7 +6789,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                           { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 5, paddingBottom: i < timeline.length - 1 ? 14 : 0 } },
                           h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.muted } }, h(ReportChip, { t, status: r.status }), h('span', { title: fmtDate(toMs(r.at)) }, fmtClock(toMs(r.at)))),
                           h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { key: last ? 'latest' : 'older', t, text: r.text, lines: 14, defaultOpen: last })),
-                          h(DeliveredFiles, { t, files: r.files, onPreview: env.previewHere }),
+                          h(DeliveredFiles, { t, files: r.files, onPreview: outputs.preview }),
+                          outputs.artifact ? artifactLinks(r.text).map((page) => h(ArtifactButton, { key: page.url, page, t, open: outputs.artifact })) : null,
                         ),
                       );
                     }),
@@ -6728,7 +6829,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 { style: { maxWidth: 820 } },
                 h(AskCards, { t, sessionId: v.sessionId, env, onAnswered: () => void reload() }),
                 h(MessageComposer, {
-                  t, env, toast, kind: 'ticket', id, scope: `ticket=${encodeURIComponent(id)}`,
+                  t, env, toast, workspaceDraft, kind: 'ticket', id, scope: `ticket=${encodeURIComponent(id)}`,
                   placeholder: stage === 'question' ? t('taskAnswerPlaceholder', { name }) : t('taskMessagePlaceholder'), sending, onSend: send,
                 }),
                 // A task for a card: the message is kept in the dispatcher's chat too.
@@ -6928,7 +7029,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** The files a bot handed over with a message (Bots 0.22). */
     const deliveredOf = (m) => (Array.isArray(m?.delivered) ? m.delivered.filter((f) => f && typeof f.path === 'string') : []);
     /** The last part of a path: the file's own name. */
-    const baseName = (path) => str(path).split('/').pop() || str(path);
+    const baseName = (path) => str(path).split(/[\\/]/).pop() || str(path);
     /**
      * The address Harness's right sidebar opens a file of a conversation by (as its chat does, see
      * `fileAddressFor` in dsh-util-workspace-path): a file inside the conversation's folder by its path there.
@@ -7407,7 +7508,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       });
     }
 
-    function PreviewFolder({ t, files, sessionId, onSelect }) {
+    function PreviewFolder({ t, files, sessionId, onSelect, menu, root }) {
       const [folder, setFolder] = useState(null);
       const request = useRef(null);
       useEffect(() => () => {
@@ -7454,7 +7555,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         };
         return h(
           'button',
-          { ...button, key: name, 'data-dsh-bots-preview-folder-entry': path, 'data-kind': type, title: path, style: rowStyle, onClick: directory ? () => browse(path) : select },
+          { ...button, key: name, 'data-dsh-bots-preview-folder-entry': path, 'data-kind': type, title: path, style: rowStyle, onContextMenu: directory ? undefined : (e) => menu(e, { sessionId, path }), onClick: directory ? () => browse(path) : select },
           directory ? Icon.folder(13) : Icon.file(13),
           h('span', { style: ellipsis }, directory ? `${name}/` : name),
         );
@@ -7471,6 +7572,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           'button',
           { ...button, 'data-dsh-bots-preview-folder-toggle': true, 'aria-expanded': !!current, onClick: current ? close : () => browse('.'), style: { ...rowStyle, width: '100%' } },
           Icon.folder(14), t('previewFolderLabel'),
+          root ? h('span', { className: 'dshb-preview-path', title: root }, baseName(root)) : null,
           h('span', { style: { display: 'inline-flex', marginLeft: 'auto', transform: current ? undefined : 'rotate(-90deg)' } }, Icon.chevron(12)),
         ),
         current && h(
@@ -7506,7 +7608,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * computer (when Harness can) and download it. Each is reached by where Harness recorded it.
      */
     function DeliveredFiles({ t, files, align, onPreview }) {
-      const list = (Array.isArray(files) ? files : []).filter((f) => f && typeof f.path === 'string' && f.path !== '' && typeof f.sessionId === 'string' && Number.isSafeInteger(f.seq) && Number.isSafeInteger(f.index));
+      const list = (Array.isArray(files) ? files : []).filter(isDelivery);
       if (!list.length) return null;
       return h('div', { className: 'dshb-dfiles', 'data-dsh-bots-delivered': list.length, style: align ? { justifyContent: align } : undefined }, list.map((f) => h(DeliveredCard, { key: `${f.sessionId}:${f.seq}:${f.index}`, t, f, onPreview })));
     }
@@ -7623,21 +7725,360 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       for (const el of template.content.querySelectorAll('a,area')) el.replaceWith(...el.childNodes);
       return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">${template.innerHTML}`;
     }
-    function FilePreview({ t, preview, files, onSelect, onClose, env }) {
-      const { f, path } = preview;
-      const name = baseName(path);
-      return h(ResizablePane, { kind: 'preview', t, className: 'dshb-preview', 'data-dsh-bots-preview-pane': name, 'aria-label': `${t('previewHere')}: ${name}` },
-        h('div', { className: 'dshb-preview-head' }, Icon.file(20),
-          h('div', { style: { flex: 1, minWidth: 0 } },
-            h('div', { className: 'dshb-dfile-name', style: { color: C.primary } }, name),
-            h('div', { className: 'dshb-preview-path', title: path }, path)),
-          h('button', { type: 'button', className: 'dshb-dfile-act', title: t('close'), 'aria-label': t('close'), 'data-dsh-bots-preview-close': true, onClick: onClose }, Icon.close(16))),
-        typeof files.list === 'function' ? h(PreviewFolder, { t, files, sessionId: f.sessionId, onSelect }) : null,
-        h(PreviewBody, { key: path, t, files, sessionId: f.sessionId, path, onGone: path === f.path ? preview.onGone : null, env }),
-      );
+    // For external links, only pages on an explicitly configured OAA server are eligible. Never turn arbitrary
+    // chat URLs, /s/ shares or local HTML into executable frames. No Agent credential here.
+    function oaaOrigin(url) {
+      if (!store.state?.apps?.some?.((a) => a.template === 'open-agent-artifacts')) return '';
+      try {
+        const u = new URL(url);
+        const local = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+        if (u.protocol !== 'https:' && !(local && u.protocol === 'http:')) return '';
+        if (u.origin === globalThis.location?.origin) return '';
+        return store.state.apps.some((a) => a.template === 'open-agent-artifacts' && !a.issue && a.values?.origin === u.origin) ? u.origin : '';
+      } catch { return ''; }
     }
-    function PreviewBody({ t, files, sessionId, path, onGone, env }) {
+    const pageIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
+    function artifactLink(url, text) {
+      const origin = oaaOrigin(url);
+      if (!origin) return null;
+      const u = new URL(url);
+      const id = u.pathname.slice(3);
+      if (!pageIdPattern.test(id) || url !== origin + '/p/' + id) return null;
+      const before = str(text).split(url, 1)[0];
+      const label = before.match(/\[([^\]\n]{1,120})\]\($/)?.[1];
+      return { url, origin, id, title: label || id };
+    }
+    const LOCAL_MARKER = /\[\[artifact:([a-zA-Z0-9_-]{1,128})\|([^\]\[|\r\n]{1,100})\]\]/g;
+    function localLinks(text) {
+      if (!store.state?.localArtifacts) return [];
+      const pages = new Map();
+      for (const [marker, id, title] of str(text).matchAll(LOCAL_MARKER)) {
+        pages.set(id, { id, title, marker, local: true, url: 'local:' + id });
+      }
+      return [...pages.values()];
+    }
+    function artifactLinks(text) {
+      const local = localLinks(text);
+      if (!store.state?.apps?.some?.((a) => a.template === 'open-agent-artifacts')) return local;
+      return local.concat(linksIn(text).map((url) => artifactLink(url, text)).filter(Boolean));
+    }
+    // The opaque id survives Host restarts. Resolve it only on demand, through the authenticated
+    // DSH panel. No listening port, viewer grant or writer key is taken from a chat message.
+    async function localView(id) {
+      const result = await postJson('local-artifacts/view', { id });
+      if (!result?.ok || !/^http:\/\/127\.0\.0\.1:\d+$/.test(result.origin) || !result.token ||
+          result.origin === globalThis.location?.origin) return null;
+      return result;
+    }
+    function LocalArtifact(props) {
+      const { t, page, onClose } = props;
+      const [view, setView] = useState(undefined);
+      const [retry, setRetry] = useState(0);
+      useEffect(() => {
+        let live = true;
+        setView(undefined);
+        void localView(page.id).then((v) => { if (live) setView(v); });
+        return () => { live = false; };
+      }, [page.id, retry]);
+      if (view) return h(ArtifactView, { ...props, grant: view.token,
+        page: { ...page, origin: view.origin, url: view.origin + '/p/' + page.id } });
+      return h(ResizablePane, { kind: 'preview', t, className: 'dshb-preview' },
+        h('div', { className: 'dshb-preview-head' }, h('b', { style: { flex: 1 } }, page.title),
+          h(Btn, { kind: 'ghost', title: t('close'), icon: Icon.close(), onClick: onClose })),
+        h('div', { className: 'dshb-results-empty', role: 'status' }, t(view === null ? 'oaLocalFail' : 'loading'),
+          view === null ? h(Btn, { onClick: () => setRetry((n) => n + 1) }, t('refresh')) : null));
+    }
+    function ArtifactButton({ t, page, open }) {
+      return h('button', { type: 'button', className: 'dshb-result-file dshb-oaa', title: page.local ? page.title : page.url,
+        'data-dsh-bots-artifact': page.id, onClick: () => open(page) },
+        h('span', { className: 'dshb-result-icon' }, Icon.layers(18)),
+        h('span', { style: { minWidth: 0, flex: 1 } },
+          h('b', { className: 'dshb-dfile-name' }, page.title),
+          h('span', { className: 'dshb-preview-path' }, page.local ? t('oaLocal') : t('oaPage') + ' · ' + new URL(page.url).host)),
+        Icon.arrow(14));
+    }
+
+    // The viewer signs in to OAA independently. Trust only this frame and its exact origin;
+    // navigation updates the draft target, never the set of trusted servers.
+    function ArtifactView({ t, page, composer, target, notify, onBack, onClose, grant }) {
+      const viewer = useRef(grant);
+      const authorize = () => {
+        if (page.local && viewer.current) frame.current?.contentWindow?.postMessage({ type: 'oad:token', token: viewer.current }, page.origin);
+      };
+      const frame = useRef(null);
+      const [current, setCurrent] = useState(page);
+      const [pinned, setPinned] = useState(null);
+      const [versions, setVersions] = useState(null);
+      const history = useRef(null);
+      const showHistory = async () => {
+        history.current?.abort();
+        if (versions) { setVersions(null); return; }
+        const request = new AbortController();
+        history.current = request;
+        setVersions('loading');
+        try {
+          // Browser identity only. Never proxy a viewer's permission check through the bot.
+          const r = await fetch(current.origin + '/api/v1/artifacts/' + current.id + '/versions', {
+            credentials: page.local ? 'omit' : 'include', redirect: 'error', signal: request.signal, referrerPolicy: 'no-referrer', cache: 'no-store',
+            ...(page.local ? { headers: { authorization: 'Bearer ' + viewer.current } } : {}),
+          });
+          const rows = r.ok && (await r.json()).versions;
+          if (!Array.isArray(rows)) throw new Error('history unavailable');
+          const seqs = [...new Set(rows.map((v) => v?.seq).filter((n) => Number.isSafeInteger(n) && n > 0))].sort((a, b) => b - a);
+          if (!request.signal.aborted) setVersions(seqs.length ? seqs : 'error');
+        } catch {
+          if (!request.signal.aborted) setVersions('error');
+        }
+      };
+      useEffect(() => () => history.current?.abort(), [current.id]);
+      const [status, setStatus] = useState('loading');
+      const [revision, setRevision] = useState(0);
+      const bootstrap = useRef({ token: grant });
+      useEffect(() => {
+        if (typeof window?.addEventListener !== 'function') return;
+        const timer = setTimeout(() => setStatus((s) => s === 'loading' ? 'slow' : s), 9000);
+        const receive = (event) => {
+          if (!frame.current || event.source !== frame.current.contentWindow || event.origin !== page.origin) return;
+          const msg = event.data;
+          if (msg?.type === 'oad:auth-required') {
+            if (!page.local) return setStatus('auth');
+            const source = event.source;
+            void localView(current.id).then((v) => {
+              if (source !== frame.current?.contentWindow) return;
+              if (!v || v.origin !== page.origin) return setStatus('auth');
+              viewer.current = v.token;
+              authorize();
+            });
+            return;
+          }
+          if (!['oad:ready', 'oad:navigate'].includes(msg?.type) || typeof msg.pageId !== 'string' || !pageIdPattern.test(msg.pageId)) return;
+          if (page.local && msg.pageId !== page.id) return;
+          if (msg.pageId !== current.id) { setVersions(null); setPinned(null); }
+          setStatus('ready');
+          setCurrent((old) => ({
+            origin: page.origin, id: msg.pageId, url: page.origin + '/p/' + msg.pageId,
+            title: str(msg.title).slice(0, 120) || (old.id === msg.pageId ? old.title : msg.pageId),
+          }));
+        };
+        window.addEventListener('message', receive);
+        return () => { clearTimeout(timer); window.removeEventListener('message', receive); };
+      }, [page.origin, current.id, revision]);
+      const reload = (version) => {
+        bootstrap.current = { token: viewer.current };
+        setPinned(version);
+        setStatus('loading');
+        setRevision((n) => n + 1);
+      };
+      const insert = (revise) => {
+        if (!composer?.current) return notify(t('wsUnavailable'), 'error');
+        const link = page.local ? page.marker + (pinned ? ' v' + pinned : '') : pinned ? current.url + '/full?version=' + pinned : current.url;
+        const prompt = revise ? t(page.local ? 'oaLocalRequest' : 'oaRequest', { url: link }) : link;
+        if (composer.current(null, prompt)) notify(t('wsAdded'));
+      };
+      return h(ResizablePane, { kind: 'preview', t, className: 'dshb-preview', 'aria-label': t('oaPage'), 'data-dsh-bots-artifact-pane': current.id },
+        h('div', { className: 'dshb-preview-head' },
+          h('button', { type: 'button', className: 'dshb-dfile-act', 'aria-label': t('wsTitle'), onClick: onBack }, Icon.back(16)),
+          h('div', { style: { flex: 1, minWidth: 0 } },
+            h('div', { className: 'dshb-dfile-name', style: { color: C.primary } }, current.title),
+            h('div', { className: 'dshb-preview-path', title: page.local ? page.title : current.url }, page.local ? t('oaLocal') : new URL(current.url).host)),
+          h('button', { type: 'button', className: 'dshb-dfile-act', title: t('refresh'), 'aria-label': t('refresh'),
+            onClick: () => reload(pinned) }, Icon.refresh()),
+          h('button', { type: 'button', className: 'dshb-dfile-act', title: t('oaVersions'), 'aria-label': t('oaVersions'),
+            'data-dsh-bots-artifact-history': true, 'aria-expanded': Boolean(versions), onClick: showHistory }, Icon.clock(15)),
+          !page.local && h('a', { className: 'dshb-dfile-act', href: pinned ? current.url + '/full?version=' + pinned : current.url, rel: 'noopener noreferrer', target: '_blank', title: t('oaOpen'), 'aria-label': t('oaOpen') }, Icon.open()),
+          h('button', { type: 'button', className: 'dshb-dfile-act', 'aria-label': t('close'), onClick: onClose }, Icon.close())),
+        versions || pinned ? h('div', { className: 'dshb-oa-versions' },
+          h('button', { type: 'button', 'aria-pressed': pinned === null, onClick: () => reload(null) }, t('oaLive')),
+          Array.isArray(versions) ? versions.map((v) => h('button', { type: 'button', key: v, 'aria-pressed': pinned === v,
+            'data-dsh-bots-artifact-version': v, onClick: () => reload(v) }, 'v' + v)) : h('span', null, versions ? t(versions === 'loading' ? 'loading' : 'oaHistoryError') : 'v' + pinned)) : null,
+        status !== 'ready' ? h('div', { role: 'status', style: { padding: '6px 12px', color: C.muted, fontSize: SMALL } },
+          t(status === 'loading' ? 'loading' : page.local ? 'oaLocalFail' : 'oaFallback')) : null,
+        h('iframe', { ref: frame, key: revision, title: current.title, referrerPolicy: 'no-referrer',
+          sandbox: 'allow-scripts allow-same-origin allow-forms',
+          // OAA consumes the fragment before its first API call. Changing it on a renewal
+          // would reload the artifact; only take a new bootstrap value when switching frames.
+          src: current.url + (pinned ? '/full?version=' + pinned + '&' : page.local ? '/full?' : '?') + 'embed=1&lang=' + langOf(t)
+            + (page.local ? '#token=' + encodeURIComponent(bootstrap.current.token) : ''),
+          style: { width: '100%', flex: 1, minHeight: 0, border: 0 } }),
+        composer ? h('div', { className: 'dshb-result-actions' },
+          h('span', { className: 'dshb-preview-path' }, t(`wsTarget_${target}`)),
+          h(Btn, { size: 'sm', onClick: () => insert(false) }, t('oaReference')),
+          h(Btn, { size: 'sm', kind: 'primary', icon: Icon.edit(), 'data-dsh-bots-artifact-revise': true, onClick: () => insert(true) }, t('wsRevise'))) : null);
+    }
+
+
+    // A workspace lives beside one composer. Keep a delivery's original session even when
+    // a task reports to a different bot. Only the visible conversation supplies its files.
+    const isDelivery = (f) => f && typeof f.path === 'string' && f.path !== '' && typeof f.sessionId === 'string' && f.sessionId && Number.isSafeInteger(f.seq) && Number.isSafeInteger(f.index);
+    function useWorkspace(env, rows, sessionId, composer, target) {
+      const owner = useRef(false);
+      const byPath = new Map();
+      const pagesByUrl = new Map();
+      for (const row of rows) {
+        if (row?.from === 'user' || row?.kind === 'ask') continue;
+        for (const page of artifactLinks(row?.text)) if (!pagesByUrl.has(page.url)) pagesByUrl.set(page.url, page);
+      }
+      const pages = Array.from(pagesByUrl.values());
+      const chat = target === 'chat' || target === 'thread';
+      const deliveries = env.workspaceFiles?.() ? rows.flatMap((row) => chat ? deliveredOf(row) : row?.files ?? []) : [];
+      for (const f of deliveries) {
+        if (!isDelivery(f)) continue;
+        const id = JSON.stringify([f.sessionId, f.path]);
+        if (!byPath.has(id)) byPath.set(id, f);
+      }
+      const list = Array.from(byPath.values());
+      const set = env.setWorkspace;
+      // Keep the list live when a report arrives, without changing the selected file or draft.
+      const signature = JSON.stringify([list, pages]);
+      useEffect(() => {
+        if (set && owner.current) set((p) => p?.owner === owner ? { ...p, list, pages, composer, home: sessionId } : p);
+      }, [signature, sessionId, composer, set]);
+      useEffect(() => () => {
+        if (owner.current) set?.((p) => p?.owner === owner ? null : p);
+      }, [set]);
+      const open = (f, onGone, page) => {
+        owner.current = true;
+        set({ owner, list, pages, page, composer, target, home: sessionId, f: f ?? { sessionId: sessionId || list[0]?.sessionId }, path: f?.path ?? '', onGone });
+      };
+      return {
+        preview: set && env.workspaceFiles?.() ? open : null,
+        artifact: set ? (page) => open(null, null, page) : null,
+        button(t) {
+          const count = list.length + pages.length;
+          if (!set || (!count && !store.state?.localArtifacts && !(sessionId && env.workspaceFiles()?.list))) return null;
+          const expanded = env.workspaceOwner === owner;
+          return h(Btn, {
+            kind: expanded ? 'primary' : 'default', size: target === 'chat' ? undefined : 'sm', icon: Icon.layers(14),
+            'data-dsh-bots-workspace': target, title: t('wsTitle'), 'aria-expanded': expanded,
+            onClick: () => expanded ? set(null) : open(),
+          }, t('wsTitle'), count ? h('b', null, count) : null);
+        },
+      };
+    }
+
+    // A compact, display-only folder label. Keep the original path for reads and references.
+    function outputFolder(path, root) {
+      const folder = path.replace(/\\/g, '/').split('/').slice(0, -1).join('/');
+      const base = str(root).replace(/\\/g, '/').replace(/\/+$/, '');
+      const parts = (base && (folder === base || folder.startsWith(base + '/'))
+        ? base.split('/').pop() + folder.slice(base.length)
+        : folder || base).split('/').filter(Boolean);
+      return (parts.length > 2 ? '… / ' : '') + parts.slice(-2).join(' / ');
+    }
+
+    function OutputList({ t, list, pages, onArtifact, select, menu, sessionDir, initialQuery }) {
+      const [query, setQuery] = useState(initialQuery);
+      const needle = query.trim().toLowerCase();
+      const matches = pages.filter((p) => (p.title + ' ' + p.url).toLowerCase().includes(needle));
+      const shown = list.filter((f) => [f.path, f.description].join(' ').toLowerCase().includes(needle));
+      return h('div', { className: 'dshb-scroll dshb-results-list' },
+        list.length + pages.length > 5 || query ? h('input', { className: 'dshb-input', type: 'search', placeholder: t('wsSearch'), 'aria-label': t('wsSearch'), value: query, onChange: (e) => setQuery(e.target.value) }) : null,
+        matches.map((page) => h(ArtifactButton, { key: page.url, t, page, open: () => onArtifact(page, query) })),
+        !matches.length && !shown.length ? h('div', { className: 'dshb-results-empty' }, Icon.layers(28), query ? t('wsNoMatch') : t('wsEmpty')) : null,
+        shown.map((f) => {
+          const kind = previewKind(f.path);
+          const folder = outputFolder(f.path, sessionDir?.(f.sessionId));
+          return h('div', { key: JSON.stringify([f.sessionId, f.path]), className: 'dshb-result-row', onContextMenu: (e) => menu(e, f, query) },
+            h('button', { type: 'button', className: 'dshb-result-file', title: f.path, onClick: () => select(f, query), 'data-dsh-bots-result': f.path },
+              h('span', { className: 'dshb-result-icon', 'data-kind': kind.split('/')[0] }, kind.startsWith('image/') ? Icon.image(18) : Icon.file(18)),
+              h('span', { style: { minWidth: 0 } },
+                h('b', { className: 'dshb-dfile-name' }, baseName(f.path)),
+                h('span', { className: 'dshb-preview-path' }, f.missing ? t('deliveredGone') : f.description || folder || f.path))),
+            h('button', { type: 'button', className: 'dshb-dfile-act', 'aria-label': t('more') + ' · ' + baseName(f.path), onClick: (e) => menu(e, f, query) }, Icon.dots(16)));
+        }));
+    }
+
+    function FilePreview({ t, preview, files, onSelect, onClose, env }) {
+      const { f, path, list, pages, composer, target } = preview;
+      const [revision, setRevision] = useState(0);
+      const [menu, setMenu] = useState(null);
+      const [quote, setQuote] = useState('');
+      const sessionId = f.sessionId;
+      const root = env.sessionDir?.(sessionId);
+      const latest = list.find((entry) => entry.sessionId === sessionId && entry.path === path);
+      const updated = latest && Number.isSafeInteger(f.seq) && latest.seq > f.seq;
+      const absolute = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/;
+      const refPath = (entry) => {
+        if (absolute.test(entry.path)) return entry.path;
+        // A relative path from a relayed report must never resolve under the receiving bot.
+        if (root && entry.sessionId === sessionId && absolute.test(root)) return root.replace(/[\\/]+$/, '') + '/' + entry.path;
+        return preview.home === entry.sessionId ? entry.path : '';
+      };
+      const add = (entry, revise, selection = '') => {
+        const ref = refPath(entry);
+        if (!composer?.current || !ref) return env.notify(t('wsUnavailable'), 'error');
+        const prompt = selection ? t('wsExcerpt', { text: selection }) : revise ? t('wsPrompt') : '';
+        if (composer.current(ref, prompt)) env.notify(t('wsAdded'));
+      };
+      const openMenu = (e, entry, query = preview.query) => {
+        e.preventDefault();
+        const rect = e.currentTarget?.getBoundingClientRect?.();
+        const x = e.clientX || rect?.right || 0, y = e.clientY || rect?.bottom || 0;
+        const host = e.currentTarget?.closest?.('.dshb-preview')?.getBoundingClientRect?.();
+        setMenu({ entry, query, left: Math.max(4, Math.min(x - (host?.left ?? 0), (host?.width ?? 240) - 214)),
+          top: Math.max(4, Math.min(y - (host?.top ?? 0), (host?.height ?? 240) - 176)) });
+      };
+      const copy = async (value) => {
+        try { await navigator.clipboard.writeText(value); env.notify(t('copied')); }
+        catch { env.notify(t('wsCopyFailed'), 'error'); }
+      };
+      const select = (entry, query = preview.query) => onSelect({ ...preview, f: entry, path: entry.path, query, onGone: undefined });
+      const refresh = () => {
+        if (updated) select(latest);
+        else { setRevision((n) => n + 1); setQuote(''); }
+      };
+      const current = path === f.path ? f : { sessionId, path };
+      const menuItems = menu && [
+        { id: 'preview', label: t('previewHere'), icon: Icon.eye(), run: () => select(menu.entry, menu.query) },
+        { id: 'copy', label: t('wsCopy'), icon: Icon.file(), run: () => copy(refPath(menu.entry) || menu.entry.path) },
+        ...(composer ? [
+          { id: 'attach', label: t('wsAttach'), icon: Icon.plus(), disabled: !refPath(menu.entry), run: () => add(menu.entry, false) },
+          { id: 'revise', label: t('wsRevise'), icon: Icon.edit(), disabled: !refPath(menu.entry), run: () => add(menu.entry, true) },
+        ] : []),
+      ];
+      const file = path ? baseName(path) : t('wsTitle');
+      return h(ResizablePane, { kind: 'preview', t, className: 'dshb-preview', 'data-dsh-bots-preview-pane': file, 'aria-label': file },
+        h('div', { className: 'dshb-preview-head' },
+          path ? h('button', { type: 'button', className: 'dshb-dfile-act', title: t('wsTitle'), 'aria-label': t('wsTitle'), 'data-dsh-bots-results-back': true,
+            onClick: () => onSelect({ ...preview, path: '', onGone: undefined }) }, Icon.back(16)) : Icon.layers(18),
+          h('div', { style: { flex: 1, minWidth: 0 } },
+            h('div', { className: 'dshb-dfile-name', style: { color: C.primary } }, file),
+            h('div', { className: 'dshb-preview-path', title: path || root }, path ? outputFolder(path, root) || path : t('wsCount', { n: list.length + pages.length }))),
+          path ? h('button', { type: 'button', className: 'dshb-dfile-act', title: t('refresh'), 'aria-label': t('refresh'), 'data-dsh-bots-result-refresh': true,
+            onClick: refresh }, Icon.refresh()) : null,
+          path ? h('button', { type: 'button', className: 'dshb-dfile-act', 'aria-label': t('more'), onClick: (e) => openMenu(e, current) }, Icon.dots()) : null,
+          h('button', { type: 'button', className: 'dshb-dfile-act', title: t('close'), 'aria-label': t('close'), 'data-dsh-bots-preview-close': true, onClick: onClose }, Icon.close(16))),
+        typeof files?.list === 'function' && sessionId ? h(PreviewFolder, { key: sessionId, t, files, sessionId, menu: openMenu, root, onSelect: (next) => select({ sessionId, path: next }) }) : null,
+        updated ? h('button', { type: 'button', className: 'dshb-results-update', style: { margin: '6px 12px' }, onClick: refresh,
+          'data-dsh-bots-result-update': true }, Icon.refresh(13), t('wsUpdated')) : null,
+        !path && composer && store.state?.localArtifacts ? h('div', { style: { padding: '10px 14px 0' } },
+          h(Btn, { icon: Icon.plus(), 'data-dsh-bots-local-create': true, title: t('wsDraftHint'),
+            onClick: () => { if (composer.current?.(null, t('oaLocalCreate'))) env.notify(t('wsAdded')); } }, t('oaLocalNew'))) : null,
+        path ? h(PreviewBody, { key: revision, t, files, sessionId, path, onGone: path === f.path ? preview.onGone : null, env, onQuote: setQuote })
+          : h(OutputList, { t, list, pages, onArtifact: (page, query) => onSelect({ ...preview, page, query }), select, menu: openMenu, sessionDir: env.sessionDir, initialQuery: preview.query ?? '' }),
+        path && composer ? h('div', { className: 'dshb-result-actions' },
+          h('span', { className: 'dshb-preview-path', title: t('wsDraftHint') }, t(`wsTarget_${target}`)),
+          h(Btn, { size: 'sm', icon: Icon.plus(13), title: t('wsDraftHint'), 'data-dsh-bots-result-attach': true, onClick: () => add(current, false) }, t('wsAttach')),
+          h(Btn, { size: 'sm', kind: 'primary', icon: Icon.edit(13), title: t('wsDraftHint'), 'data-dsh-bots-result-revise': true, onMouseDown: (e) => e.preventDefault(),
+            onClick: () => add(current, true, quote) }, t(quote ? 'wsReviseSelection' : 'wsRevise'))) : null,
+        menu ? h('div', { style: { position: 'absolute', left: menu.left, top: menu.top, zIndex: 30 } },
+          h(Menu, { items: menuItems, onClose: () => setMenu(null), align: 'left' })) : null);
+    }
+
+    function PreviewBody({ t, files, sessionId, path, onGone, env, onQuote }) {
+      const [zoom, setZoom] = useState(false);
+      const textArea = useRef(null);
       const kind = previewKind(path);
+      useEffect(() => {
+        if (typeof document === 'undefined' || !document.addEventListener || (kind !== 'markdown' && kind !== 'text')) return;
+        const changed = () => {
+          const s = document.getSelection?.();
+          const node = textArea.current;
+          onQuote(node && s && !s.isCollapsed && node.contains(s.anchorNode) && node.contains(s.focusNode) ? s.toString().trim() : '');
+        };
+        document.addEventListener('selectionchange', changed);
+        return () => document.removeEventListener('selectionchange', changed);
+      }, [kind, onQuote]);
       const [body, setBody] = useState(null);
       useEffect(() => {
         if (!kind) return;
@@ -7670,9 +8111,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       if (status) return h('div', { role: 'status', style: { padding: 16, color: C.muted, fontSize: SMALL } }, t(status),
         status !== 'loading' && status !== 'deliveredGone' && env.canPreview?.() ? h('div', { style: { marginTop: 8 } }, h('button', { type: 'button', className: 'dshb-link', onClick: () => env.previewFile({ sessionId, path }) }, t('previewInSession'))) : null);
       if (kind === 'html') return h('iframe', { title: baseName(path), sandbox: '', referrerPolicy: 'no-referrer', srcDoc: body.html, style: { flex: 1, minHeight: 0, width: '100%', border: 0, background: '#fff' } });
-      return h('div', { className: 'dshb-scroll', style: { flex: 1 } },
-        body.url ? h('img', { src: body.url, alt: baseName(path), onError: () => setBody({ status: 'previewFailed' }), style: { maxWidth: '100%', display: 'block', margin: '12px auto' } })
-          : kind === 'markdown' ? h('div', { className: 'dshb-rich dshb-mdf', style: { padding: 16 } }, body.markdown)
+      return h('div', { ref: textArea, className: 'dshb-scroll', style: { flex: 1 } },
+        body.url ? h('button', { type: 'button', title: t(zoom ? 'wsFit' : 'wsActual'), 'aria-pressed': zoom, 'data-dsh-bots-result-zoom': true,
+          className: 'dshb-result-image', onClick: () => setZoom((x) => !x) },
+          h('img', { src: body.url, alt: baseName(path), onError: () => setBody({ status: 'previewFailed' }), style: { maxWidth: zoom ? 'none' : '100%', display: 'block', margin: 'auto' } }))
+          : kind === 'markdown' ? h('div', { className: 'dshb-rich dshb-mdf', style: { padding: '16px 22px' } }, body.markdown)
             : h('pre', { className: 'dshb-preview-text' }, body.text));
     }
 
@@ -9584,7 +10027,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             'div',
             { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' } },
             h('span', { style: { fontWeight: 600 } }, appLabel(app, entry, lang)),
-            channel ? h(Badge, { color: entry.color || C.label }, Icon.chat(10), t('chatChannel')) : h('span', { className: 'dshb-mono', style: { fontSize: 11.5, color: C.faint } }, `mcp__${app.serverName}__*`),
+            entry?.runtime === 'plugin' ? null : channel ? h(Badge, { color: entry.color || C.label }, Icon.chat(10), t('chatChannel')) : h('span', { className: 'dshb-mono', style: { fontSize: 11.5, color: C.faint } }, `mcp__${app.serverName}__*`),
             issue ? h(Badge, { color: '#d97706', title: issue, 'data-dsh-bots-app-issue': app.id }, Icon.alert(11), t('needsSetup')) : null,
           ),
           issue
@@ -9782,9 +10225,37 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * kinds the team has (a card says so; another one of a kind can still be added, with its own key).
      * `images`: props of the Images card, whose Add is a bot's (its drawing ability), or null.
      */
-    function AppGallery({ t, lang, catalog, added, busy, onAdd, installs, images: imagesProps, head }) {
+    // This plugin belongs to the whole installation, not a bot's connection list.
+    function OpenArtifactsRow({ t, lang, entry, plugin, rowRef }) {
+      const [saving, setSaving] = useState(false);
+      const [failed, setFailed] = useState(false);
+      const toggle = async (on) => {
+        if (saving) return;
+        setSaving(true);
+        setFailed(false);
+        try {
+          const result = await postJson('settings', { patch: { openArtifacts: on } });
+          if (!result?.ok || result.settings?.openArtifacts !== on) return setFailed(true);
+          tookSettings(result.settings);
+          // A poll started before the change may still carry the old state.
+          if (store.inflight) await store.inflight;
+          await refreshState();
+        } finally { setSaving(false); }
+      };
+      return h('div', { ref: rowRef, 'data-dsh-bots-open-artifacts': true },
+        h(AppRow, {
+          t, lang, app: entry, entry,
+          extra: !plugin.supported || failed ? h('span', { role: 'status', style: { fontSize: SMALL, color: failed ? C.error : C.muted } },
+            t(failed ? 'actionFailed' : 'oaUnavailable')) : null,
+          actions: h(Switch, { 'data-dsh-bots-oa-toggle': true, title: t('oaSwitch'), disabled: saving || !plugin.supported,
+            on: plugin.enabled && plugin.supported, onChange: toggle }),
+        }));
+    }
+
+    function AppGallery({ t, lang, catalog, added, busy, onAdd, installs, images: imagesProps, head, builtIn, onManage }) {
       const s = useStore();
-      const entries = Array.isArray(catalog?.templates) ? catalog.templates : [];
+      const templates = Array.isArray(catalog?.templates) ? catalog.templates : [];
+      const entries = builtIn && templates.length ? [...templates, builtIn] : templates;
       // Harness's own Computer Use: its state is the Host's, read whenever the library shows.
       useEffect(() => {
         void loadComputerUse(true);
@@ -9797,7 +10268,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const needle = q.trim().toLowerCase();
       const catLabel = (id) => pick(categories.find((c) => c.id === id), lang) || id;
       const matches = (e) => !needle || [e.id, e.serverName, pick(e.name, 'en'), pick(e.name, 'zh'), pick(e.description, 'en'), pick(e.description, 'zh'), catLabel(e.category)].some((s) => str(s).toLowerCase().includes(needle));
-      const card = (e) => h(AppCard, { key: e.id, t, lang, entry: e, added: added.has(e.id) && !e.custom, busy, onAdd: () => onAdd(e), region: e.region === 'cn' ? t('regionCn') : '' });
+      const card = (e) => h(AppCard, { key: e.id, t, lang, entry: e, added: e === builtIn || (added.has(e.id) && !e.custom), busy, onAdd: () => onAdd(e), onManage: e === builtIn ? onManage : null, region: e.region === 'cn' ? t('regionCn') : '' });
       const grid = (list) => h('div', { 'data-dsh-bots-gallery-grid': true, style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(232px, 1fr))', gap: 10 } }, list.map(card));
       const subhead = (text, n) => h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6, fontSize: SMALL, fontWeight: 700, color: C.primary, margin: '6px 0 0' } }, text, n !== undefined ? h('span', { style: { fontSize: TINY, fontWeight: 500, color: C.faint } }, n) : null);
       // Axline, an app teams add (its id is from before its rename), featured right after Harness's own Computer Use.
@@ -9881,29 +10352,31 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             void refreshState();
           } else toast(r?.reason || t('actionFailed'), 'error');
         });
-      const list =
-        apps.length === 0
-          ? h('div', { className: 'dshb-card', style: { borderStyle: 'dashed', background: 'transparent', fontSize: SMALL, color: C.faint, textAlign: 'center', padding: '16px 14px' } }, t('noTeamApps'))
-          : RowBox(
-              apps.map((app, i) =>
-                rowWrap(
-                  app.id,
-                  i,
-                  h(AppRow, {
-                    t,
-                    lang,
-                    app,
-                    entry: entryOf(app),
-                    issue: str(app.issue),
-                    extra: h('div', { style: { marginTop: 3 } }, h(UsedBy, { t, ids: app.usedBy, bots })),
-                    actions: [
-                      h(Btn, { key: 'c', size: 'sm', kind: app.issue ? 'primary' : 'default', icon: Icon.edit(12), onClick: () => dialogs.edit(app), 'data-dsh-bots-configure': app.id }, t('configure')),
-                      h(Btn, { key: 'r', size: 'sm', kind: 'ghost', icon: Icon.trash(12), title: t('remove'), className: 'dshb-btn dshb-btn-sm dshb-btn-icon dshb-btn-ghost dshb-btn-danger', onClick: () => setConfirm(app), 'data-dsh-bots-remove-app': app.id }),
-                    ],
-                  }),
-                ),
-              ),
-            );
+      const plugin = s.state?.openArtifacts;
+      const rowRef = useRef(null);
+      const builtIn = plugin ? { id: 'open-artifacts', name: 'Open Artifacts', category: 'work', icon: 'OA',
+        color: '#0d9488', runtime: 'plugin', description: t('oaDescription') } : null;
+      const rows = apps.map((app, i) =>
+        rowWrap(
+          app.id,
+          i,
+          h(AppRow, {
+            t,
+            lang,
+            app,
+            entry: entryOf(app),
+            issue: str(app.issue),
+            extra: h('div', { style: { marginTop: 3 } }, h(UsedBy, { t, ids: app.usedBy, bots })),
+            actions: [
+              h(Btn, { key: 'c', size: 'sm', kind: app.issue ? 'primary' : 'default', icon: Icon.edit(12), onClick: () => dialogs.edit(app), 'data-dsh-bots-configure': app.id }, t('configure')),
+              h(Btn, { key: 'r', size: 'sm', kind: 'ghost', icon: Icon.trash(12), title: t('remove'), className: 'dshb-btn dshb-btn-sm dshb-btn-icon dshb-btn-ghost dshb-btn-danger', onClick: () => setConfirm(app), 'data-dsh-bots-remove-app': app.id }),
+            ],
+          }),
+        ),
+      );
+      if (builtIn) rows.push(rowWrap(builtIn.id, rows.length, h(OpenArtifactsRow, { t, lang, entry: builtIn, plugin, rowRef })));
+      const list = rows.length ? RowBox(rows)
+        : h('div', { className: 'dshb-card', style: { borderStyle: 'dashed', background: 'transparent', fontSize: SMALL, color: C.faint, textAlign: 'center', padding: '16px 14px' } }, t('noTeamApps'));
       const users = (confirm?.usedBy ?? []).length;
       return h(
         'div',
@@ -9921,14 +10394,19 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             'div',
             { style: { maxWidth: 940, display: 'flex', flexDirection: 'column', gap: 24 } },
             catalog && catalog.mcp === false ? h('div', { style: { fontSize: SMALL, color: C.warn } }, t('mcpMissing')) : null,
-            h(Section, { title: t('teamApps', { n: apps.length }) }, list),
+            h(Section, { title: t('teamApps', { n: rows.length }) }, list),
             h(
               Section,
-              { title: t('appGallery'), hint: t('appGalleryHint', { n: entries.length }) },
+              { title: t('appGallery'), hint: t('appGalleryHint', { n: entries.length + (builtIn ? 1 : 0) }) },
               h(AppGallery, {
                 t,
                 lang,
                 catalog,
+                builtIn,
+                onManage: () => {
+                  rowRef.current?.scrollIntoView({ block: 'center' });
+                  rowRef.current?.querySelector('[role=switch]')?.focus({ preventScroll: true });
+                },
                 added: new Set(apps.map((a) => a.template)),
                 busy: dialogs.busy,
                 onAdd: (e) => dialogs.add(e, []),
@@ -10263,7 +10741,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
-    function AppCard({ t, lang, entry, added, busy, onAdd, region }) {
+    function AppCard({ t, lang, entry, added, busy, onAdd, onManage, region }) {
       return h(
         'div',
         { className: 'dshb-appcard', 'data-dsh-bots-template': entry.id },
@@ -10291,7 +10769,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           entry.keyUrl ? h(ExtLink, { href: entry.keyUrl }, isChannelEntry(entry) ? t('createChatBot') : t('getKey')) : entry.homepage ? h(ExtLink, { href: entry.homepage, style: { color: C.faint } }, t('docs')) : null,
           h('span', { style: { flex: 1 } }),
           // The team has one already: another one of a kind has keys of its own (a second GitHub account).
-          h(Btn, { size: 'sm', kind: added ? 'ghost' : 'default', icon: Icon.plus(12), disabled: busy, onClick: onAdd, 'data-dsh-bots-add-app': entry.id }, added ? t('addAnother') : t('add')),
+          onManage
+            ? h(Btn, { size: 'sm', onClick: onManage, 'data-dsh-bots-manage-app': entry.id }, t('configure'))
+            : h(Btn, { size: 'sm', kind: added ? 'ghost' : 'default', icon: Icon.plus(12), disabled: busy, onClick: onAdd, 'data-dsh-bots-add-app': entry.id }, added ? t('addAnother') : t('add')),
         ),
       );
     }
@@ -10648,16 +11128,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       else if (tab === 'schedules') body = h(SchedulesTab, { key: bot.id, t, bot, toast, catalog });
       else if (tab === 'connections' || tab === 'apps') body = h(ConnectionsTab, { key: bot.id, t, bot, toast, catalog, bots: bots ?? [bot], onOpenApps });
       else if (tab === 'memory') body = h(MemoryTab, { key: bot.id, t, bot, env, toast, onSettings });
-      else body = h(ChatTab, { key: bot.id, t, bot, env, toast });
-      return h(
-        'div',
-        { 'data-dsh-bots-detail': bot.id, style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
-        h(
+      const renderHeader = (chatActions) => h(
           'header',
-          { style: { padding: '18px 24px 0', borderBottom: `1px solid ${C.border1}` } },
+          { className: 'dshb-detail-header', style: { borderBottom: `1px solid ${C.border1}` } },
           h(
             'div',
-            { style: { display: 'flex', alignItems: 'center', gap: 14 } },
+            { className: 'dshb-detail-heading' },
             h(Avatar, { avatar: bot.avatar, name: bot.name || bot.handle, size: 56, status, ring: isPrimary, pending: liveBot(bot).avatarPending, title: liveBot(bot).avatarPending ? t('avatarDrawing') : t(`status_${status}`) }),
             h(
               'div',
@@ -10682,9 +11158,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             ),
             h(
               'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 6, flex: 'none', position: 'relative' } },
-              env.canOpen() ? h(Btn, { icon: Icon.chat(14), disabled: opening, onClick: open, 'data-dsh-bots-open': bot.id }, t('openConversation')) : null,
-              isPrimary ? null : h(Btn, { icon: Icon.crown(12), onClick: () => void makePrimary(), 'data-dsh-bots-primary': bot.id }, t('setDispatcher')),
+              { className: 'dshb-detail-actions' },
+              chatActions,
+              env.canOpen() ? h(Btn, { icon: Icon.chat(14), title: t('openConversation'), disabled: opening, onClick: open, 'data-dsh-bots-open': bot.id }, h('span', null, t('openConversation'))) : null,
+              isPrimary ? null : h(Btn, { icon: Icon.crown(12), title: t('setDispatcher'), onClick: () => void makePrimary(), 'data-dsh-bots-primary': bot.id }, h('span', null, t('setDispatcher'))),
               h(Btn, { kind: 'ghost', icon: Icon.dots(16), title: t('more'), onClick: () => setMenu((v) => !v) }),
               menu
                 ? h(Menu, {
@@ -10710,8 +11187,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               ),
             ),
           ),
-        ),
-        body,
+        );
+      return h(
+        'div',
+        { 'data-dsh-bots-detail': bot.id, style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
+        body ? renderHeader(null) : null,
+        body ?? h(ChatTab, { key: bot.id, t, bot, env, toast, renderHeader }),
         confirm
           ? h(Confirm, {
               t,
@@ -13021,7 +13502,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }, [s.nav.tick]);
       const current = bots.find((b) => b.id === selected) ?? bots.find((b) => b.id === primaryId) ?? bots[0] ?? null;
       const shownView = view ?? (s.state && bots.length <= 1 && !bots.some((b) => b.team) ? 'hero' : 'bot');
-      useEffect(() => setPreview(null), [shownView, current?.id, tab, ticketId]);
+      useEffect(() => setPreview(null), [shownView, current?.id, tab, ticketId, needId]);
+      useEffect(() => {
+        if (!s.state?.localArtifacts) setPreview((p) => p?.page?.local ? null : p);
+      }, [s.state?.localArtifacts]);
       /** Start hiring: straight away on an empty roster or from the details, else confirm. */
       const startHire = (team, fromDetail = false) => {
         setDetail(null);
@@ -13048,7 +13532,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           typeof props.SessionProvider === 'function' && typeof props.renderSlot === 'function'
             ? { SessionProvider: props.SessionProvider, renderSlot: props.renderSlot, sessions: env.sessions }
             : null,
-        previewHere: workspaceFiles ? (f, onGone) => setPreview({ f, path: f.path, onGone }) : null,
+        workspaceOwner: preview?.owner,
+        setWorkspace: workspaceFiles || s.state?.localArtifacts || s.state?.apps?.some((a) => a.template === 'open-agent-artifacts') ? setPreview : null,
+        notify: showToast,
         openBot: (bot) =>
           Promise.resolve(env.openBot(bot)).then((r) => {
             if (!r || r.ok === false) showToast(str(r?.reason) || t('openFailed'), 'error');
@@ -13124,7 +13610,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           onUsage: () => setView('usage'),
           onMemory: () => setView('memory'),
           onApps: () => openApps(),
-          appCount: Array.isArray(s.state?.apps) ? s.state.apps.length : 0,
+          appCount: (Array.isArray(s.state?.apps) ? s.state.apps.length : 0) + (s.state?.openArtifacts ? 1 : 0),
           onSettings: () => setSettings(true),
           teamNotes: s.state?.teamNotes ?? 0,
           onTasks: () => {
@@ -13188,7 +13674,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             : null,
           h('div', { className: 'dshb-preview-layout' },
             h('div', { className: 'dshb-preview-main' }, main),
-            preview && workspaceFiles ? h(FilePreview, { key: `${preview.f.sessionId}:${preview.f.seq}:${preview.f.index}`, t, files: workspaceFiles, preview, onSelect: (path) => setPreview({ ...preview, path }), onClose: () => setPreview(null), env }) : null,
+            preview?.page ? ((preview.page.local ? s.state?.localArtifacts : oaaOrigin(preview.page.url)) ? h(preview.page.local ? LocalArtifact : ArtifactView, {
+              key: preview.page.url, t, page: preview.page, composer: preview.composer, target: preview.target, notify: showToast,
+              onBack: () => setPreview({ ...preview, page: null }), onClose: () => setPreview(null),
+            }) : null) : preview && (workspaceFiles || (s.state?.localArtifacts || preview.pages.length) && !preview.path) ? h(FilePreview, { key: JSON.stringify([preview.target, preview.f.sessionId, preview.path, preview.f.seq, preview.f.index]), t, files: workspaceFiles, preview, onSelect: setPreview, onClose: () => setPreview(null), env: env2 }) : null,
           ),
         ),
         creating
@@ -13662,6 +14151,46 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         filePickerEmpty: 'No file matches',
         filePickerMore: 'More files match: type more of the name',
         filePickerFailed: 'The files could not be listed',
+        wsUpdated: 'New delivery available. Load the latest file',
+        wsTitle: 'Outputs',
+        wsBusy: 'Wait for your message to send, then try again.',
+        oaVersions: 'Versions',
+        oaLive: 'Live',
+        oaHistoryError: 'Version history unavailable. Check sign-in, access and allowed origins.',
+        oaUnavailable: 'Unavailable',
+        oaSwitch: 'Enable Open Artifacts',
+        oaDescription: 'Create interactive pages and charts in chat and revisit earlier versions.',
+        oaSaved: 'Saved artifact “{title}”',
+        oaLocal: 'Local artifact',
+        oaLocalNew: 'Create interactive artifact',
+        oaLocalCreate: 'Create an interactive artifact on this computer. Keep it local and return its card here.\n',
+        oaLocalRequest: 'Update this local artifact using its latest version. Return the updated card here.\n{url}\n\nChanges\n',
+        oaLocalFail: 'Cannot open this local artifact. Check that Bots is running on this computer.',
+        oaPage: 'Open Agent Artifacts',
+        oaOpen: 'Open in Open Agent Artifacts',
+        oaReference: 'Reference page',
+        oaFallback: 'Page unavailable? Open it in a new tab to sign in or check access, then refresh.',
+        oaRequest: 'Please update this page in Open Agent Artifacts and return the updated link. Read the latest version before editing.\n{url}\n\nRequested changes\n',
+        wsCount: '{n} outputs here',
+        wsSearch: 'Find a file or description',
+        wsNoMatch: 'No matching files',
+        wsEmpty: 'Files shared by bots will appear here.',
+        wsAttach: 'Reference',
+        wsRevise: 'Ask for changes',
+        wsReviseSelection: 'Revise selection',
+        wsTarget_chat: 'Chat draft',
+        wsTarget_thread: 'Thread draft',
+        wsTarget_ticket: 'Task draft',
+        wsTarget_need: 'Request draft',
+        wsPrompt: 'Please revise the attached file. Here are my changes\n',
+        wsExcerpt: 'Please revise this passage from the attached file\n\n{text}\n\nChanges: ',
+        wsDraftHint: 'Add to the draft without sending',
+        wsAdded: 'Added to draft. Review before sending.',
+        wsCopy: 'Copy path',
+        wsCopyFailed: 'Could not copy. Select the path to copy it.',
+        wsUnavailable: 'Cannot safely reference this file in the current draft.',
+        wsFit: 'Fit image to width',
+        wsActual: 'Actual size',
         previewFolderLabel: 'Workspace files',
         previewFolderUp: 'Go up one folder',
         previewFolderEmpty: 'No files or folders to show',
@@ -14393,6 +14922,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needNoReports: 'No report yet.',
         needTasks: 'The tasks behind it ({n})',
         needQuestion: '{name} asks:',
+        needApproval: '{name} waits for your approval:',
         needAnswer: 'Answer',
         needRename: 'Rename',
         needRenamed: 'Renamed.',
@@ -15151,6 +15681,46 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         filePickerEmpty: '没有匹配的文件',
         filePickerMore: '还有更多匹配的文件，多输入几个字缩小范围',
         filePickerFailed: '读取文件列表失败',
+        wsUpdated: 'Bot 已重新交付，查看最新内容',
+        wsTitle: '成果',
+        wsBusy: '消息还在发送中，请稍后再试。',
+        oaVersions: '版本记录',
+        oaLive: '当前版本',
+        oaHistoryError: '无法读取版本记录，请检查登录、权限和允许的来源。',
+        oaUnavailable: '当前环境不可用',
+        oaSwitch: '启用 Open Artifacts',
+        oaDescription: '在对话中制作交互页面和图表，随时查看历史版本。',
+        oaSaved: '已保存作品「{title}」',
+        oaLocal: '本机交互作品',
+        oaLocalNew: '创建交互作品',
+        oaLocalCreate: '请在本机创建一个交互作品，完成后把作品卡片发回这里。\n',
+        oaLocalRequest: '请读取本机作品的最新版本，在原作品上修改，再把新版卡片发回这里。\n{url}\n\n修改要求\n',
+        oaLocalFail: '无法打开本机作品，请确认在运行 Bots 的电脑上查看。',
+        oaPage: '交互作品',
+        oaOpen: '在作品库中打开',
+        oaReference: '引用作品',
+        oaFallback: '若无法查看，请在新标签页打开作品，登录或检查权限后刷新。',
+        oaRequest: '请在 Open Agent Artifacts 中修改这个作品。先读取最新版本，再更新原作品并返回链接。\n{url}\n\n修改要求\n',
+        wsCount: '当前记录中有 {n} 项成果',
+        wsSearch: '搜索文件名、路径或说明',
+        wsNoMatch: '没有匹配的文件',
+        wsEmpty: 'Bot 交付的文件会显示在这里。',
+        wsAttach: '引用文件',
+        wsRevise: '让 Bot 修改',
+        wsReviseSelection: '修改选段',
+        wsTarget_chat: '对话草稿',
+        wsTarget_thread: '讨论串草稿',
+        wsTarget_ticket: '任务草稿',
+        wsTarget_need: '需求草稿',
+        wsPrompt: '请修改引用的文件，我的要求是\n',
+        wsExcerpt: '请修改引用文件中的这段内容\n\n{text}\n\n修改要求：',
+        wsDraftHint: '仅添加到草稿，不会自动发送',
+        wsAdded: '已加入草稿，确认后再发送。',
+        wsCopy: '复制路径',
+        wsCopyFailed: '复制失败，请手动选择路径。',
+        wsUnavailable: '无法在当前草稿中定位这个文件。',
+        wsFit: '适应宽度',
+        wsActual: '原始大小',
         previewFolderLabel: '工作目录',
         previewFolderUp: '返回上级目录',
         previewFolderEmpty: '没有可显示的文件或文件夹',
@@ -15870,6 +16440,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needNoReports: '还没有汇报。',
         needTasks: '背后的任务（{n}）',
         needQuestion: '{name} 在问：',
+        needApproval: '{name} 等你批准：',
         needAnswer: '去回答',
         needRename: '改标题',
         needRenamed: '标题已更新。',
@@ -16478,12 +17049,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // kadaliao/dsh-plugins, and `node scripts/sync-updates.mjs` there writes it into each plugin's client.js:
     // edit it there, not here.
     //
-    // Each plugin checks only itself: once when it loads, and again when its view opens. It asks Harness's plugin
+    // Each plugin checks only itself: once when it loads, again when its view opens, and when the window comes back to
+    // the front after an hour or more, so a page left open for days still hears of a new version. It asks Harness's plugin
     // manager whether a newer version is out (`listVersions`, the same check as its Plugins page). A newer one shows
     // as a bar across the top of the view, which `opens(View)` wraps (the plugin's panel, Prompt EN's vocabulary
     // tab), and as an 「更新」 mark on the plugin's sidebar entry, which `marks(Glyph)` wraps (a dot while the sidebar
     // is folded to its icon rail). Update runs Harness's `updateBundle`: the new version is checked first, and a
-    // failed install puts the old one back. Nothing runs on a timer.
+    // failed install puts the old one back. Nothing runs on a timer: coming back to the window is what asks again.
     //
     // A plugin that updates itself is removed mid-update, and Harness closes its view with it; its new client half
     // then loads in place. What the update is doing lives on `window.__kadaliaoDshSelfUpdate`, where the copy that
@@ -16501,6 +17073,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const SETTLE_MS = 10 * 60e3;
       // Opening the view again this soon reuses the last answer instead of asking the registry again.
       const REUSE_MS = 60e3;
+      // The window coming back to the front asks again once the last question is this old.
+      const RECHECK_MS = 3600e3;
       const DONE_HIDE_MS = 15e3;
       const ACTIVE = new Set(['checking', 'removing', 'installing', 'restoring']);
       const React = options.React;
@@ -16596,7 +17170,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // --- what this copy knows, and what outlives it ---------------------------------------------
 
       /** This copy's own view of the plugin: the Remote it may use, the last offer, and whether the view is open. */
-      const local = { remote: null, offer: null, checking: false, checkedAt: 0, viewing: 0 };
+      const local = { remote: null, offer: null, checking: false, checkedAt: 0, askedAt: 0, viewing: 0 };
       const renders = new Set();
 
       const handoff = (() => {
@@ -16735,6 +17309,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       async function check(remote) {
         if (local.checking) return;
         local.checking = true;
+        local.askedAt = now();
         try {
           const bundle = await mine(remote);
           // An unreadable list is asked again the next time the view opens.
@@ -16776,6 +17351,28 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       /** Ask again when the view is open and the last answer is older than a minute. */
       function maybeCheck() {
         if (local.viewing > 0) lookNow();
+      }
+
+      /** The window is in front again: ask when the last question, answered or not, is an hour old. */
+      function returned() {
+        if (g.document?.hidden === true) return;
+        if (now() - Math.max(local.checkedAt, local.askedAt) < RECHECK_MS) return;
+        lookNow();
+      }
+
+      /** Listen for the window coming back: focus, or the tab shown again. */
+      function listenForReturn() {
+        const doc = g.document;
+        const offs = [];
+        for (const target of [g, doc]) {
+          if (typeof target?.addEventListener !== 'function') continue;
+          const event = target === doc ? 'visibilitychange' : 'focus';
+          target.addEventListener(event, returned);
+          offs.push(() => target.removeEventListener?.(event, returned));
+        }
+        return () => {
+          for (const off of offs.splice(0)) off();
+        };
       }
 
       async function revalidate(remote) {
@@ -17227,9 +17824,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
       // --- joining ---------------------------------------------------------------------------------
 
-      const api = { opens, marks, markOf, opened, check, update, later, skip, close, shown, readStore, choose, outcomeOf, headline, local, handoff, About, version: VERSION, repo: REPO };
+      const api = { opens, marks, markOf, opened, returned, check, update, later, skip, close, shown, readStore, choose, outcomeOf, headline, local, handoff, About, version: VERSION, repo: REPO };
       if (typeof ctx.effect === 'function') {
         ctx.effect(() => injectMarkStyle(), `${self}: update mark style`);
+        ctx.effect(() => listenForReturn(), `${self}: update check on return`);
         ctx.effect(() => {
           handoff.listeners.add(notify);
           return () => {
@@ -17458,6 +18056,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           // The Client Session Controller (the task page's embedded view retains its Session here).
           sessions: () => service('sessions'),
           workspaceFiles: () => workspaceFiles,
+          sessionDir: (id) => {
+            try { return str(service('sessions')?.list?.getSnapshot?.()?.byId?.[id]?.cwd); }
+            catch { return ''; }
+          },
           // Asked at use: the workspace service may come up after this client does.
           canPickDirectory: () => directoryPicker() !== null,
           pickDirectory: () => (directoryPicker() ?? (() => null))(),

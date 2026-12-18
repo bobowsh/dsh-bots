@@ -141,9 +141,11 @@ test('bot_create saves the selected model and built-in ability groups independen
   const selection = { provider: 'local', model: 'chat::small' };
   const capabilities = ['web', 'files'];
   const others = ABILITIES.filter((a) => !capabilities.includes(a.id)).flatMap((a) => a.tools);
+  // Left out, the risky groups start off, as on a hired template bot (0.27.3).
+  const risky = ABILITIES.filter((a) => a.risky).flatMap((a) => a.tools);
   for (const [args, expectedModel, expectedDeny] of [
-    [{}, null, []],
-    [{ model }, selection, []],
+    [{}, null, risky],
+    [{ model }, selection, risky],
     [{ capabilities }, null, others],
     [{ model, capabilities }, selection, others],
     [{ capabilities: [] }, null, ABILITIES.flatMap((a) => a.tools)],
@@ -154,6 +156,17 @@ test('bot_create saves the selected model and built-in ability groups independen
     assert.deepEqual(saved.tools, { deny: expectedDeny });
     await call('bot_delete', { bot: bot.id });
   }
+});
+
+test('0.27.3: a bot made in the panel starts with managing Harness plugins off; saving it later keeps what it has', async () => {
+  const r = api.routes.save.post({ bot: { name: 'Fresh', handle: 'fresh', bio: '', persona: 'You help.' } });
+  assert.equal(r.ok, true);
+  assert.deepEqual(api.store.find('fresh').tools.deny, ['plugin_manager']);
+  // Turned on in its profile (the panel sends the whole deny list), it stays on through later saves.
+  api.routes.save.post({ bot: { id: r.bot.id, tools: { deny: [] } } });
+  api.routes.save.post({ bot: { id: r.bot.id, bio: 'Still helps.' } });
+  assert.deepEqual(api.store.find('fresh').tools.deny, []);
+  await call('bot_delete', { bot: r.bot.id });
 });
 
 test('bot_create rejects invalid models and capabilities before saving a bot', async () => {
@@ -1619,4 +1632,87 @@ test('the first start of 0.23 moves every bot\'s own apps to the team, backs the
   assert.deepEqual(second.library.list().map((a) => a.id), ['gh-a', 'tg-a']);
   for (const dispose of hh2.effects) if (typeof dispose === 'function') dispose();
   await settle();
+});
+
+test('Open Agent Artifacts: normalize the trusted origin, isolate the agent token and never reuse it across sites', () => {
+  const { api } = channelHarness(fakeChannelModule().load);
+  const atlas = api.store.find('atlas');
+  const save = (app, bots) => api.routes['apps/save'].post({ app, bots });
+  const input = { template: 'open-agent-artifacts', serverName: 'artifacts', name: 'OAA' };
+  const origin = 'https://studio.example.org';
+  const token = 'oad_fake_local_test';
+  for (const bad of ['http://studio.example.org', origin + '/mcp', origin + '?x=1', origin + '#token', 'https://a@studio.example.org', 'javascript:alert(1)', '']) {
+    assert.equal(save({ ...input, values: { origin: bad, token } }).ok, false, bad);
+  }
+  assert.equal(save({ ...input, values: { origin } }).ok, false);
+  const { app } = save({ ...input, values: { origin: origin.toUpperCase() + '/', token } }, [atlas.id]);
+  assert.equal(app.issue, '');
+  assert.equal(app.values.origin, origin);
+  assert.equal(app.values.token, '••••••••');
+  assert.ok(!JSON.stringify(api.state()).includes(token));
+  assert.equal(save(app).ok, true);
+  assert.equal(save({ id: app.id }, []).ok, true);
+  assert.equal(save({ ...app, values: { ...app.values, origin: 'https://other.example' } }).ok, false);
+  const cfg = mcpConfigOf(api.library.get(app.id));
+  assert.equal(cfg.transport, 'streamable-http');
+  assert.equal(cfg.url, origin + '/mcp');
+  assert.deepEqual(cfg.headers, { Authorization: 'Bearer ' + token });
+  const local = save({ ...app, values: { origin: 'http://127.0.0.1:8848', token: 'oad_new' } });
+  assert.equal(local.ok, true);
+  assert.equal(mcpConfigOf(api.library.get(app.id)).url, 'http://127.0.0.1:8848/mcp');
+});
+
+test('Open Artifacts is system-wide, respects file access, and unregisters immediately when disabled', async () => {
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-oa-'));
+  const hh = fakeHarness();
+  const calls = [];
+  let closed = 0;
+  try {
+    const installed = apply(hh.ctx, {}, { localArtifacts: {
+      async run(args) { calls.push(args); return { text: 'ok' }; },
+      close() { closed++; },
+    } });
+    assert.deepEqual(installed.state().openArtifacts, { enabled: true, supported: true });
+    assert.equal(installed.state().localArtifacts, true);
+    assert.equal(installed.state().apps.length, 0);
+    const atlas = installed.store.find('atlas');
+    const editor = installed.store.save({ name: 'Editor' });
+    const denied = installed.store.save({ name: 'NoWriting', tools: { deny: ['write'] } });
+    const open = async (bot) => (await installed.routes.open.post({ id: bot.id })).sessionId;
+    const args = { action: 'create', title: 'Card', html: '<p>Hello</p>' };
+    const run = (sid) => hh.tools_call('bots_artifact', args, sid);
+    await assert.rejects(run('unrelated'), /Bots conversation/);
+    const sid = await open(atlas);
+    await run(sid);
+    await assert.rejects(run(await open(denied)), /file access/);
+    await run(await open(editor));
+    assert.deepEqual(calls, [args, args]);
+    const persona = () => hh.agentsById.get(sid).sections.get('bots:persona').text();
+    assert.match(persona(), /only when the user explicitly asks/);
+    const cached = hh.tools.get('bots_artifact');
+    const toggle = (value) => installed.routes.settings.post({ patch: { openArtifacts: value } });
+    assert.equal((await toggle('no')).ok, false);
+    await toggle(false);
+    assert.equal(closed, 1);
+    assert.equal(hh.tools.has('bots_artifact'), false);
+    assert.equal(installed.state().localArtifacts, false);
+    assert.match(persona(), /Default to downloadable files/);
+    assert.doesNotMatch(persona(), /bots_artifact/);
+    await assert.rejects(cached.execute(args, { agent: { session: { id: sid } } }), /disabled/);
+    const other = fakeHarness();
+    const restarted = apply(other.ctx, {}, { localArtifacts: { close() {} } });
+    assert.equal(restarted.state().openArtifacts.enabled, false);
+    assert.equal(other.tools.has('bots_artifact'), false);
+    for (const dispose of other.effects) dispose?.();
+    await toggle(true);
+    assert.equal(hh.tools.has('bots_artifact'), true);
+    await run(sid);
+    assert.equal(calls.length, 3);
+    assert.equal(installed.state().apps.length, 0);
+    assert.equal(installed.routes['local-artifacts/view'], undefined, 'never register grants in the shared mobile route table');
+  } finally {
+    for (const dispose of hh.effects) dispose?.();
+    process.env.DSH_HOME = before;
+  }
 });

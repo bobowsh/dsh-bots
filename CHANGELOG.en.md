@@ -62,6 +62,44 @@ version is out ([Updates](docs/guide.en.md#updates)).
   `journal.jsonl` is the history of those memory files rather than a work log, so nothing is imported as a journal
   and the work log starts empty.
 
+## 0.27.3 — 2026-12-18
+
+- **A new bot starts with Manage Harness plugins off.** Bots hired from a team template always had it off, but a
+  bot made with **New bot**, or by another bot, had it on. Now they match: the ability is marked **Use with care**
+  and a bot rarely needs it; turn it on under **Abilities** on its profile. Bots you already have keep what they
+  have; turn it off on a bot's profile if you like.
+
+## 0.27.2 — 2026-12-18
+
+- **On Harness 0.3.0-rc.4, a bot's abilities and the dispatcher's limits apply again.** That Harness lists its
+  tools in a new way that Bots could not read: **Abilities** on a bot's profile said no tools were listed, an
+  ability turned off stayed on, and the dispatcher could write files and run commands itself. Bots now reads
+  both ways, so the list, the abilities you turn off and the dispatcher's limits are back. **If you run Harness
+  0.3.0-rc.4, update to this version.**
+- **A card goes to Waiting for you when a bot asks you with a question card or waits for you to allow a tool.**
+  Only a question written in a report moved it there; a question card or an approval left it in progress, and
+  the sidebar's **Requests** count missed it. The card shows what is asked; for an approval, its page says it waits for your approval.
+- **Add to To do keeps who you chose.** A card filed for a teammate with **Add to To do** lost that choice and
+  went to the dispatcher when it started. **Start** on its page, or a drag to **In progress**, now hands it to
+  the bot you chose; its page lets you change that before it starts.
+
+## 0.27.1 — 2026-12-18
+
+- **Works on Harness 0.3.0.** Bots declared that it works with Harness below 0.3.0 (release candidates
+  included), so once 0.3.0 itself is out Harness would refuse to load it and would not offer a newer version.
+  It now declares Harness below 0.4.0. **Update to this version before Harness updates to 0.3.0.** If Harness
+  gets there first, update Bots from **Plugins**.
+- **An open window hears of a new version.** When the window comes back to the front and the last check is
+  an hour old, Bots checks again, so a window left open for days still shows **Update** in the sidebar. Still
+  no timers. See [Updates](docs/guide.en.md#updates).
+
+## 0.27.0 — 2026-12-18
+
+- **Review outputs beside chat.** Search recent deliveries, right-click to copy a path or reference a file, zoom images, and select text to request changes. Review the draft before sending.
+- **Local interactive artifacts.** Choose Outputs → Create interactive artifact to ask for a calculator, chart or interactive page. Open the card to use it and click the clock to browse versions. No server address or token is needed on supported local hosts. You can also connect a separate Open Agent Artifacts server.
+- **Downloadable files remain the default.** Ask explicitly for an interactive artifact. Turn the local plugin off under Apps → Added → Open Artifacts without deleting saved work.
+- Outputs and New topic now sit at the top right of chat. Outputs toggles the pane and stays highlighted only while it is open.
+
 ## 0.26.1 — 2026-12-16
 
 - **The Chinese panel calls the dispatcher 调度员 everywhere.** Some places said 调度者 and others 调度员; now it is

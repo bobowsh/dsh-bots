@@ -3275,9 +3275,9 @@ test('channels: messages from and to a chat app are marked in the thread and the
 
 // --- usage, memory, topics, settings, model sources ------------------------------------------
 
-async function openView(attr) {
+async function openView(attr, services = {}) {
   const { exports, hooks } = await loadClient();
-  const { ctx, seen } = fakeContext();
+  const { ctx, seen } = fakeContext({ services });
   exports.apply(ctx);
   const posts = mockFetch();
   const panel = seen.slots.find((s) => s.options.name === 'main').component;
@@ -6890,9 +6890,9 @@ test('threads: a Host that runs another Bots than this page says to restart Harn
   const stale = await threadsChat({ state: { botsVersion: '0.9.0' } });
   const [banner] = findAll(stale.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined);
   assert.equal(banner?.props['data-dsh-bots-version-stale'], '0.9.0');
-  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.26\.1\. Quit and reopen Harness/);
+  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.27\.3\. Quit and reopen Harness/);
   stale.hooks.runCleanups();
-  for (const state of [{ botsVersion: '0.26.1' }, { version: 7 }, {}]) {
+  for (const state of [{ botsVersion: '0.27.3' }, { version: 7 }, {}]) {
     const v = await threadsChat({ state });
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined).length, 0, JSON.stringify(state));
     v.hooks.runCleanups();
@@ -8830,4 +8830,435 @@ test('issue #94: a task the Host says does not exist (HTTP 200 + ok:false, as se
     v.restore();
     v.hooks.runCleanups();
   }
+});
+
+/** Outputs and drafts are local to one conversation; the underlying files keep their source. */
+const resultFile = (sessionId, path, seq = 1) => ({ sessionId, path, seq, index: 0, name: path.split('/').pop() });
+const resultServices = (reads = []) => ({
+  remote: { workspaceFiles: {
+    readBytes: async (sessionId, path) => {
+      reads.push([sessionId, path]);
+      return { ok: true, value: { data: new TextEncoder().encode('Document ' + reads.length), eof: true } };
+    },
+  } },
+});
+
+test('outputs group repeated deliveries by source and path, filter without reading files, then refresh on demand', async () => {
+  const reads = [];
+  const path = '/work/proposal.md';
+  const files = [resultFile('first', path), resultFile('second', path), resultFile('first', path, 3),
+    ...Array.from({ length: 5 }, (_, i) => resultFile('first', '/work/extra' + i + '.txt', 4 + i))];
+  const v = await threadsChat({
+    items: files.map((file, i) => ({ ...mainItems()[2], id: 'report' + i, delivered: [file] })),
+    services: resultServices(reads),
+  });
+  click(v.tree, 'data-dsh-bots-workspace', 'chat');
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-result'), [...files.slice(3).reverse().map((f) => f.path), path, path]);
+  findAll(v.tree, (n) => n.type === 'input' && n.props.type === 'search' && n.props.placeholder?.includes('description'))[0].props.onChange({ target: { value: 'PROPOSAL' } });
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-result'), [path, path]);
+  assert.equal(reads.length, 0);
+  findAll(v.tree, (n) => n.props['data-dsh-bots-result'] === path)[1].props.onClick();
+  await v.rerender();
+  assert.deepEqual(reads, [['second', path]]);
+  click(v.tree, 'data-dsh-bots-result-refresh');
+  await v.rerender();
+  assert.deepEqual(reads[1], ['second', path]);
+  click(v.tree, 'data-dsh-bots-results-back');
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-result'), [path, path], 'Back keeps the search');
+  const search = findAll(v.tree, (n) => n.type === 'input' && n.props.type === 'search' && n.props.placeholder?.includes('description'))[0];
+  assert.equal(search.props.value, 'PROPOSAL');
+  search.props.onChange({ target: { value: '' } });
+  await v.rerender();
+  assert.equal(attrs(v.tree, 'data-dsh-bots-result').length, 7);
+});
+
+test('outputs: revising a relayed file appends to the draft and never sends; references deduplicate', async () => {
+  const f = resultFile('ticket-delegate', '/project/设计稿.md');
+  const v = await threadsChat({ items: [{ ...mainItems()[2], delivered: [f] }], services: resultServices() });
+  const input = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+  input().onChange({ target: { value: 'Draft first' } });
+  click(v.tree, 'data-dsh-bots-delivered-preview', f.name);
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-result-attach');
+  await v.rerender();
+  assert.equal(input().value, 'Draft first');
+  click(v.tree, 'data-dsh-bots-result-revise');
+  await v.rerender();
+  assert.match(input().value, /^Draft first\n\nPlease revise/);
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-file-ref'), [f.path]);
+  assert.equal(v.posts.filter((p) => p.path.endsWith('/send')).length, 0);
+  click(v.tree, 'data-dsh-bots-send');
+  await v.rerender();
+  const sent = v.posts.filter((p) => p.path.endsWith('/send'));
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].body.files, [f.path]);
+  assert.equal(sent[0].body.to, 'bot-a');
+});
+
+test('outputs in a thread add to that thread, not the home draft', async () => {
+  const f = resultFile('ticket-writer', '/desk/notes.txt');
+  const replies = beijingReplies();
+  replies[1].delivered = [f];
+  const v = await threadsChat({ replies: { pbeijing1: replies }, services: resultServices() });
+  click(v.tree, 'data-dsh-bots-thread-bar', 'pbeijing1');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-workspace', 'thread');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-result', f.path);
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-result-revise');
+  await v.rerender();
+  assert.deepEqual(attrs(pane(v.tree), 'data-dsh-bots-file-ref'), [f.path]);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props.value, '');
+  click(v.tree, 'data-dsh-bots-thread-send', 'pbeijing1');
+  await v.rerender();
+  const sent = v.posts.find((p) => p.path.endsWith('/send'));
+  assert.equal(sent.body.replyTo, 'pbeijing1');
+  assert.deepEqual(sent.body.files, [f.path]);
+});
+
+test('workspace files can open before the first delivery and the menu references the correct path', async () => {
+  const services = resultServices();
+  const requests = [];
+  services.sessions = { list: { getSnapshot: () => ({ byId: { 'sess-a': { cwd: '/my project' } } }) } };
+  services.remote.workspaceFiles.list = async (sid, path) => {
+    requests.push([sid, path]);
+    return folderListing(path, [{ name: 'hero.png', type: 'file' }]);
+  };
+  const v = await threadsChat({ services });
+  click(v.tree, 'data-dsh-bots-workspace', 'chat');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-preview-folder-toggle');
+  await v.rerender();
+  assert.deepEqual(requests, [['sess-a', '.']]);
+  findAll(v.tree, (n) => n.props['data-dsh-bots-preview-folder-entry'] === 'hero.png')[0].props.onContextMenu({ preventDefault() {} });
+  await v.rerender();
+  findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).includes('Reference'))[0].props.onClick();
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-file-ref'), ['/my project/hero.png']);
+  assert.equal(v.posts.filter((p) => p.path.endsWith('/send')).length, 0);
+});
+
+test('a relative path in another session without a known folder is never attached to the home draft', async () => {
+  const services = resultServices();
+  services.remote.workspaceFiles.list = async (sid, path) => folderListing(path, [{ name: 'other.txt', type: 'file' }]);
+  const v = await threadsChat({ items: [{ ...mainItems()[2], delivered: [resultFile('ticket-remote', '/other/paper.md')] }], services });
+  click(v.tree, 'data-dsh-bots-delivered-preview', 'paper.md');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-preview-folder-toggle');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-preview-folder-entry', 'other.txt');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-result-attach');
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-file-ref'), []);
+  assert.match(collect(v.tree).join(' '), /Cannot safely reference/);
+});
+
+test('outputs: a new delivery signals an update without changing the current preview or draft', async () => {
+  const f = resultFile('ticket-writer', '/project/brief.txt');
+  const reads = [];
+  const oldInterval = globalThis.setInterval;
+  let poll;
+  globalThis.setInterval = (fn, ms, ...args) => {
+    if (ms === 3000) poll = fn;
+    return oldInterval(fn, ms, ...args);
+  };
+  try {
+    const v = await threadsChat({ items: [{ ...mainItems()[2], delivered: [f] }], services: resultServices(reads) });
+    click(v.tree, 'data-dsh-bots-delivered-preview', f.name);
+    await v.rerender();
+    const input = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+    input().onChange({ target: { value: 'Do not replace me' } });
+    v.host.items = [...v.host.items, { ...mainItems()[2], id: 'new', delivered: [{ ...f, seq: 2 }] }];
+    poll();
+    await v.rerender();
+    assert.equal(reads.length, 1);
+    assert.match(collect(v.tree).join(' '), /Document 1/);
+    click(v.tree, 'data-dsh-bots-result-update');
+    await v.rerender();
+    assert.match(collect(v.tree).join(' '), /Document 2/);
+    assert.equal(input().value, 'Do not replace me');
+    assert.deepEqual(attrs(v.tree, 'data-dsh-bots-result-update'), []);
+  } finally { globalThis.setInterval = oldInterval; }
+});
+
+for (const scope of ['ticket', 'need']) {
+  test('outputs: a file on a ' + scope + ' report stays in that composer', async () => {
+    const task = scope === 'ticket';
+    const report = task ? TICKET_DETAIL.tquestion.reports[0] : NEED_HISTORY.nwaiting1.at(-1);
+    const file = resultFile('ticket-tquestion', '/design/palette.md');
+    const before = report.files;
+    report.files = [file];
+    try {
+      const v = await openView(task ? 'data-dsh-bots-tasks-entry' : 'data-dsh-bots-needs-entry', resultServices());
+      click(v.tree, task ? 'data-dsh-bots-task' : 'data-dsh-bots-need', task ? 'tquestion' : 'nwaiting1');
+      await v.rerender();
+      if (!task) {
+        click(v.tree, 'data-dsh-bots-need-history-toggle', 'nwaiting1');
+        await v.rerender();
+      }
+      click(v.tree, 'data-dsh-bots-workspace', scope);
+      await v.rerender();
+      click(v.tree, 'data-dsh-bots-result', file.path);
+      await v.rerender();
+      click(v.tree, 'data-dsh-bots-result-revise');
+      await v.rerender();
+      const composer = findAll(v.tree, (n) => n.props['data-dsh-bots-' + scope + '-composer'])[0];
+      assert.match(composer.props.value, /Please revise/);
+      assert.deepEqual(attrs(v.tree, 'data-dsh-bots-file-ref'), [file.path]);
+      assert.ok(!v.posts.some((p) => p.path.endsWith('/message')));
+    } finally {
+      if (before === undefined) delete report.files;
+      else report.files = before;
+    }
+  });
+}
+
+test('outputs: show a compact source folder but read and reference the full original path', async () => {
+  const reads = [];
+  const services = resultServices(reads);
+  const cwd = '/long/home/path/launch';
+  const f = resultFile('ticket-writer', cwd + '/reports/brief.md');
+  const other = resultFile('ticket-review', 'C:\\work\\review\\brief.md');
+  services.sessions = { list: { getSnapshot: () => ({ byId: {
+    'ticket-writer': { cwd }, 'ticket-review': { cwd: 'C:\\work\\review' },
+  } }) } };
+  const v = await threadsChat({ items: [{ ...mainItems()[2], delivered: [f, other] }], services });
+  click(v.tree, 'data-dsh-bots-workspace', 'chat');
+  await v.rerender();
+  const rows = findAll(v.tree, (n) => n.props['data-dsh-bots-result']);
+  assert.deepEqual(rows.map((n) => collect(n).join(' ')), ['brief.md launch / reports', 'brief.md review']);
+  assert.equal(rows[0].props.title, f.path);
+  click(v.tree, 'data-dsh-bots-result', f.path);
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-result-attach');
+  await v.rerender();
+  assert.deepEqual(reads, [[f.sessionId, f.path]]);
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-file-ref'), [f.path]);
+});
+
+const oaOrigin = 'https://artifacts.example';
+const oaPage = oaOrigin + '/p/F8_abc-9';
+const oaState = { apps: [{ template: 'open-agent-artifacts', values: { origin: oaOrigin, token: '••••••••' } }] };
+const oaMessage = (text) => ({ id: 'oa1', kind: 'reply', text, from: 'bot-a', to: 'user', chat: 'bot-a', at: Date.now() });
+
+test('OAA: a trusted page is opt-in, deduplicated, and edits are only staged as a link in its own draft', async () => {
+  const v = await threadsChat({ items: [oaMessage('[Route plan](' + oaPage + ') ' + oaPage)], state: oaState });
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-artifact'), ['F8_abc-9']);
+  assert.equal(findAll(v.tree, (n) => n.type === 'iframe').length, 0);
+  click(v.tree, 'data-dsh-bots-workspace', 'chat');
+  await v.rerender();
+  const pane = findAll(v.tree, (n) => n.props['data-dsh-bots-preview-pane'])[0];
+  assert.match(collect(pane).join(' '), /Route plan/);
+  assert.deepEqual(attrs(pane, 'data-dsh-bots-artifact'), ['F8_abc-9']);
+  click(pane, 'data-dsh-bots-artifact', 'F8_abc-9');
+  await v.rerender();
+  const frame = findAll(v.tree, (n) => n.type === 'iframe')[0];
+  assert.equal(frame.props.src, oaPage + '?embed=1&lang=en');
+  assert.equal(frame.props.referrerPolicy, 'no-referrer');
+  assert.doesNotMatch(frame.props.sandbox, /allow-top-navigation|allow-popups/);
+  click(v.tree, 'data-dsh-bots-artifact-revise');
+  await v.rerender();
+  const draft = findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props.value;
+  assert.ok(draft.includes(oaPage));
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-file-ref'), []);
+  assert.equal(v.posts.filter((x) => x.path.endsWith('/send')).length, 0);
+});
+
+test('OAA: unconfigured servers, lookalikes, credentials, shares and code do not create interactive previews', async () => {
+  const urls = ['https://artifacts.example.evil/p/F8_abc-9', 'https://user@artifacts.example/p/F8_abc-9',
+    oaPage + '#token=demo', oaPage + '?token=demo', oaOrigin + '/s/public', oaOrigin + '/p/a/b', '`' + oaPage + '`'];
+  for (const [state, text] of [[{}, oaPage], [oaState, urls.join(' ')], [{ apps: [{ ...oaState.apps[0], issue: 'disabled' }] }, oaPage]]) {
+    const v = await threadsChat({ items: [oaMessage(text)], state, services: resultServices() });
+    assert.deepEqual(attrs(v.tree, 'data-dsh-bots-artifact'), []);
+    assert.deepEqual(attrs(v.tree, 'data-dsh-bots-workspace'), []);
+  }
+});
+
+test('OAA: pinned versions use viewer credentials and strictly numeric version links', async () => {
+  const v = await threadsChat({ items: [oaMessage(oaPage)], state: oaState, services: resultServices() });
+  click(v.tree, 'data-dsh-bots-artifact', 'F8_abc-9');
+  await v.rerender();
+  const initial = globalThis.fetch;
+  const requests = [];
+  globalThis.fetch = async (url, opts) => {
+    if (!String(url).startsWith(oaOrigin)) return initial(url, opts);
+    requests.push({ url, opts });
+    return { ok: true, json: async () => ({ versions: [{ seq: 1 }, { seq: 3 }, { seq: '2' }, { seq: -1 }, { seq: 3 }] }) };
+  };
+  click(v.tree, 'data-dsh-bots-artifact-history');
+  await v.rerender();
+  assert.equal(requests[0].url, oaOrigin + '/api/v1/artifacts/F8_abc-9/versions');
+  assert.equal(requests[0].opts.credentials, 'include');
+  assert.equal(requests[0].opts.headers, undefined);
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-artifact-version'), [3, 1]);
+  click(v.tree, 'data-dsh-bots-artifact-version', 1);
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.type === 'iframe')[0].props.src, oaPage + '/full?version=1&embed=1&lang=en');
+  click(v.tree, 'data-dsh-bots-artifact-revise');
+  await v.rerender();
+  assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props.value.includes(oaPage + '/full?version=1'));
+});
+
+test('local artifacts: no server settings, no startup before click, no viewer address or grant in the draft', async () => {
+  const marker = '[[artifact:AB31|Route planner]]';
+  const v = await threadsChat({ items: [oaMessage('Ready\n' + marker)], state: { apps: [], localArtifacts: true } });
+  const base = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, options) => {
+    if (!String(url).endsWith('/local-artifacts/view')) return base(url, options);
+    seen.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ok: true, origin: 'http://127.0.0.1:59088', token: 'test-viewer' }) };
+  };
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-artifact'), ['AB31']);
+  assert.doesNotMatch(collect(v.tree).join(' '), /\[\[artifact:/);
+  click(v.tree, 'data-dsh-bots-workspace', 'chat');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-local-create');
+  await v.rerender();
+  assert.equal(seen.length, 0);
+  const input = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+  assert.match(input().value, /interactive artifact/);
+  click(v.tree, 'data-dsh-bots-artifact', 'AB31');
+  await v.rerender();
+  assert.deepEqual(seen, [{ id: 'AB31' }]);
+  const frame = findAll(v.tree, (n) => n.type === 'iframe')[0];
+  assert.match(frame.props.src, /^http:\/\/127\.0\.0\.1:59088\/p\/AB31/);
+  click(v.tree, 'data-dsh-bots-artifact-revise');
+  await v.rerender();
+  assert.ok(input().value.includes(marker));
+  assert.doesNotMatch(input().value, /127\.0\.0\.1|test-viewer/);
+  assert.equal(v.posts.filter((p) => p.path.endsWith('/send')).length, 0);
+});
+
+test('local artifacts: refuse a non-loopback preview grant and leave ordinary HTML static', async () => {
+  const v = await threadsChat({ items: [oaMessage('[[artifact:AB31|Planner]]')], state: { apps: [], localArtifacts: true } });
+  const base = globalThis.fetch;
+  globalThis.fetch = (url, options) => String(url).endsWith('/local-artifacts/view')
+    ? Promise.resolve({ ok: true, json: async () => ({ ok: true, origin: 'https://remote.example', token: 'test-viewer' }) })
+    : base(url, options);
+  click(v.tree, 'data-dsh-bots-artifact', 'AB31');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.type === 'iframe').length, 0);
+  assert.match(collect(v.tree).join(' '), /Cannot open this local artifact/);
+});
+
+test('chat: Outputs and New topic belong to the header, including when only file deliveries are enabled', async () => {
+  const file = resultFile('ticket-a', '/report.md');
+  const v = await threadsChat({
+    state: { openArtifacts: { enabled: false, supported: true }, localArtifacts: false },
+    items: [{ ...oaMessage('[[artifact:ab|Demo]]'), delivered: [file] }],
+    services: resultServices(),
+  });
+  const actions = findAll(v.tree, (n) => n.props.className === 'dshb-detail-actions')[0];
+  assert.deepEqual(attrs(actions, 'data-dsh-bots-workspace'), ['chat']);
+  assert.deepEqual(attrs(actions, 'data-dsh-bots-new-topic'), ['chat']);
+  assert.equal(attrs(v.tree, 'data-dsh-bots-new-topic').length, 1);
+  assert.equal(attrs(v.tree, 'data-dsh-bots-workspace').length, 1);
+  click(actions, 'data-dsh-bots-workspace', 'chat');
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-result'), [file.path]);
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-local-create'), []);
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-artifact'), []);
+  click(v.tree, 'data-dsh-bots-result', file.path);
+  await v.rerender();
+  assert.match(collect(v.tree).join(' '), /Document 1/);
+});
+
+test('Apps: Open Artifacts is an ordinary installed app, searchable and configurable outside Featured', async () => {
+  const state = { openArtifacts: { enabled: true, supported: true }, localArtifacts: true };
+  const v = await threadsChat({ state });
+  const base = globalThis.fetch;
+  let changes = 0;
+  globalThis.fetch = async (url, init) => {
+    if (init?.method !== 'POST' || !String(url).endsWith('/settings')) return base(url, init);
+    const patch = JSON.parse(init.body).patch;
+    assert.deepEqual(patch, { openArtifacts: false });
+    state.openArtifacts.enabled = state.localArtifacts = false;
+    changes++;
+    return { ok: true, json: async () => ({ ok: true, settings: patch }) };
+  };
+  click(v.tree, 'data-dsh-bots-apps-entry');
+  await v.rerender();
+  const toggle = () => findAll(v.tree, (n) => n.props['data-dsh-bots-oa-toggle'])[0];
+  assert.equal(attrs(v.tree, 'data-dsh-bots-open-artifacts').length, 1);
+  assert.equal(toggle().props['aria-checked'], true);
+  const row = findAll(v.tree, (n) => n.props['data-dsh-bots-app'] === 'open-artifacts')[0];
+  assert.ok(row);
+  assert.match(collect(row).join(' '), /interactive pages and charts/);
+  assert.doesNotMatch(collect(row).join(' '), /System plugin|downloadable|default|mcp__/i);
+  assert.match(collect(v.tree).join(' '), /Added \(3\)/);
+  click(v.tree, 'data-dsh-bots-cat', 'featured');
+  await v.rerender();
+  assert.equal(attrs(v.tree, 'data-dsh-bots-open-artifacts').length, 1);
+  assert.ok(!attrs(v.tree, 'data-dsh-bots-template').includes('open-artifacts'));
+  findAll(v.tree, (n) => n.props['data-dsh-bots-app-search'])[0].props.onChange({ target: { value: 'Open Artifacts' } });
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-manage-app'), ['open-artifacts']);
+  assert.ok(!attrs(v.tree, 'data-dsh-bots-add-app').includes('open-artifacts'));
+  toggle().props.onClick();
+  await v.rerender();
+  assert.equal(changes, 1);
+  assert.equal(toggle().props['aria-checked'], false);
+  assert.ok(!v.posts.some((x) => /apps\/(save|connect)/.test(x.path)));
+});
+
+test('Outputs toggles the actual open pane, including a direct file or artifact preview, without losing the draft', async () => {
+  const file = resultFile('ticket-a', '/report.md');
+  const v = await threadsChat({ items: [{ ...oaMessage('[[artifact:abc|Demo]]'), delivered: [file] }],
+    state: { localArtifacts: true }, services: resultServices() });
+  const button = () => findAll(v.tree, (n) => n.props['data-dsh-bots-workspace'] === 'chat')[0];
+  const composer = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+  const toggle = async () => { button().props.onClick(); await v.rerender(); };
+  const expanded = () => button().props['aria-expanded'];
+  const idleStyle = findAll(v.tree, (n) => n.props['data-dsh-bots-new-topic'] === 'chat')[0].props.className;
+  composer().props.onChange({ target: { value: 'keep typing' } });
+  assert.equal(expanded(), false);
+  assert.equal(button().props.className, idleStyle);
+  await toggle();
+  assert.equal(expanded(), true);
+  assert.match(button().props.className, /\bdshb-btn-primary\b/);
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-result'), ['/report.md']);
+  await toggle();
+  assert.equal(expanded(), false);
+  assert.equal(button().props.className, idleStyle);
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-preview-pane'), []);
+  click(v.tree, 'data-dsh-bots-delivered-preview', file.name);
+  await v.rerender();
+  assert.equal(expanded(), true);
+  assert.match(button().props.className, /\bdshb-btn-primary\b/);
+  await toggle();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-preview-pane'), []);
+  click(v.tree, 'data-dsh-bots-artifact', 'abc');
+  await v.rerender();
+  assert.equal(expanded(), true);
+  assert.match(button().props.className, /\bdshb-btn-primary\b/);
+  await toggle();
+  assert.equal(expanded(), false);
+  assert.equal(button().props.className, idleStyle);
+  await toggle();
+  click(v.tree, 'data-dsh-bots-preview-close');
+  await v.rerender();
+  assert.equal(expanded(), false);
+  assert.equal(button().props.className, idleStyle);
+  assert.equal(composer().props.value, 'keep typing');
+});
+
+test('Outputs opens the other conversation when a thread and home share the sidebar', async () => {
+  const v = await threadsChat({ state: { localArtifacts: true } });
+  click(v.tree, 'data-dsh-bots-thread-bar', 'pbeijing1');
+  await v.rerender();
+  const expanded = () => attrs(findAll(v.tree, (n) => n.props['data-dsh-bots-workspace'] && n.props['aria-expanded']), 'data-dsh-bots-workspace');
+  for (const target of ['chat', 'thread', 'chat']) {
+    click(v.tree, 'data-dsh-bots-workspace', target);
+    await v.rerender();
+    assert.deepEqual(expanded(), [target]);
+  }
+  click(v.tree, 'data-dsh-bots-workspace', 'chat');
+  await v.rerender();
+  assert.deepEqual(expanded(), []);
 });

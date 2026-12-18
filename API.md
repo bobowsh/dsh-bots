@@ -419,6 +419,42 @@ the terminals (`terminal_open`, `terminal_send`, `terminal_read`, `terminal_sign
 sub-agent and workflow tools (`subagent`, `wait_agent`, `workflow`, …; `catalog.teamDeny`, which the panel applies to
 the dispatcher only); the other bots keep them.
 
+## Open Agent Artifacts
+
+### Built-in local engine
+
+`state.openArtifacts` separates the saved `enabled` preference from platform support (`supported`).
+`state.localArtifacts` is true only when both are true. POST `settings` with `{ "patch": { "openArtifacts": false } }`
+to unregister the tool, stop the local viewer and retain the data. Re-enabling does not need a restart.
+This built-in plugin is shared across all bots and never consumes a connection slot. The default
+delivery policy is ordinary downloadable files; interactive artifacts require an explicit request. The `bots_artifact` tool supports
+`create(title, html)`, `read(id)` and `update(id, base_version, html)`. Calls require a Bot session and the
+corresponding file permission. Dispatchers can also use it for explicit artifact requests. A reply or report carries the returned
+`[[artifact:id|title]]` marker. An outdated base version fails without overwriting the latest version.
+
+The optional `@open-agent-artifacts/server` dependency supplies the engine and bundled UI. It binds to a random
+IPv4 loopback port on first use with a fresh signing secret. Storage is local and persists outside the chat
+cache. A separate Web-only POST to `/__dsh_bots/local-artifacts/view` accepts `{ id }` and requires an authenticated owner. Web requests must match the listener origin. On Desktop the private proxy strips Origin and the embedded viewer trusts only `dsh-app://app`. The route returns the active address and a short-lived viewer grant. Only the host has the writer key.
+The embedded page consumes the token from a fragment, then renews by an origin- and window-checked message.
+No credentials go into the artifact marker. Never relay that route to the phone. Do not set `OAA_*` or `OAD_*`
+server overrides on the DSH process.
+
+For a platform-specific offline plugin archive, install dependencies (including optional packages) and run
+`node scripts/pack-local.mjs <output-directory>` on the target platform. This includes the matching native binary,
+runtime and MIT license. The universal package uses the package manager to select the correct binary.
+
+### External server
+
+The optional `open-agent-artifacts` app has `values.origin` (HTTPS origin or HTTP loopback) and a secret
+`values.token`. It connects to `<origin>/mcp` over Streamable HTTP with Bearer authentication. Changing origins
+requires a fresh token entry. The connected agent gets guidance to return a canonical `/p/<id>` URL after publishing.
+
+The Web client recognizes exact configured origins other than its own. It does not treat a share URL, query,
+fragment or credentials as an embed. No new server-side file route or token relay is involved. A deliberate click
+loads `/p/<id>?embed=1`. The frame's messages are checked against its window and origin. On request the browser
+reads `/api/v1/artifacts/<id>/versions` with the viewer's credentials. Selecting a positive integer sequence opens
+`/p/<id>/full?version=<seq>&embed=1`. Replies use the original composer; revisions stay drafts until sent.
+
 ## Apps
 
 Since 0.23 apps belong to the team: each is added once, with its keys, in `apps.json`, and a bot uses the ones in its
@@ -1432,6 +1468,7 @@ channel's first paired person when `scheduleReplies` is on ([Where replies go](#
 
 ```ts
 Settings = {
+  openArtifacts: boolean,              // defaults to true, including upgrades
   topics: { idleHours, maxContextK },
   memory: { auto, model, dream, dreamTime },
   display: { botMessages: 'line' | 'short' | 'full' },   // how the panel shows messages between bots: one line each;
@@ -1570,6 +1607,11 @@ Delivered = { path /* full */, name /* its file name */, description?, sessionId
   `progress` report leaves them for the next one), kept on the report (`files`) and on the messages that show it: the
   reply where the task came from (a Feishu chat gets the files themselves), or the `dm` to its requester. A requester passing a report on carries its files with
   its words (they are not shown on their own); a parent task carries a sub-task's on with its own next report.
+- **Outputs.** The client indexes the deliveries of the loaded chat, thread, ticket reports or request history
+  by the pair of source Session and path. A newer presentation sequence for the same pair offers a reload.
+  Referencing or revising stages a file in that view's composer. Only sending uses the existing message route.
+  A browsed relative path from another Session must be resolved against that Session's known folder first.
+  The client neither writes the source file nor sends selected text automatically.
 - **Opening.** Clicking a card opens a Bots pane beside the current chat or task (below it in a narrow panel), without
   changing sessions. `remote.workspaceFiles.readBytes` reads the recorded path in the **producing** session, even for
   a forwarded card. **Workspace files** uses `remote.workspaceFiles.list` from `.` in that same session: for project
