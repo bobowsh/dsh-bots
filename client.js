@@ -469,6 +469,18 @@ window.__ModuleLoader__.load({
       const key = ref.trim().replace(/^@/, '').toLowerCase();
       return botsOf().find((b) => b.id === ref || String(b.handle).toLowerCase() === key || String(b.name).toLowerCase() === key) ?? null;
     }
+    /**
+     * Text as a person reads it (issue #126): a `@handle` that names one of the bots shows that
+     * bot's name instead (`@builder` → 小刚). Unknown handles and other `@` text stay as written.
+     */
+    function nameMentions(text) {
+      const s = str(text);
+      if (!s.includes('@')) return s;
+      return s.replace(/(^|[^\w@/])@([a-z0-9-]+)(?![a-z0-9-])/gi, (whole, before, handle) => {
+        const b = botsOf().find((x) => String(x.handle ?? '').toLowerCase() === handle.toLowerCase());
+        return b && b.name ? `${before}${b.name}` : whole;
+      });
+    }
     /** Ask the panel to show `botId` (or a view, or one task) once it renders. */
     function navigate(botId, view = null, ticket = null) {
       store.nav = { botId: botId ?? null, view, ticket: ticket ?? null, tick: store.nav.tick + 1 };
@@ -2626,10 +2638,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** `variant`: 'compact' (secondary text: muted and small, the default) or 'body' (the main conversation's). */
     function RichText({ t, text, variant = 'compact' }) {
       const Md = primitives && primitives.MarkdownText;
+      const shown = nameMentions(text);
       if (Md && (typeof Md === 'function' || typeof Md === 'object')) {
-        return h('div', { className: 'dshb-rich', 'data-dsh-bots-md': 'harness' }, h(Md, { text: moneySafe(text), labels: mdLabels(t), variant: variant === 'body' ? 'body' : 'compact' }));
+        return h('div', { className: 'dshb-rich', 'data-dsh-bots-md': 'harness' }, h(Md, { text: moneySafe(shown), labels: mdLabels(t), variant: variant === 'body' ? 'body' : 'compact' }));
       }
-      return h('div', { className: 'dshb-rich dshb-mdf', 'data-dsh-bots-md': 'builtin' }, miniMarkdown(text));
+      return h('div', { className: 'dshb-rich dshb-mdf', 'data-dsh-bots-md': 'builtin' }, miniMarkdown(shown));
     }
 
     const URL_RE = /\bhttps?:\/\/[^\s<>()"'`\]]*[^\s<>()"'`\].,;:!?。，；：！？、）】》」』]/g;
@@ -4247,7 +4260,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const short = tool.toLowerCase().split('__').pop();
       const detail = str(a.detail).trim();
       const act = (ACT_TOOLS.find(([re]) => re.test(short)) ?? [null, 'tool'])[1];
-      if (act === 'send') return detail.startsWith('@') ? { key: 'act_delegate', detail } : detail.startsWith('#') ? { key: 'act_followup', detail: detail.slice(1) } : { key: 'act_report', detail: '' };
+      if (act === 'send') return detail.startsWith('@') ? { key: 'act_delegate', detail: nameMentions(detail) } : detail.startsWith('#') ? { key: 'act_followup', detail: detail.slice(1) } : { key: 'act_report', detail: '' };
       if (act === 'tool') return { key: 'act_tool', detail: tool.split('__').pop() || tool || '?', code: true };
       if (ACT_DETAIL.has(act)) return detail ? { key: `act_${act}`, detail, code: act === 'run' } : { key: `act_${act}_bare`, detail: '' };
       return { key: `act_${act}`, detail: '' };
@@ -4402,7 +4415,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const isTool = item && item.kind === 'tool';
       const failed = Boolean(item?.failed);
       const title = isTool ? str(item.name) || t('taskProcessTool') : item && item.kind === 'result' ? t('taskProcessResult') : t('taskProcessLog');
-      const summary = isTool ? str(item.detail) : '';
+      const summary = isTool ? nameMentions(str(item.detail)) : '';
       const body = isTool ? str(item.args) : str(item && item.text);
       const hasBody = body.trim() !== '';
       const icon = isTool ? processToolIcon(item.name) : typeof P.IconCheckOutlineRegular === 'function' ? h(P.IconCheckOutlineRegular, { size: 14 }) : null;

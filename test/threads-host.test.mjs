@@ -307,7 +307,7 @@ test('a reply to a bot\'s message is a thread: its conversation forked at that m
   assert.equal(got.mode, 'followup');
   assert.equal(
     textOfMsg(got.message),
-    '[Thread] From here on this is a thread: the user replies to this message of @forge above: "约 39.5 万。要不要我写个小脚本？". Answer about it.\nWhat the main conversation said after that message is not visible here.\n什么情况下你会这么做？',
+    '[Thread] From here on this is a thread: the user replies to this message of Forge above: "约 39.5 万。要不要我写个小脚本？". Answer about it.\nWhat the main conversation said after that message is not visible here.\n什么情况下你会这么做？',
   );
   // The home heard nothing of it.
   assert.equal(h.agentsById.get(home).inbox.nextTurn.length, 0);
@@ -335,7 +335,7 @@ test('a reply to a bot\'s message is a thread: its conversation forked at that m
   assert.equal(again.sessionId, r.sessionId);
   assert.equal(h.forks.length, 1);
   assert.deepEqual([again.message.topic, again.message.replyTo], [offer.id, thread.items.at(-1).id]);
-  assert.equal(textOfMsg(branch.deliveries.at(-1).message), '[Panel]\nIn reply to @forge: "当你会反复问同一个数字的时候。"\n那现在呢？');
+  assert.equal(textOfMsg(branch.deliveries.at(-1).message), '[Panel]\nIn reply to Forge: "当你会反复问同一个数字的时候。"\n那现在呢？');
   assert.deepEqual(pick((await chatOf(api, forge)).items.find((m) => m.id === again.message.id).quote, ['id', 'from', 'text']), { id: thread.items.at(-1).id, from: forge.id, text: '当你会反复问同一个数字的时候。' });
   // Looked at: nothing unread.
   assert.deepEqual(await api.request('POST', '/__dsh_bots/threads/seen', { bot: forge.id, root: offer.id }), { ok: true, unread: 0 });
@@ -552,7 +552,7 @@ test('in a thread the person talks to the thread\'s bot, even after it opened a 
   const home = h.agentsById.get(sid);
   const before = home.deliveries.length;
   await call('bot_send_message', { status: 'done', text: '海淀细则' }, t.sessionId);
-  assert.ok(branch.deliveries.some((d) => /Report from @forge on task/.test(textOfMsg(d.message))), 'the report asked for comes to the thread');
+  assert.ok(branch.deliveries.some((d) => /Report from Forge on task/.test(textOfMsg(d.message))), 'the report asked for comes to the thread');
   assert.equal(home.deliveries.length, before, 'the home hears nothing of it');
   // bot_recall in the thread reads like its home.
   assert.ok((await call('bot_recall', { ref: 'tickets' }, fork)).items.some((x) => x.id === t.id));
@@ -565,7 +565,7 @@ test('a thread whose place cannot be found says the conversation may go on past 
   const lost = api.store.log({ from: forge.id, to: 'user', kind: 'reply', text: 'lost words', thread: 'panel:session-gone', at: 2100 });
   await sendPanel(api, forge, 'about the lost words', lost.id);
   const branch = h.agentsById.get('session-fork-1');
-  assert.match(textOfMsg(branch.deliveries.at(-1).message), /the user replies to this message of @forge: "lost words"\. Answer about it\.\nThe conversation above may go on past that message; stay on that message\./);
+  assert.match(textOfMsg(branch.deliveries.at(-1).message), /the user replies to this message of Forge: "lost words"\. Answer about it\.\nThe conversation above may go on past that message; stay on that message\./);
   const offer = env.offer;
   await Promise.all([sendPanel(api, forge, 'one', offer.id), sendPanel(api, forge, 'two', offer.id)]);
   const second = h.agentsById.get('session-fork-2');

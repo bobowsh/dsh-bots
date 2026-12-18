@@ -488,7 +488,7 @@ test('a follow-up on a subscribed Thread goes to the task; the Router only gets 
   assert.deepEqual(fresh.map((d) => d.mode), ['inject']);
   assert.equal(router.inbox.nextStep.length + router.inbox.nextTurn.length, 0);
   assert.equal(router.status, 'idle');
-  assert.match(textOfMsg(fresh[0].message), new RegExp(`^\\[follow_up\\] Lin in Telegram · Lin · topic wrote about task ${tb.id} \\(@scout, working: .* on thread ${T}:`));
+  assert.match(textOfMsg(fresh[0].message), new RegExp(`^\\[follow_up\\] Lin in Telegram · Lin · topic wrote about task ${tb.id} \\(Scout, working: .* on thread ${T}:`));
   assert.match(textOfMsg(fresh[0].message), /needs no reply from you/);
   // The task got it as the person's message, with its header.
   const worker = h.agentsById.get(tb.sessionId);
@@ -674,7 +674,7 @@ test('the watchdog: a quiet worker gets one status check, then is stalled and it
   assert.equal(told.length, 1);
   assert.equal(told[0].mode, 'steer');
   assert.match(told[0].message.id, new RegExp(`^bots:stalled:${t.id}:`));
-  assert.match(textOfMsg(told[0].message), new RegExp(`^\\[Stalled\\] Task ${t.id} \\(@forge: Fix the login bug\\.\\)`));
+  assert.match(textOfMsg(told[0].message), new RegExp(`^\\[Stalled\\] Task ${t.id} \\(Forge: Fix the login bug\\.\\)`));
   assert.ok(api.state().attention.some((x) => x.id === t.id && x.stage === 'stalled'));
   assert.equal(api.slots.holds(t.id), false, 'a stalled task gives its slot back');
   // Every task it waited for settled and the Router said nothing since: one reminder, once.
@@ -1197,7 +1197,7 @@ test('0.10.1: a teammate\'s message to the Router opens no task: it goes into th
   const dm = home.deliveries.at(-1);
   assert.equal(dm.mode, 'steer');
   assert.match(dm.message.id, /^bots:dm:/);
-  assert.match(textOfMsg(dm.message), new RegExp(`^Bot message from @harbor \\(Harbor\\), from its task ${t.id} \\("Sweep the inbox\\."\\):`));
+  assert.match(textOfMsg(dm.message), new RegExp(`^Bot message from Harbor \\(Harbor\\), from its task ${t.id} \\("Sweep the inbox\\."\\):`));
   assert.match(textOfMsg(dm.message), new RegExp(`give it with bot_send_message, ticket: ${t.id}\\.\\)$`));
   // Atlas answers on Harbor's task; that reaches Harbor's task conversation.
   await h.step(sid, { claim: home.inbox.nextStep.splice(0), calls: [{ name: 'bot_send_message', args: { ticket: t.id, text: 'Flag them for the person.' } }] });
@@ -1208,7 +1208,7 @@ test('0.10.1: a teammate\'s message to the Router opens no task: it goes into th
   const fromHome = await call('bot_send_message', { to: '@atlas', text: 'Inbox is clear.', thread: 'whatever' }, hsid);
   assert.equal(fromHome.ok, true);
   assert.equal(api.tickets.list().length, before);
-  assert.match(textOfMsg(home.deliveries.at(-1).message), /^Bot message from @harbor \(Harbor\):\nInbox is clear\.\n\n\(Reply with bot_send_message to @harbor/);
+  assert.match(textOfMsg(home.deliveries.at(-1).message), /^Bot message from Harbor \(Harbor\):\nInbox is clear\.\n\n\(Reply with bot_send_message to Harbor/);
   env.dispose();
 });
 
@@ -1230,7 +1230,7 @@ test('0.10.1: a note for a conversation in the middle of a turn waits for its en
   h.emit('agent/status', { agent: router, status: 'idle' });
   assert.equal(shown().length, 1, 'in at the turn\'s end');
   assert.equal(router.inbox.nextStep.length + router.inbox.nextTurn.length, 0, 'and it wakes nothing');
-  assert.match(textOfMsg(shown()[0]), /^\[Shown\] @forge's report on task/);
+  assert.match(textOfMsg(shown()[0]), /^\[Shown\] Forge's report on task/);
   h.emit('agent/status', { agent: router, status: 'idle' });
   assert.equal(shown().length, 1, 'once');
   assert.match(personaText(api.store.find('atlas'), api.store.list(), { dispatcher: 'router' }), /are for you, not the person: never answer them/);
@@ -1328,7 +1328,7 @@ test('bot_ticket: the requester or Router acts on a task; a task conversation on
   const sub = h.agentsById.get(c.sessionId);
   const status = await call('bot_ticket', { id: c.id, action: 'status' }, p.sessionId);
   assert.match(status.text, /Asked @scout for a status report/);
-  assert.match(textOfMsg(sub.deliveries.at(-1).message), new RegExp(`^\\[Status request\\] @forge asks how task ${c.id}`));
+  assert.match(textOfMsg(sub.deliveries.at(-1).message), new RegExp(`^\\[Status request\\] Forge asks how task ${c.id}`));
   sub.status = 'running';
   assert.match((await call('bot_ticket', { id: c.id, action: 'status' }, p.sessionId)).text, /working on task .* right now/);
   sub.status = 'idle';
@@ -1339,7 +1339,7 @@ test('bot_ticket: the requester or Router acts on a task; a task conversation on
   assert.equal(api.tickets.get(c.id).ended.by, 'requester');
   const retried = await call('bot_ticket', { id: c.id, action: 'retry' }, p.sessionId);
   assert.equal(retried.ticket.stage, 'working');
-  assert.match(textOfMsg(sub.deliveries.at(-1).message), /^\[Retry\] @forge asked you to take task/);
+  assert.match(textOfMsg(sub.deliveries.at(-1).message), /^\[Retry\] Forge asked you to take task/);
   // Cancel (not stop): the same sub-task turns canceled, and a requester's cancel is recorded as such.
   const canceled = await call('bot_ticket', { id: c.id, action: 'cancel' }, p.sessionId);
   assert.equal(canceled.ticket.stage, 'canceled');
@@ -1586,7 +1586,7 @@ test('restarts: a recovery turn cut off again gets a note of its own; a start wh
   const fourth = restart();
   await fourth.api.startup();
   assert.deepEqual(ids(fourth), [`bots:assign:${t.id}`]);
-  assert.match(textOfMsg(fourth.h.agentsById.get(t.sessionId).deliveries[0].message), new RegExp(`^New task ${t.id} from @atlas: Fix the login bug\\.`));
+  assert.match(textOfMsg(fourth.h.agentsById.get(t.sessionId).deliveries[0].message), new RegExp(`^New task ${t.id} from Atlas: Fix the login bug\\.`));
   const resent = fourth.h.agentsById.get(t.sessionId).deliveries[0].message;
   fourth.dispose();
   // Still in the inbox at the next start: not sent twice.
@@ -3049,7 +3049,7 @@ test('board: a card handed to one bot is a task opened for the dispatcher, shown
   // The dispatcher hears of it without waking.
   const note = h.agentsById.get(sid).deliveries.find((d) => d.message.id === `bots:board:${t.id}`);
   assert.equal(note.mode, 'inject');
-  assert.match(textOfMsg(note.message), /^\[Board\] The user handed card "Fix the Safari login" \(need n[a-z0-9]{8}\) to @forge themselves: task t/);
+  assert.match(textOfMsg(note.message), /^\[Board\] The user handed card "Fix the Safari login" \(need n[a-z0-9]{8}\) to Forge themselves: task t/);
   // The task's page links the card it serves.
   assert.deepEqual((await api.request('GET', `/tickets/${t.id}`)).need, { id: card.id, title: 'Fix the Safari login' });
   // The card shows in the dispatcher's chat as the person's message, and Forge's answer under it.
@@ -3256,7 +3256,7 @@ test('cards named: a message that starts with a card goes to its one task; one t
   // Named elsewhere: the dispatcher gets the message, with the card it names.
   await api.userSend(env.atlas, 'Is OPC-1 done yet? And what about OPC-99?');
   const said = textOfMsg(router.deliveries.at(-1).message);
-  assert.match(said, new RegExp(`Cards named: ${card.id} OPC-1 "Q3 pricing table" \\(working\\), open tasks ${t.id} \\(@forge, working\\)\\n`));
+  assert.match(said, new RegExp(`Cards named: ${card.id} OPC-1 "Q3 pricing table" \\(working\\), open tasks ${t.id} \\(Forge, working\\)\\n`));
   assert.doesNotMatch(said, /OPC-99 "/);
   // Two live tasks: the dispatcher places it.
   await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Check the UK prices.', need: 'OPC-1' } }] });
@@ -3382,7 +3382,7 @@ test('card page: a message goes to the card\'s one live task as `OPC-1 …` in t
   assert.deepEqual(two.sentTo, { bot: env.atlas.id });
   assert.equal(h.agentsById.get(t.sessionId).deliveries.length, before);
   const said = textOfMsg(router.deliveries.at(-1).message);
-  assert.match(said, new RegExp(`\\[Card OPC-1\\] The user wrote this on the board, on the page of need ${card.id} OPC-1 "Q3 pricing table" \\(working, 0/2 done\\); open tasks ${t.id} \\(@forge, working\\), ${scoutTask.id} \\(@scout, working\\)\\. It is about that card: work for it counts toward it \\(pass need ${card.id}\\)\\.\\n`));
+  assert.match(said, new RegExp(`\\[Card OPC-1\\] The user wrote this on the board, on the page of need ${card.id} OPC-1 "Q3 pricing table" \\(working, 0/2 done\\); open tasks ${t.id} \\(Forge, working\\), ${scoutTask.id} \\(Scout, working\\)\\. It is about that card: work for it counts toward it \\(pass need ${card.id}\\)\\.\\n`));
   assert.match(said, /\nInclude VAT$/);
   const asked = api.store.messages({ bot: env.atlas.id }).at(-1);
   assert.deepEqual([asked.kind, asked.text, asked.need, asked.to], ['user', 'Include VAT', card.id, env.atlas.id]);

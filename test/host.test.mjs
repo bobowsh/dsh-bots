@@ -224,7 +224,7 @@ test('a teammate\'s message to the dispatcher is a DM that carries the sender, r
   assert.equal(r.from.handle, 'researcher');
   const inbox = h.agentsById.get(api.store.find('atlas').sessionId).inbox;
   const last = inbox.at(-1);
-  assert.match(last.content[0].text, /Bot message from @researcher/);
+  assert.match(last.content[0].text, /Bot message from Researcher/);
   assert.equal(last.source.kind, 'agent-message');
   assert.equal(last.source.senderSessionId, researcherSession);
   await assert.rejects(call('bot_send_message', { to: 'researcher', text: 'x' }, researcherSession), /itself/);
