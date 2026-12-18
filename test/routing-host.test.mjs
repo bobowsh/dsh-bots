@@ -3872,12 +3872,14 @@ test('needs: a card whose dispatcher-approved PR awaits the person’s 通过审
   const need = api.needs.create({ title: 'Ship it', projectId: project.id, number: 1, links: [{ kind: 'github', ref: 'acme/site#125' }] });
   const plain = api.needs.create({ title: 'Something else', projectId: project.id, number: 2 });
   assert.equal((await api.request('GET', '/needs')).items.find((r) => r.id === need.id).pendingReview, undefined, 'no 待审核 before the dispatcher approves a PR');
+  assert.equal((await api.routes.state.get()).needs.waiting, 0, 'the rail badge does not count it before approval');
   api.prApprovals.approve({ repo: 'acme/site', number: 51, by: atlas.id });
   const rows = (await api.request('GET', '/needs')).items;
   assert.equal(rows.find((r) => r.id === need.id).pendingReview, true, 'the card is marked 待审核');
   assert.equal(rows.find((r) => r.id === plain.id).pendingReview, undefined, 'a card with no approved PR is not');
   assert.deepEqual((await api.request('GET', '/needs?status=waiting,failed')).items.map((r) => r.id), [need.id], 'the 等你处理 filter includes it');
   assert.deepEqual((await api.request('GET', '/needs?status=working')).items.map((r) => r.id), [plain.id], 'and it leaves working');
+  assert.deepEqual((await api.routes.state.get()).needs, { waiting: 1, working: 1, todo: 0, total: 2 }, 'the rail badge counts the 待审核 card as 等你处理');
   dispose();
 });
 

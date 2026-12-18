@@ -8471,7 +8471,19 @@ export function apply(ctx, config, deps = {}) {
       },
     },
     // The first read fills Harness skill descriptions for skills stored without one.
-    state: { get: async () => (dshSkillInfo.size ? state() : dshSkills().then(state, state)) },
+    state: {
+      get: async () => {
+        const st = await (dshSkillInfo.size ? state() : dshSkills().then(state, state));
+        // Issue #125: a card whose PR awaits the person's 通过审核 (待审核) is in 等你处理, so the rail's count includes it.
+        try {
+          const pending = await pendingReviewNeedIds();
+          if (pending.size) st.needs = needCounts(pending);
+        } catch {
+          // The count stays as state() made it.
+        }
+        return st;
+      },
+    },
     catalog: { get: () => catalog() },
     // A link preview card for the chat: YouTube, X posts, or any page's OpenGraph meta.
     unfurl: { get: (url) => unfurlLink(url.searchParams.get('url') ?? '') },
@@ -8980,14 +8992,16 @@ export function apply(ctx, config, deps = {}) {
    * group), and — whatever their column — how many cards are on the board at all (`total`, every
    * need not archived, To do cards included).
    */
-  function needCounts() {
+  function needCounts(pendingReview) {
     const out = { waiting: 0, working: 0, todo: 0, total: 0 };
+    const pending = pendingReview instanceof Set ? pendingReview : null;
     try {
       for (const n of needs.list()) {
         if (n.archivedAt) continue; // An archived card is off the board, so it leaves the count.
         out.total += 1;
         const st = needStatusOf(n).status;
-        if (st === 'waiting' || st === 'failed') out.waiting += 1;
+        // Issue #125: a card whose PR awaits the person's 通过审核 (待审核) is in 等你处理 too.
+        if (pending?.has(n.id) || st === 'waiting' || st === 'failed') out.waiting += 1;
         else if (st === 'working') out.working += 1;
         else if (st === 'todo') out.todo += 1;
       }
