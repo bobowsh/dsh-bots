@@ -9,6 +9,7 @@ import {
   clip,
   failedNoticeText,
   followUpNoticeText,
+  nameMentions,
   nudgeText,
   openTasksText,
   readResource,
@@ -159,7 +160,7 @@ test('a relayed report shows up to 600 characters and points to the rest', () =>
   const { list, opts } = world();
   const t = list[4];
   const short = reportRelayText(t, { status: 'done', text: 'Fixed and deployed.' }, { ...opts, stage: 'done' });
-  assert.match(short, /^Report from @coder on task t0000end1 — status: done\nFixed and deployed\./);
+  assert.match(short, /^Report from Coder on task t0000end1 — status: done\nFixed and deployed\./);
   assert.doesNotMatch(short, /characters shown/);
   assert.match(short, /Task: \{"id":"t0000end1"/);
   assert.match(short, /Pass the result on/);
@@ -172,17 +173,17 @@ test('a relayed report shows up to 600 characters and points to the rest', () =>
   assert.ok(body.length <= REPORT_CHARS);
 
   const q = reportRelayText(list[2], { status: 'question', text: 'Which branch?' }, { ...opts, stage: 'question' });
-  assert.match(q, /@coder needs an answer/);
+  assert.match(q, /Coder needs an answer/);
   assert.match(q, /bot_send_message \(ticket: "t0000kid2"\)/);
   const b = reportRelayText(list[2], { status: 'blocked', text: 'No access.' }, { bots });
-  assert.match(b, /@coder is blocked/);
+  assert.match(b, /Coder is blocked/);
   assert.match(b, /bot_ticket/);
 });
 
 test('the assignment a worker reads: task, who asked, where from, how to report', () => {
   const { list, opts } = world();
   const text = assignmentText(list[0], opts);
-  assert.match(text, /^New task t0000par1 from @atlas: Title of t0000par1/);
+  assert.match(text, /^New task t0000par1 from Atlas: Title of t0000par1/);
   assert.match(text, /It started with Kada in #general \(Slack\)\./);
   assert.match(text, /Do the thing for t0000par1\./);
   assert.match(text, /bot_send_message \(leave out "to"\)/);
@@ -191,7 +192,7 @@ test('the assignment a worker reads: task, who asked, where from, how to report'
   assert.doesNotMatch(text, /characters shown/);
 
   const sub = assignmentText(list[1], opts);
-  assert.match(sub, /^New task t0000kid1 from @coder \(task t0000par1\)/);
+  assert.match(sub, /^New task t0000kid1 from Coder \(task t0000par1\)/);
 
   const huge = ticket('t0000big1', { text: `${'b'.repeat(3000)}TAIL`, origin: {}, requester: { kind: 'user' } });
   const big = assignmentText(huge, { bots });
@@ -206,12 +207,12 @@ test('the assignment a worker reads: task, who asked, where from, how to report'
 test('the follow-up notice tells the router it needs no reply', () => {
   const { list, opts } = world();
   const one = followUpNoticeText({ tickets: [list[0]], thread: SLACK, who: 'Kada', via: 'Slack', text: 'Also add tests please.' }, opts);
-  assert.match(one, /^\[follow_up\] Kada in #general \(Slack\) wrote about task t0000par1 \(@coder, working: Title of t0000par1\) on thread slack:acme:C1:1700\.1:/);
+  assert.match(one, /^\[follow_up\] Kada in #general \(Slack\) wrote about task t0000par1 \(Coder, working: Title of t0000par1\) on thread slack:acme:C1:1700\.1:/);
   assert.match(one, /"Also add tests please\."/);
   assert.match(one, /needs no reply/);
   assert.match(one, /only if the person asks to stop/);
   const two = followUpNoticeText({ tickets: [list[0], list[2]], thread: { key: TG, label: 'Lee (DM)' }, text: 'x'.repeat(500) }, opts);
-  assert.match(two, /^\[follow_up\] Someone in Lee \(DM\) wrote about tasks t0000par1 .*, t0000kid2 \(@coder, question:/);
+  assert.match(two, /^\[follow_up\] Someone in Lee \(DM\) wrote about tasks t0000par1 .*, t0000kid2 \(Coder, question:/);
   assert.ok(two.split('\n')[1].length <= 202);
 });
 
@@ -248,13 +249,13 @@ test('recovery, nudge, stall, failure, retry and reminder texts', () => {
   assert.match(nudge, /bot_send_message/);
   assert.match(nudge, /marked stalled/);
   const stalled = stalledNoticeText(t, { bots });
-  assert.match(stalled, /\[Stalled\] Task t0000par1 \(@coder: Title of t0000par1\)/);
+  assert.match(stalled, /\[Stalled\] Task t0000par1 \(Coder: Title of t0000par1\)/);
   assert.match(stalled, /bot_send_message \(ticket: "t0000par1"\)/);
   assert.match(stalledNoticeText(t), /\(removed bot\)/, 'works without bots');
   assert.match(failedNoticeText({ ...t, error: 'HTTP 503' }, { bots }), /failed\. Last error: HTTP 503/);
   assert.match(retryText(t, { attempt: 2, error: 'ECONNRESET' }), /^\[Retry 2\] The last step of task t0000par1 failed with a temporary error \(ECONNRESET\)/);
   const rem = reminderText([list[4], list[2]], opts);
-  assert.match(rem, /t0000end1 \(@coder, done: Title of t0000end1\), t0000kid2 \(@coder, question:/);
+  assert.match(rem, /t0000end1 \(Coder, done: Title of t0000end1\), t0000kid2 \(Coder, question:/);
 });
 
 test('cards say what an open task\'s conversation does right now, asked only for the cards shown (#41)', async () => {
@@ -519,4 +520,20 @@ test('children come from the store when it has them', async () => {
   const r = await readResource('ticket/t0000pp01', { tickets: store, bots });
   assert.deepEqual(r.card.children, ['t0000kk01']);
   assert.deepEqual(ticketCard(parent, { bots, children: ['t0000kk01'] }).children, ['t0000kk01']);
+});
+
+test('issue #126: a conversation text names a bot by its name, not its @handle', () => {
+  const { list, opts } = world();
+  const text = assignmentText(list[0], opts);
+  assert.match(text, /^New task t0000par1 from Atlas: /);
+  assert.doesNotMatch(text, /@atlas/);
+  const relay = reportRelayText(list[4], { status: 'done', text: 'Done.' }, { ...opts, stage: 'done' });
+  assert.match(relay, /^Report from Coder on task t0000end1/);
+  // A `@handle` that names no bot stays as written; so does text with no mention at all.
+  assert.equal(nameMentions('ask @nobody and @coder now', bots), 'ask @nobody and Coder now');
+  assert.equal(nameMentions('@coder', undefined), '@coder');
+  assert.equal(nameMentions('no mentions', bots), 'no mentions');
+  // An @ inside a URL is not a mention; a handle followed by `_` (`@coder_test`) is not that handle.
+  assert.equal(nameMentions('see https://x.test/@coder', bots), 'see https://x.test/@coder');
+  assert.equal(nameMentions('ask @coder_test', bots), 'ask @coder_test');
 });

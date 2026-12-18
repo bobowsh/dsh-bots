@@ -9617,3 +9617,65 @@ test('Outputs opens the other conversation when a thread and home share the side
   await v.rerender();
   assert.deepEqual(expanded(), []);
 });
+
+test('issue #126: a chat message that @-mentions a bot shows its name, not its @handle', async () => {
+  const now = Date.now();
+  await withFixtures(
+    () => {
+      MESSAGES.push({ id: 'm126', from: 'bot-a', to: 'user', chat: 'bot-a', text: '已派 @bob 处理，@yj 也会看，@nobody 保持原样。', at: now - 1000, kind: 'reply', thread: 'panel:sess-a' });
+    },
+    async () => {
+      const v = await openTab('chat', 'bot-a');
+      await v.rerender();
+      const row = findAll(v.tree, (n) => n.props['data-dsh-bots-msg-id'] === 'm126')[0];
+      const text = collect(row).join('');
+      assert.match(text, /已派 Bob 处理/);
+      assert.match(text, /研究员 也会看/);
+      assert.match(text, /@nobody 保持原样/);
+      assert.doesNotMatch(text, /@bob|@yj/);
+      v.hooks.runCleanups();
+    },
+  );
+});
+
+test('issue #126: the activity line and a task step name the bot work is handed to, not its @handle', async () => {
+  await withLive({ bots: [{ status: 'running', activity: { kind: 'tool', tool: 'bot_send_message', detail: '@bob' } }] }, async () => {
+    const v = await openTab('chat', 'bot-a');
+    const act = findAll(v.tree, (n) => n.props['data-dsh-bots-act'] === 'act_delegate')[0];
+    assert.ok(act, 'the activity line says work is handed to a bot');
+    assert.equal(collect(act).join(''), 'Handing work to Bob');
+    v.hooks.runCleanups();
+  });
+  const saved = TICKET_PROCESS.tworking1.items;
+  TICKET_PROCESS.tworking1.items = [{ kind: 'tool', name: 'bot_send_message', detail: '@bob', args: '{"to":"@bob","text":"Fix it"}' }];
+  try {
+    const { exports, hooks } = await loadClient({ primitives: nativePrimitives() });
+    const { ctx, seen } = fakeContext();
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tworking1');
+    await rerender();
+    click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+    await rerender();
+    const [box] = findAll(tree, (n) => n.props['data-dsh-bots-process'] === 'tworking1');
+    assert.match(collect(box).join(' '), /Bob/);
+    assert.doesNotMatch(collect(box).join(' '), /@bob/);
+    hooks.runCleanups();
+  } finally {
+    TICKET_PROCESS.tworking1.items = saved;
+  }
+});

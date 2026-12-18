@@ -237,7 +237,7 @@ test('delegation opens a ticket Session decorated as the bot, with the assignmen
   assert.equal(first.mode, 'steer');
   assert.equal(first.message.id, `bots:assign:${t1.id}`);
   assert.deepEqual(first.message.source, { kind: 'agent-message', form: 'relay', senderSessionId: atlasSid });
-  assert.match(textOfMsg(first.message), new RegExp(`^New task ${t1.id} from @atlas: Fix the login bug\\.`));
+  assert.match(textOfMsg(first.message), new RegExp(`^New task ${t1.id} from Atlas: Fix the login bug\\.`));
   assert.match(textOfMsg(first.message), /It fails on Safari only/);
   assert.match(textOfMsg(first.message), /\nIt started with the user in Panel\.\n/);
   // The first step's prompt (assembled before its message is reported) is already the task's.
@@ -300,7 +300,7 @@ test('a done report is shown to the person as it is, ends the ticket and frees i
   assert.equal(fresh[0].mode, 'inject');
   assert.match(fresh[0].message.id, new RegExp(`^bots:shown:${t1.id}:0:`));
   assert.deepEqual(fresh[0].message.source, { kind: 'agent-message', form: 'relay', senderSessionId: t1.sessionId });
-  assert.match(textOfMsg(fresh[0].message), new RegExp(`^\\[Shown\\] @forge's report on task ${t1.id} \\(@forge, done: Fix the login bug\\.\\) — status: done — went to the person as it is, in Panel:`));
+  assert.match(textOfMsg(fresh[0].message), new RegExp(`^\\[Shown\\] Forge's report on task ${t1.id} \\(Forge, done: Fix the login bug\\.\\) — status: done — went to the person as it is, in Panel:`));
   assert.match(textOfMsg(fresh[0].message), /SameSite=None/);
   assert.match(textOfMsg(fresh[0].message), /needs no reply: do not repeat the result/);
   // In Atlas's chat, from Forge, as the answer.
@@ -334,13 +334,13 @@ test('a sub-ticket opened from a ticket Session reports back to that Session, no
   assert.deepEqual(sub.requester, { kind: 'session', sessionId: t2.sessionId, botId: forge().id, ticketId: t2.id });
   assert.equal(sub.origin.threadKey, undefined, 'a sub-ticket takes no Thread');
   assert.ok(sub.sessionId);
-  assert.match(textOfMsg(agentOf(sub.sessionId).deliveries[0].message), new RegExp(`^New task ${sub.id} from @forge \\(task ${t2.id}\\): Find the Safari 18 cookie changes\\.\nIt started with the user\\.`));
+  assert.match(textOfMsg(agentOf(sub.sessionId).deliveries[0].message), new RegExp(`^New task ${sub.id} from Forge \\(task ${t2.id}\\): Find the Safari 18 cookie changes\\.\nIt started with the user\\.`));
   const parentBefore = agentOf(t2.sessionId).deliveries.length;
   await call('bot_send_message', { status: 'done', text: 'Safari 18 blocks third-party cookies by default.' }, sub.sessionId);
   const toParent = agentOf(t2.sessionId).deliveries.slice(parentBefore);
   assert.equal(toParent.length, 1);
   assert.equal(toParent[0].mode, 'steer');
-  assert.match(textOfMsg(toParent[0].message), new RegExp(`^Report from @scout on task ${sub.id} — status: done`));
+  assert.match(textOfMsg(toParent[0].message), new RegExp(`^Report from Scout on task ${sub.id} — status: done`));
   assert.equal(router.deliveries.length, routerBefore, 'the router hears nothing of it');
   // The parent answers a question of its sub-ticket with `ticket`.
   const q = await call('bot_send_message', { to: '@scout', text: 'Check Firefox too.' }, t2.sessionId);
@@ -353,7 +353,7 @@ test('a sub-ticket opened from a ticket Session reports back to that Session, no
   const answer = await call('bot_send_message', { ticket: sub2.id, text: 'Firefox 130.' }, t2.sessionId);
   assert.match(answer.text, /Added to task/);
   const got = agentOf(sub2.sessionId).deliveries.at(-1);
-  assert.match(textOfMsg(got.message), /^Bot message from @forge \(Forge\) about task/);
+  assert.match(textOfMsg(got.message), /^Bot message from Forge \(Forge\) about task/);
   assert.ok(api.tickets.get(sub2.id).lastRequesterAt > 0);
   assert.equal((await api.request('GET', `/__dsh_bots/tickets/${sub2.id}`)).stage, 'working', 'the answer clears the question');
 });
@@ -369,7 +369,7 @@ test('the requester adds to a ticket: a done one opens again; one the user stopp
   assert.ok(t.lastRequesterAt > 0);
   const last = agent.deliveries.at(-1);
   assert.equal(last.mode, 'steer');
-  assert.match(textOfMsg(last.message), /^Bot message from @atlas \(Atlas\) about task/);
+  assert.match(textOfMsg(last.message), /^Bot message from Atlas \(Atlas\) about task/);
   assert.match(textOfMsg(last.message), /Answer in a report/);
   assert.deepEqual(last.message.source, { kind: 'agent-message', form: 'relay', senderSessionId: atlasSid });
   // The chat logs it as an addition to the task, with its own words: the panel shows those, not the task again.
@@ -561,7 +561,7 @@ test('an avatar a bot asks for is drawn in the background: the call returns at o
     assert.equal(notes.length, 1);
     assert.equal(notes[0].mode, 'steer');
     assert.deepEqual(notes[0].message.source, { kind: 'agent-message', form: 'relay' });
-    assert.match(textOfMsg(notes[0].message), /^\[Avatar ready\] The new avatar of @scout \(Scout\) is ready/);
+    assert.match(textOfMsg(notes[0].message), /^\[Avatar ready\] The new avatar of Scout \(Scout\) is ready/);
     // It wakes the router, whose answer is for the person, where they asked (the panel here).
     await h.step(atlasSid, { answer: 'Scout has a new fox avatar.' });
     const reply = api.store.messages({ bot: atlas().id }).find((m) => m.kind === 'reply' && m.text === 'Scout has a new fox avatar.');
@@ -583,7 +583,7 @@ test('a drawing that fails tells the conversation why; one replaced from the sam
     await sleep(20);
     let notes = avatarNotes(router, before);
     assert.equal(notes.length, 1);
-    assert.equal(textOfMsg(notes[0].message), '[Avatar failed] The picture for @forge could not be drawn: the prompt was refused by the content policy. Its avatar is unchanged.');
+    assert.equal(textOfMsg(notes[0].message), '[Avatar failed] The picture for Forge could not be drawn: the prompt was refused by the content policy. Its avatar is unchanged.');
     assert.equal(api.store.get(forge().id).avatar.kind, 'initials');
     assert.equal(api.state().bots.find((b) => b.id === forge().id).avatarPending, undefined);
     await h.step(atlasSid, { answer: 'The robot avatar could not be drawn.' });
@@ -599,8 +599,8 @@ test('a drawing that fails tells the conversation why; one replaced from the sam
     await sleep(20);
     notes = avatarNotes(router, before);
     assert.deepEqual(notes.map((d) => d.mode), ['steer', 'steer']);
-    assert.match(textOfMsg(notes[0].message), /@forge/);
-    assert.match(textOfMsg(notes[1].message), /@scout/);
+    assert.match(textOfMsg(notes[0].message), /Forge/);
+    assert.match(textOfMsg(notes[1].message), /Scout/);
     // Both wait for the router's next step together.
     assert.equal(router.inbox.nextStep.filter((m) => /^bots:avatar:/.test(m.id)).length, 2);
     await h.step(atlasSid, { answer: 'Both avatars are ready.' });
