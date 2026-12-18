@@ -7029,6 +7029,69 @@ test('threads: showing the Bots view folds Harness\'s left sidebar away (#104)',
   }
 });
 
+test('threads: the Bots view opens by itself when the page starts (#118)', async () => {
+  // A layout whose panelInfo is observable, like Harness's; null = the Conversation shows.
+  const layoutWith = (activePanelId = null) => {
+    const subs = new Set();
+    const st = { activePanelId, selects: [] };
+    const l = {
+      st,
+      notify() { for (const fn of [...subs]) fn({ activePanelId: st.activePanelId }); },
+      selectPanel(id) {
+        st.selects.push(id);
+        st.activePanelId = id;
+        l.notify();
+      },
+      panelInfo: { getSnapshot: () => ({ activePanelId: st.activePanelId }), subscribe(fn) { subs.add(fn); return () => subs.delete(fn); } },
+    };
+    return l;
+  };
+  const mount = async (layout) => {
+    const { exports } = await loadClient();
+    const { ctx } = fakeContext({ services: { layout } });
+    exports.apply(ctx);
+  };
+  // Startup on the Conversation (no panel shown): the Bots view opens itself.
+  const a = layoutWith();
+  await mount(a);
+  assert.deepEqual(a.st.selects, ['bots']);
+  // Once per load: the person closing the view afterwards is not overridden.
+  a.selectPanel(null);
+  await flush();
+  assert.deepEqual(a.st.selects, ['bots', null], 'closing the view after startup stays closed');
+  a.selectPanel('plugins');
+  await flush();
+  assert.deepEqual(a.st.selects, ['bots', null, 'plugins'], 'moving to another panel is left alone');
+  // A page already showing a panel is left exactly as it was.
+  const b = layoutWith('plugins');
+  await mount(b);
+  assert.deepEqual(b.st.selects, []);
+  // A layout that cannot say what it shows (no panelInfo) is left alone too.
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  assert.deepEqual(seen.selected, []);
+  // A selectPanel that throws because the panel is not registered yet does not spend the one-shot:
+  // the next panel change tries again and enters.
+  const c = layoutWith();
+  const choose = c.selectPanel;
+  let attempts = 0;
+  c.selectPanel = (id) => {
+    attempts += 1;
+    if (attempts === 1) throw new Error('layout.selectPanel: main panel "bots" is not registered');
+    choose(id);
+  };
+  await mount(c);
+  assert.equal(attempts, 1);
+  assert.deepEqual(c.st.selects, [], 'the failed try enters nothing');
+  c.notify();
+  assert.equal(attempts, 2);
+  assert.deepEqual(c.st.selects, ['bots'], 'the next layout change tries again');
+  c.notify();
+  assert.equal(attempts, 2, 'once entered, later changes do not try again');
+  assert.deepEqual(c.st.selects, ['bots']);
+});
+
 test('threads: every new word has English and Chinese', async () => {
   const { exports } = await loadClient();
   const { ctx, seen } = fakeContext();
