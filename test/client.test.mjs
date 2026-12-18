@@ -4873,6 +4873,34 @@ test('requests: the rail counts what waits for you; the board groups the person\
   });
 });
 
+test('requests: a card whose PR awaits your 通过审核 (待审核) waits in 等你处理, not 已完成 (issue #125)', async () => {
+  const rows = [...NEEDS, { ...NEEDS[2], id: 'npending1', title: 'Ready for your review', pendingReview: true }];
+  await withTaskState({ state: { needRows: rows } }, async () => {
+    const v = await openView('data-dsh-bots-needs-entry');
+    const groups = Object.fromEntries(
+      findAll(v.tree, (n) => n.props['data-dsh-bots-need-group']).map((n) => [n.props['data-dsh-bots-need-group'], findAll(n, (x) => x.props['data-dsh-bots-need']).map((x) => x.props['data-dsh-bots-need'])]),
+    );
+    assert.ok(groups.needs.includes('npending1'), 'the 待审核 card is in 等你处理');
+    assert.equal(groups.done.includes('npending1'), false, 'not in 已完成');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'needs')[0].props['data-count'], 2, 'the column counts it too');
+    v.hooks.runCleanups();
+  });
+});
+
+test('projects view: a 待审核 card is counted and listed under 等你处理 in the need list status filter (issue #125)', async () => {
+  const rows = [{ ...NEEDS[1], pendingReview: true }, NEEDS[2]];
+  await withTaskState({ state: { needRows: rows } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const count = (id) => findAll(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need-status'] === id)[0], (n) => n.props['data-dsh-bots-project-need-status-count'] !== undefined)[0].props['data-dsh-bots-project-need-status-count'];
+    assert.equal(count('needs'), 1, 'the 等你处理 chip counts the 待审核 card');
+    assert.equal(count('done'), 0, 'and 已完成 does not');
+    click(v.tree, 'data-dsh-bots-project-need-status', 'needs');
+    await v.rerender();
+    assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-project-need']).map((n) => n.props['data-dsh-bots-project-need']), ['nworking1']);
+    v.hooks.runCleanups();
+  });
+});
+
 test('requests: one request shows your words, the question waiting for you, what was delivered and its tasks; rename and drop post to their routes', async () => {
   const v = await openView('data-dsh-bots-needs-entry');
   click(v.tree, 'data-dsh-bots-need', 'nwaiting1');

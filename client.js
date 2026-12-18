@@ -4990,8 +4990,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // --- needs: what the person asked for, one level above the tasks (Bots 0.11) ------------------
 
     const NEED_COLOR = { waiting: C.warn, working: C.ok, failed: C.error, done: C.label, stopped: C.muted, canceled: C.muted, paused: C.muted, todo: C.muted };
-    /** The board's column of a card (Bots 0.12): To do, In progress, what waits for you (a question, or it did not get done), Done; dropped, canceled and paused ones fold away. */
-    const needGroupOf = (r) => (r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? 'done' : r?.status === 'stopped' || r?.status === 'canceled' || r?.status === 'paused' ? 'stopped' : 'working');
+    /** The board's column of a card (Bots 0.12): To do, In progress, what waits for you (a question, or it did not get done), Done; dropped, canceled and paused ones fold away. A card whose PR awaits your 通过审核 (待审核, issue #125) waits for you too. */
+    const needGroupOf = (r) => (r?.pendingReview ? 'needs' : r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? 'done' : r?.status === 'stopped' || r?.status === 'canceled' || r?.status === 'paused' ? 'stopped' : 'working');
     const needIcon = (status) => (status === 'waiting' ? Icon.question(14) : status === 'failed' ? Icon.alert(14) : status === 'done' ? Icon.check(14) : status === 'paused' ? Icon.pause(12) : status === 'stopped' || status === 'canceled' ? Icon.stop(12) : status === 'todo' ? Icon.clock(14) : Icon.target(14));
     const needRows = (data) => (Array.isArray(data?.items) ? data.items : []).filter((r) => r && typeof r.id === 'string' && typeof r.status === 'string');
     /** The project key and number of a card reference (`OPC-12`), or null for a need not filed under a project. */
@@ -5982,7 +5982,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               ? h(
                   'div',
                   { 'data-dsh-bots-needs-week': week.length, style: { fontSize: SMALL, color: C.muted } },
-                  t('needsWeek', { n: week.length, done: weekOf((r) => r.status === 'done'), working: weekOf((r) => r.status === 'working'), waiting: weekOf((r) => needGroupOf(r) === 'needs') }),
+                  t('needsWeek', { n: week.length, done: weekOf((r) => needGroupOf(r) === 'done'), working: weekOf((r) => needGroupOf(r) === 'working'), waiting: weekOf((r) => needGroupOf(r) === 'needs') }),
                 )
               : null,
           view.archived

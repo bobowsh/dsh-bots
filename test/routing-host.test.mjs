@@ -3852,6 +3852,35 @@ test('projects: the PR list and the rail’s 待审核 count read the project re
   dispose();
 });
 
+test('needs: a card whose dispatcher-approved PR awaits the person’s 通过审核 (待审核) is flagged pendingReview and listed in 等你处理 (issue #125)', async () => {
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (/\/pulls\?/.test(u)) {
+      return { ok: true, status: 200, json: async () => [
+        { number: 51, title: 'Awaiting review', html_url: 'https://github.com/acme/site/pull/51', user: { login: 'forge' }, head: { ref: 'feat/x' }, draft: false, merged: false, body: 'closes #125' },
+        { number: 52, title: 'Still pending', html_url: 'https://github.com/acme/site/pull/52', user: { login: 'forge' }, head: { ref: 'feat/y' }, draft: false, merged: false, body: 'closes #126' },
+      ] };
+    }
+    if (/\/pulls\/(51|52)\/reviews/.test(u)) return { ok: true, status: 200, json: async () => [] };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const env = boot({ fetch: fetchImpl });
+  const { api, dispose } = env;
+  const atlas = api.store.find('atlas');
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_x', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  const need = api.needs.create({ title: 'Ship it', projectId: project.id, number: 1, links: [{ kind: 'github', ref: 'acme/site#125' }] });
+  const plain = api.needs.create({ title: 'Something else', projectId: project.id, number: 2 });
+  assert.equal((await api.request('GET', '/needs')).items.find((r) => r.id === need.id).pendingReview, undefined, 'no 待审核 before the dispatcher approves a PR');
+  api.prApprovals.approve({ repo: 'acme/site', number: 51, by: atlas.id });
+  const rows = (await api.request('GET', '/needs')).items;
+  assert.equal(rows.find((r) => r.id === need.id).pendingReview, true, 'the card is marked 待审核');
+  assert.equal(rows.find((r) => r.id === plain.id).pendingReview, undefined, 'a card with no approved PR is not');
+  assert.deepEqual((await api.request('GET', '/needs?status=waiting,failed')).items.map((r) => r.id), [need.id], 'the 等你处理 filter includes it');
+  assert.deepEqual((await api.request('GET', '/needs?status=working')).items.map((r) => r.id), [plain.id], 'and it leaves working');
+  dispose();
+});
+
 test('projects: a repo no app watches never gets a token sent to its host (no cross-server credential leak)', async () => {
   const called = [];
   const fetchImpl = async (url, init) => {
