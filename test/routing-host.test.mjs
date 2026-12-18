@@ -4202,17 +4202,21 @@ test('notifications: an approval and a bot’s answer reach a subscribed phone, 
 /** The Harness commands registry stand-in: an argued command and a bare one, each execute recorded. */
 function fakeCommands() {
   const calls = [];
+  const state = { throwOn: '' };
   const defs = {
     goal: { name: 'goal', description: 'Set or view the goal for a long-running task', input: { hint: '[<objective>]' } },
     compact: { name: 'compact', description: 'Compact older conversation history' },
   };
   return {
     calls,
+    state,
     list: () => Object.values(defs).map((d) => ({ name: d.name, description: d.description, ...(d.input ? { input: d.input } : {}) })),
     find: (_agent, name) => defs[name],
     execute: async (agent, line, attachments) => {
       calls.push({ sessionId: agent.session.id, line, attachments });
       const name = /^\/([a-z0-9_-]+)/.exec(line)[1];
+      // As the real registry does: a failed handler (or an aborted signal) settles by throwing.
+      if (state.throwOn === name) throw new Error('boom');
       return { commandId: `c-${calls.length}`, result: name === 'goal' ? { kind: 'success', text: `goal set: ${line.slice(6).trim()}` } : { kind: 'success' } };
     },
   };
@@ -4275,6 +4279,15 @@ test('issue #113: a `/command` line from the Bots chat runs the command instead 
     await api.userSend(atlas, '/my-skill do the thing');
     assert.equal(commands.calls.length, 2, 'not a command');
     assert.equal(agent.deliveries.length, 1, 'a skill line goes to the model as before');
+
+    // A command that throws (its handler failed, or the signal aborted): the chat says so, never ✓.
+    commands.state.throwOn = 'compact';
+    const beforeFail = api.store.messages({ bot: atlas.id }).length;
+    await api.userSend(atlas, '/compact');
+    const failedMsgs = api.store.messages({ bot: atlas.id }).slice(beforeFail);
+    assert.equal(failedMsgs[1].kind, 'reply');
+    assert.equal(failedMsgs[1].text, '/compact failed');
+    assert.doesNotMatch(failedMsgs[1].text, /✓/);
   } finally {
     env.dispose();
   }

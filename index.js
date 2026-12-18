@@ -2462,15 +2462,19 @@ export function apply(ctx, config, deps = {}) {
     const id = newPanelId();
     store.log({ id, from: 'user', to: bot.id, chat: bot.id, kind: 'user', text: body, thread: panelThreadKey(sid), sid });
     let outcome;
+    let failed = false;
     try {
       outcome = await commands.execute(agent, body, [], AbortSignal.timeout(120_000));
     } catch (error) {
-      outcome = undefined;
+      failed = true;
       ctx.logger?.warn?.(`bots: the /${m[1]} command failed: ${error?.message ?? error}`);
     }
+    // The registry settles a failed handler or a timeout by throwing, and answers undefined for a line it
+    // does not admit: only a settled success gets the ✓.
     const result = outcome?.result;
     const said = String(result?.text ?? '').trim();
-    const text = said || (result?.kind === 'error' ? `/${m[1]} failed` : `/${m[1]} ✓`);
+    const ok = !failed && result?.kind === 'success';
+    const text = said || (ok ? `/${m[1]} ✓` : `/${m[1]} failed`);
     const reply = newPanelId();
     store.log({ id: reply, from: bot.id, to: 'user', chat: bot.id, kind: 'reply', text, thread: panelThreadKey(sid), sid });
     return { sessionId: sid, message: messageView(store.message(id)) };
