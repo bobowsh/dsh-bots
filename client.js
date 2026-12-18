@@ -951,7 +951,14 @@ button.dshb-tline:hover{background:${C.hover}}
 .dshb-chatedge[data-dsh-bots-chat-edge=right]{left:calc(50% + var(--dshb-chat-width) / 2 + 4px)}
 .dshb-chatedge::after{content:'';position:absolute;top:0;bottom:0;left:3px;width:2px;border-radius:2px;background:${C.label};opacity:0;transition:opacity .12s}
 .dshb-chatedge:is(:hover,:focus-visible,:active)::after{opacity:1}
-.dshb-composer{display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:14px;border:1px solid ${C.border};background:${C.layer1};min-width:0}
+.dshb-composer{display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:14px;border:1px solid ${C.border};background:${C.layer1};min-width:0;position:relative}
+.dshb-slashmenu{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:20;display:flex;flex-direction:column;max-height:280px;overflow:auto;padding:4px;border-radius:10px;border:1px solid ${C.border};background:${C.layer1};box-shadow:0 6px 24px rgba(0,0,0,.18)}
+.dshb-slashrow{display:flex;align-items:baseline;gap:8px;min-width:0;padding:5px 8px;border:none;border-radius:7px;background:transparent;color:${C.primary};font:inherit;font-size:12px;text-align:left;cursor:pointer;flex:none}
+.dshb-slashrow[data-active=true]{background:${tint(C.label, 12)}}
+.dshb-slashname{font-weight:600;white-space:nowrap}
+.dshb-slashkind{font-size:${TINY};color:${C.faint};white-space:nowrap;flex:none}
+.dshb-slashdesc{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:${C.muted};flex:1}
+.dshb-slashhint{font-size:${TINY};color:${C.faint};white-space:nowrap;flex:none}
 .dshb-quote{display:flex;align-items:center;gap:6px;min-width:0;padding:5px 8px;border-radius:9px;background:${tint(C.label, 9)};border-left:3px solid ${C.label};font-size:${TINY}}
 .dshb-msg{position:relative;min-width:0}
 .dshb-msg-act{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px;border-radius:7px;border:1px solid ${C.border1};background:${C.base};color:${C.muted};font:inherit;font-size:${TINY};cursor:pointer;opacity:0;transition:opacity .12s;flex:none;white-space:nowrap}
@@ -3368,20 +3375,61 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /**
+     * The `/token` under the caret of a Bots chat composer (issue #113), as the native input-trigger
+     * detects it: a `/` at the draft's start, after whitespace or after punctuation (never a URL's).
+     * @returns `{ start, query, leading }`, or null when no `/` token is live at `caret`.
+     */
+    function slashTokenAt(text, caret) {
+      const s = String(text ?? '');
+      const at = typeof caret === 'number' && caret >= 0 && caret <= s.length ? caret : s.length;
+      for (let i = at - 1; i >= 0; i -= 1) {
+        const ch = s.charAt(i);
+        if (/\s/.test(ch)) return null;
+        if (ch !== '/') continue;
+        if (i > 0) {
+          const prev = s.charAt(i - 1);
+          if (/[\p{L}\p{N}_]/u.test(prev)) continue;
+          if (prev === '/' || (prev === ':' && i >= 2 && !/\s/.test(s.charAt(i - 2)))) continue;
+        }
+        return { start: i, query: s.slice(i + 1, at), leading: s.slice(0, i).trim() === '' };
+      }
+      return null;
+    }
+
+    /** The `/` menu candidates matching `query` (empty lists all): prefix hits first, then the rest. */
+    function slashMatches(items, query) {
+      const q = String(query ?? '').toLowerCase();
+      const all = Array.isArray(items) ? items : [];
+      if (q === '') return all;
+      const hits = all.filter((it) => String(it.name ?? '').toLowerCase().includes(q) || String(it.description ?? '').toLowerCase().includes(q));
+      return [...hits.filter((it) => String(it.name ?? '').toLowerCase().startsWith(q)), ...hits.filter((it) => !String(it.name ?? '').toLowerCase().startsWith(q))];
+    }
+
     function ComposerLinkPreview({ t, text }) {
       const url = linksIn(useDebounced(text, 400))[0];
       return url ? h('div', { 'data-dsh-bots-composer-preview': url, style: { marginBottom: 8, maxHeight: 260, overflow: 'auto' } }, h(LinkCard, { t, url })) : null;
     }
 
     /** Keep draft updates, including IME preedit, out of the message list and task reports. */
-    function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, quote, onCancelQuote, sending, onSend }) {
+    function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, quote, onCancelQuote, sending, onSend, slashId }) {
       const [text, setText] = useState('');
       const att = useAttachments(t, toast);
       const dropper = useImageDrop(att);
+      // The `/` menu of a chat composer (issue #113): a `/` token at the caret lists the commands and
+      // skills this bot's conversation can use, as the native composer's menu does.
+      const [caret, setCaret] = useState(null);
+      const [slashItems, setSlashItems] = useState(null);
+      const [slashIndex, setSlashIndex] = useState(0);
+      const [slashClosed, setSlashClosed] = useState('');
       // The suggestions in an empty chat can fill the draft from outside the composer.
       useEffect(() => {
         if (!draftRef) return;
-        draftRef.current = setText;
+        draftRef.current = (v) => {
+          setText(v);
+          setCaret(null);
+          setSlashClosed('');
+        };
         return () => { draftRef.current = null; };
       }, [draftRef]);
       const chat = kind === 'chat';
@@ -3393,10 +3441,45 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // Chat and thread sends clear at once; a task keeps the draft until the Host accepts it.
       const clear = () => {
         setText('');
+        setCaret(null);
+        setSlashClosed('');
         att.clear();
       };
       const send = () => {
         if (canSend) onSend(body, att.images, att.files, clear);
+      };
+      // The `/` menu under the caret (issue #113): its candidates come from the Host once per bot.
+      // Only a leading token opens it — a picked `/name` must still be the start of what is sent.
+      const slashToken = slashId ? slashTokenAt(text, caret) : null;
+      const slashLive = slashToken && slashToken.leading ? slashToken : null;
+      const slashList = slashLive ? slashMatches(slashItems ?? [], slashLive.query) : [];
+      const slashAt = slashList.length ? ((slashIndex % slashList.length) + slashList.length) % slashList.length : 0;
+      const slashOpen = Boolean(slashLive && slashList.length > 0 && `${slashLive.start}:${slashLive.query}` !== slashClosed);
+      useEffect(() => {
+        if (!slashId || !slashLive || slashItems !== null) return undefined;
+        let live = true;
+        Promise.resolve(getJson(`slash?id=${encodeURIComponent(slashId)}`)).then((r) => {
+          if (live && r && r.ok && Array.isArray(r.items)) setSlashItems(r.items);
+        }, () => {});
+        return () => {
+          live = false;
+        };
+      }, [slashId, slashLive ? `${slashLive.start}:${slashLive.query}` : '', slashItems]);
+      const pickSlash = (it) => {
+        if (!slashLive || !it) return;
+        const end = typeof caret === 'number' ? caret : text.length;
+        const before = text.slice(0, slashLive.start);
+        const insert = `/${it.name} `;
+        setText(before + insert + text.slice(end));
+        const pos = before.length + insert.length;
+        setCaret(pos);
+        setSlashIndex(0);
+        try {
+          input?.current?.focus?.();
+          input?.current?.setSelectionRange?.(pos, pos);
+        } catch {
+          // Caret placement is a nicety.
+        }
       };
       const box = h(
         'div',
@@ -3404,6 +3487,36 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         quote ? h(QuoteBar, { t, m: quote, onCancel: onCancelQuote, attr: `${prefix}quote` }) : null,
         h(AttachStrip, { t, att }),
         h(FilePicker, { t, att, env, scope, attr: kind }),
+        slashOpen
+          ? h(
+              'div',
+              { className: 'dshb-slashmenu', role: 'listbox', 'data-dsh-bots-slash': kind },
+              slashList.map((it, i) =>
+                h(
+                  'button',
+                  {
+                    key: `${it.kind}:${it.name}`,
+                    type: 'button',
+                    role: 'option',
+                    'aria-selected': i === slashAt,
+                    'data-dsh-bots-slash-item': it.name,
+                    'data-kind': it.kind,
+                    'data-active': i === slashAt || undefined,
+                    className: 'dshb-slashrow',
+                    onMouseDown: (e) => {
+                      e.preventDefault();
+                      pickSlash(it);
+                    },
+                    onMouseEnter: () => setSlashIndex(i),
+                  },
+                  h('span', { className: 'dshb-slashname' }, `/${it.name}`),
+                  h('span', { className: 'dshb-slashkind' }, it.kind === 'command' ? t('slashCommand') : t('slashSkill')),
+                  h('span', { className: 'dshb-slashdesc' }, str(it.description) || (it.kind === 'command' && it.name === 'new' ? t('slashNewDesc') : '')),
+                  it.hint ? h('span', { className: 'dshb-slashhint' }, str(it.hint)) : null,
+                ),
+              ),
+            )
+          : null,
         h(
           'div',
           { style: { display: 'flex', alignItems: 'flex-end', gap: 8 } },
@@ -3417,9 +3530,42 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             rows: Math.min(chat ? 8 : 6, text.split('\n').length),
             'aria-label': kind === 'ticket' ? t('taskMessageLabel') : kind === 'need' ? t('needMessageLabel') : undefined,
             placeholder,
-            onChange: (e) => setText(e.target.value),
+            onChange: (e) => {
+              const v = e.target.value;
+              const pos = typeof e.target.selectionStart === 'number' ? e.target.selectionStart : v.length;
+              setText(v);
+              setCaret(pos);
+              // A dismissed menu re-arms once its token is gone; a new query re-arms by the key itself.
+              if (slashClosed !== '' && !(slashId ? slashTokenAt(v, pos) : null)) setSlashClosed('');
+            },
+            onSelect: (e) => {
+              const p = e?.currentTarget?.selectionStart;
+              if (typeof p === 'number') setCaret(p);
+            },
             onPaste: dropper.onPaste,
             onKeyDown: (e) => {
+              if (slashOpen) {
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setSlashIndex((i) => (e.key === 'ArrowDown' ? (Math.min(i, slashList.length - 1) + 1) % slashList.length : (Math.max(i, 0) - 1 + slashList.length) % slashList.length));
+                  return;
+                }
+                if (e.key === 'Tab' && !e.shiftKey) {
+                  e.preventDefault();
+                  pickSlash(slashList[slashAt]);
+                  return;
+                }
+                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing) {
+                  e.preventDefault();
+                  pickSlash(slashList[slashAt]);
+                  return;
+                }
+                if (e.key === 'Escape') {
+                  e.stopPropagation?.();
+                  setSlashClosed(`${slashLive.start}:${slashLive.query}`);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing) {
                 e.preventDefault();
                 send();
@@ -3613,7 +3759,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               h(AskCards, { t, sessionId: bot.sessionId, env, onAnswered: () => void reload() }),
               h(MessageComposer, {
                 t, env, toast, kind: 'chat', scope: `bot=${encodeURIComponent(bot.id)}`, placeholder: t('composer', { handle: bot.handle }),
-                input, draftRef, quote, onCancelQuote: () => setQuote(null), onSend: send,
+                input, draftRef, quote, onCancelQuote: () => setQuote(null), onSend: send, slashId: bot.id,
               }),
               h(
                 'div',
@@ -13492,6 +13638,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         act_tool: 'Using {detail}',
         composer: 'Message @{handle}',
         composerHint: 'Enter to send · Shift+Enter for a new line · paste or drop images',
+        slashCommand: 'Command',
+        slashSkill: 'Skill',
+        slashNewDesc: 'Start a new topic',
         attachImage: 'Attach images (or paste / drop them here)',
         removeImage: 'Remove this image',
         imageFailed: 'The image could not be stored',
@@ -14978,6 +15127,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         act_tool: '使用 {detail}',
         composer: '给 @{handle} 发消息',
         composerHint: 'Enter 发送 · Shift+Enter 换行 · 可粘贴或拖入图片',
+        slashCommand: '命令',
+        slashSkill: '技能',
+        slashNewDesc: '开始新话题',
         attachImage: '添加图片（也可以直接粘贴、拖进来）',
         removeImage: '移除这张图片',
         imageFailed: '图片没能保存',

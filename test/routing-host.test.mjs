@@ -4234,3 +4234,99 @@ test('notifications: an approval and a bot’s answer reach a subscribed phone, 
     relay.close();
   }
 });
+
+// --- issue #113: the `/` menu of a Bots chat composer -------------------------------------------
+
+/** The Harness commands registry stand-in: an argued command and a bare one, each execute recorded. */
+function fakeCommands() {
+  const calls = [];
+  const state = { throwOn: '' };
+  const defs = {
+    goal: { name: 'goal', description: 'Set or view the goal for a long-running task', input: { hint: '[<objective>]' } },
+    compact: { name: 'compact', description: 'Compact older conversation history' },
+  };
+  return {
+    calls,
+    state,
+    list: () => Object.values(defs).map((d) => ({ name: d.name, description: d.description, ...(d.input ? { input: d.input } : {}) })),
+    find: (_agent, name) => defs[name],
+    execute: async (agent, line, attachments) => {
+      calls.push({ sessionId: agent.session.id, line, attachments });
+      const name = /^\/([a-z0-9_-]+)/.exec(line)[1];
+      // As the real registry does: a failed handler (or an aborted signal) settles by throwing.
+      if (state.throwOn === name) throw new Error('boom');
+      return { commandId: `c-${calls.length}`, result: name === 'goal' ? { kind: 'success', text: `goal set: ${line.slice(6).trim()}` } : { kind: 'success' } };
+    },
+  };
+}
+
+test('issue #113: the `/` menu lists the commands and skills a bot conversation can use', async () => {
+  const commands = fakeCommands();
+  const env = boot({ services: { commands } });
+  const { api } = env;
+  try {
+    api.store.save({ name: 'Forge', bio: 'Engineer', skills: [{ name: 'deploy', description: 'Ship the release', enabled: true }, { name: 'off-skill', description: 'Off', enabled: false }] });
+    const forge = api.store.find('forge');
+    await api.userSend(forge, 'Hello');
+    // A bot with no conversation yet: only the Bots own /new line, no Harness commands.
+    const fresh = api.store.save({ name: 'Scout' });
+    assert.deepEqual((await api.request('GET', `/__dsh_bots/slash?id=${fresh.id}`)).items.map((i) => i.name), ['new']);
+    const view = await api.request('GET', `/__dsh_bots/slash?id=${forge.id}`);
+    assert.equal(view.ok, true);
+    const names = view.items.map((i) => `${i.kind}:${i.name}`);
+    assert.ok(names.includes('command:goal'), names.join(','));
+    assert.ok(names.includes('command:compact'));
+    assert.ok(names.includes('command:new'));
+    assert.equal(view.items.find((i) => i.name === 'goal').hint, '[<objective>]');
+    assert.deepEqual(view.items.filter((i) => i.kind === 'skill').map((i) => i.name), ['deploy'], 'enabled skills only');
+    assert.deepEqual((await api.request('GET', `/__dsh_bots/slash?id=${forge.id}&q=goal`)).items.map((i) => i.name), ['goal']);
+    assert.equal((await api.request('GET', `/__dsh_bots/slash?id=missing`)).ok, false);
+    assert.equal(commands.calls.length, 0, 'listing runs nothing');
+  } finally {
+    env.dispose();
+  }
+});
+
+test('issue #113: a `/command` line from the Bots chat runs the command instead of a model prompt', async () => {
+  const commands = fakeCommands();
+  const env = boot({ services: { commands } });
+  const { api, h } = env;
+  try {
+    const atlas = api.store.find('atlas');
+    const sid = await api.userSend(atlas, 'Hello');
+    const agent = h.agentsById.get(sid);
+    agent.inbox.nextTurn.length = 0;
+    agent.deliveries.length = 0;
+    const before = api.store.messages({ bot: atlas.id }).length;
+
+    await api.userSend(atlas, '/goal Ship the release');
+    assert.equal(commands.calls.length, 1);
+    assert.equal(commands.calls[0].line, '/goal Ship the release');
+    assert.deepEqual(commands.calls[0].attachments, []);
+    assert.equal(agent.deliveries.length, 0, 'not sent to the model');
+    const added = api.store.messages({ bot: atlas.id }).slice(before);
+    assert.equal(added[0].kind, 'user');
+    assert.equal(added[0].text, '/goal Ship the release');
+    assert.equal(added[1].kind, 'reply');
+    assert.equal(added[1].text, 'goal set: Ship the release');
+
+    // A bare command runs too; an unknown /word stays an ordinary message to the model.
+    await api.userSend(atlas, '/compact');
+    assert.equal(commands.calls.length, 2);
+    assert.equal(agent.deliveries.length, 0);
+    await api.userSend(atlas, '/my-skill do the thing');
+    assert.equal(commands.calls.length, 2, 'not a command');
+    assert.equal(agent.deliveries.length, 1, 'a skill line goes to the model as before');
+
+    // A command that throws (its handler failed, or the signal aborted): the chat says so, never ✓.
+    commands.state.throwOn = 'compact';
+    const beforeFail = api.store.messages({ bot: atlas.id }).length;
+    await api.userSend(atlas, '/compact');
+    const failedMsgs = api.store.messages({ bot: atlas.id }).slice(beforeFail);
+    assert.equal(failedMsgs[1].kind, 'reply');
+    assert.equal(failedMsgs[1].text, '/compact failed');
+    assert.doesNotMatch(failedMsgs[1].text, /✓/);
+  } finally {
+    env.dispose();
+  }
+});
