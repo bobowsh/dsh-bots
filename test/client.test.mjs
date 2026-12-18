@@ -872,6 +872,54 @@ test('images (0.17): one attached is stored at once and the message names it; a 
   }
 });
 
+test('images (issue #102): a refused image says why in a toast and the console, not only the "Not sent" badge', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  mockFetch();
+  const base = globalThis.fetch;
+  const why = 'Could not load the "sharp" module using the win32-x64 runtime';
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/images') && init?.method === 'POST') return { ok: true, json: async () => ({ ok: false, reason: why }) };
+    return base(url, init);
+  };
+  const saved = { FileReader: globalThis.FileReader, createObjectURL: URL.createObjectURL };
+  globalThis.FileReader = class {
+    readAsDataURL(file) {
+      this.result = `data:${file.type};base64,iVBORw0KGgo=`;
+      setTimeout(() => this.onload?.(), 0);
+    }
+  };
+  URL.createObjectURL = () => 'blob:preview';
+  const warns = [];
+  const savedWarn = console.warn;
+  console.warn = (...args) => {
+    warns.push(args.join(' '));
+  };
+  try {
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const [input] = findAll(tree, (n) => n.props['data-dsh-bots-attach-input'] === 'chat');
+    input.props.onChange({ target: { files: [{ name: 'shot.png', type: 'image/png' }] } });
+    for (let i = 0; i < 3; i += 1) await flush();
+    await new Promise((r) => setTimeout(r, 5));
+    await flush();
+    hooks.rewind();
+    tree = panel({});
+    assert.deepEqual(findAll(tree, (n) => n.props['data-dsh-bots-attached-item']).map((n) => n.props['data-dsh-bots-attached-item']), ['error']);
+    const toasts = findAll(tree, (n) => n.props['data-dsh-bots-toast'] === 'error');
+    assert.ok(toasts.length >= 1, 'a refused image must say why');
+    assert.match(collect(toasts[0]).join(' '), /could not load the "sharp" module/i);
+    assert.ok(warns.some((w) => /sharp/i.test(w)), 'the reason is left in the console too');
+    hooks.runCleanups();
+  } finally {
+    console.warn = savedWarn;
+    globalThis.FileReader = saved.FileReader;
+    URL.createObjectURL = saved.createObjectURL;
+    globalThis.fetch = base;
+  }
+});
+
 test('composer attachment icons (DB-19): the image and file buttons use the harness icon style — 16px grid, the native paperclip for files — and keep their title / aria-label and bindings', async () => {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext();
