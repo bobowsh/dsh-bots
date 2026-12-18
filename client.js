@@ -194,6 +194,8 @@ window.__ModuleLoader__.load({
       external: null,
       settings: null,
       nav: { botId: null, view: null, ticket: null, tick: 0 },
+      // Issue #124: unsent composer text, kept by composer, so leaving a view does not lose it.
+      drafts: new Map(),
       focusBound: false,
       tickets: new Map(),
       // The quick poll of what runs now (`activity`), and when it and the state last arrived.
@@ -210,6 +212,8 @@ window.__ModuleLoader__.load({
     const requestSerial = new Map(); // path -> newest request id, so a late old response cannot win
     const CACHE_MS = 8_000; // a little over the 5s state poll, so quick switching around is free
     const CACHE_LIMIT = 128;
+    // Issue #124: how many composer drafts the panel keeps; the least recently written goes first.
+    const DRAFT_LIMIT = 200;
     function cachedResponse(path, maxAge = CACHE_MS) {
       const hit = responseCache.get(path);
       return hit && Date.now() - hit.at < maxAge ? hit.value : null;
@@ -3522,7 +3526,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
     /** Keep draft updates, including IME preedit, out of the message list and task reports. */
     function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, workspaceDraft, quote, onCancelQuote, sending, onSend, slashId }) {
-      const [text, setText] = useState('');
+      // Issue #124: an unsent draft belongs to its composer, not to this mount: switching tab, bot or
+      // view and coming back finds it again.
+      const draftKey = `${kind}:${scope ?? ''}:${String(id)}`;
+      const [text, setText] = useState(() => store.drafts.get(draftKey) ?? '');
+      const writeText = (v) => {
+        const next = typeof v === 'function' ? v(text) : v;
+        setText(next);
+        store.drafts.delete(draftKey);
+        if (next === '') return;
+        store.drafts.set(draftKey, next);
+        while (store.drafts.size > DRAFT_LIMIT) store.drafts.delete(store.drafts.keys().next().value);
+      };
       const att = useAttachments(t, toast);
       const dropper = useImageDrop(att);
       // The `/` menu of a chat composer (issue #113): a `/` token at the caret lists the commands and
@@ -3535,7 +3550,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       useEffect(() => {
         if (!draftRef) return;
         draftRef.current = (v) => {
-          setText(v);
+          writeText(v);
           setCaret(null);
           setSlashClosed('');
         };
@@ -3555,7 +3570,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             return false;
           }
           if (path) att.addFile(path);
-          if (prompt) setText((before) => (before ? before + '\n\n' : '') + prompt);
+          if (prompt) writeText((before) => (before ? before + '\n\n' : '') + prompt);
           const el = field.current;
           el?.focus?.();
           if (prompt && el) requestAnimationFrame(() => {
@@ -3567,7 +3582,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           return true;
         };
         return () => { workspaceDraft.current = null; };
-      }, [workspaceDraft, att.files, sending, t, toast, field]);
+      }, [workspaceDraft, att.files, sending, t, toast, field, text]);
       const chat = kind === 'chat';
       const thread = kind === 'thread';
       const prefix = chat ? 'data-dsh-bots-' : `data-dsh-bots-${kind}-`;
@@ -3576,7 +3591,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const canSend = (body !== '' || att.images.length > 0 || att.files.length > 0) && !att.busy && !sending;
       // Chat and thread sends clear at once; a task keeps the draft until the Host accepts it.
       const clear = () => {
-        setText('');
+        writeText('');
         setCaret(null);
         setSlashClosed('');
         att.clear();
@@ -3606,7 +3621,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         const end = typeof caret === 'number' ? caret : text.length;
         const before = text.slice(0, slashLive.start);
         const insert = `/${it.name} `;
-        setText(before + insert + text.slice(end));
+        writeText(before + insert + text.slice(end));
         const pos = before.length + insert.length;
         setCaret(pos);
         setSlashIndex(0);
@@ -3669,7 +3684,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             onChange: (e) => {
               const v = e.target.value;
               const pos = typeof e.target.selectionStart === 'number' ? e.target.selectionStart : v.length;
-              setText(v);
+              writeText(v);
               setCaret(pos);
               // A dismissed menu re-arms once its token is gone; a new query re-arms by the key itself.
               if (slashClosed !== '' && !(slashId ? slashTokenAt(v, pos) : null)) setSlashClosed('');

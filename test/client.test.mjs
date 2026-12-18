@@ -6660,6 +6660,69 @@ test('a task keeps the draft until the host accepts the message', async () => {
   assert.equal(box().value, '');
 });
 
+test('issue #124: an unsent chat draft survives leaving the view and coming back', async () => {
+  const v = await threadsChat();
+  const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0]?.props;
+  box().onChange({ target: { value: '还没写完的草稿' } });
+  await v.rerender(1);
+  assert.equal(box().value, '还没写完的草稿');
+
+  // Another tab of the same bot, then back to chat.
+  click(v.tree, 'data-dsh-bots-tab', 'profile');
+  await v.rerender();
+  assert.equal(box(), undefined, 'the chat tab is unmounted');
+  click(v.tree, 'data-dsh-bots-tab', 'chat');
+  await v.rerender();
+  assert.equal(box().value, '还没写完的草稿', 'the draft is back after a tab switch');
+
+  // Another bot's chat has no draft of its own; this bot's draft is still there when coming back.
+  click(v.tree, 'data-dsh-bots-row', 'bot-b');
+  await v.rerender();
+  assert.equal(box().value, '', "another bot's chat starts empty");
+  click(v.tree, 'data-dsh-bots-row', 'bot-a');
+  await v.rerender();
+  assert.equal(box().value, '还没写完的草稿', 'the draft is back after switching bots');
+
+  // Another view (the tasks list) and back.
+  click(v.tree, 'data-dsh-bots-tasks-entry');
+  await v.rerender();
+  assert.equal(box(), undefined);
+  click(v.tree, 'data-dsh-bots-row', 'bot-a');
+  await v.rerender();
+  assert.equal(box().value, '还没写完的草稿', 'the draft is back after another view');
+
+  // Sending clears the draft for good: it does not come back after the chat is mounted again.
+  box().onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+  await v.rerender();
+  assert.equal(box().value, '');
+  click(v.tree, 'data-dsh-bots-tab', 'profile');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-tab', 'chat');
+  await v.rerender();
+  assert.equal(box().value, '', 'a sent draft stays gone');
+  v.hooks.runCleanups();
+});
+
+test('issue #124: a task composer draft also survives leaving its detail and reopening it', async () => {
+  const v = await mountTaskDetail('tquestion');
+  try {
+    await v.rerender();
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-composer'] === 'tquestion')[0]?.props;
+    box().onChange({ target: { value: '先想好的回答' } });
+    await v.rerender(1);
+    assert.equal(box().value, '先想好的回答');
+    click(v.tree, 'data-dsh-bots-tasks-back');
+    await v.rerender();
+    assert.equal(box(), undefined, 'the task detail is closed');
+    click(v.tree, 'data-dsh-bots-task', 'tquestion');
+    await v.rerender();
+    assert.equal(box().value, '先想好的回答', 'the draft is back');
+  } finally {
+    v.restore();
+    v.hooks.runCleanups();
+  }
+});
+
 test('threads: the chat lists a reply where it was said, quoting what it answers unless that is just above; a message with a thread gets a link', async () => {
   // Bob's answer later in the thread, after the chat moved on: it quotes again.
   const late = { id: 'r3', from: 'bot-b', to: 'user', chat: 'bot-a', text: 'Chaoyang is the same.', at: T0 + 9 * MIN, kind: 'reply', topic: 'pbeijing1', thread: 'panel:sess-a:pbeijing1', quote: { id: 'pq1haidia', from: 'user', text: 'Does Haidian differ?' } };
