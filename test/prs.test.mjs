@@ -215,6 +215,7 @@ test('createPrSource: merge clears the cached PR list so the next poll drops the
 test('permissionText: turns GitHub’s x-accepted-github-permissions into words a person finds in the token settings', () => {
   assert.equal(permissionText('contents=write'), 'Contents: read and write');
   assert.equal(permissionText('pull_requests=write, contents=write'), 'Pull requests: read and write, Contents: read and write');
+  assert.equal(permissionText('contents'), 'Contents');
   assert.equal(permissionText(''), '');
   assert.equal(permissionText(undefined), '');
 });
@@ -253,4 +254,16 @@ test('createPrSource.view: a GitHub 403 in the error names GitHub’s message, n
   const source = createPrSource({ fetchImpl });
   const result = await source.view({ repo: 'acme/site', token: 'tok' });
   assert.match(result.error, /GitHub 403: API rate limit exceeded/);
+});
+
+test('createPrSource.view: a non-JSON error body still reports the status and nothing more', async () => {
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 502,
+    headers: { get: () => null },
+    json: async () => { throw new Error('not json'); },
+  });
+  const source = createPrSource({ fetchImpl });
+  const result = await source.view({ repo: 'acme/site', token: 'tok' });
+  assert.equal(result.error, 'GitHub 502');
 });
