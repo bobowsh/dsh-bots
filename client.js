@@ -836,9 +836,6 @@ select.dshb-input{padding-right:6px}
    the whole row, so it wraps instead of being cut off at half a row. */
 .dshb-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:7px 22px;align-items:baseline}
 .dshb-facts > [data-wide=true]{grid-column:1/-1}
-/* The embedded Conversation (issue #41): the read-only shield is the conversation.composer chain
-   entry; this only keeps a real composer bar out of sight if a host ever elects none there. */
-[data-dsh-bots-embed] [data-chain-overlay-fallback="conversation.composer"]{display:none!important}
 .dshb-board-card{background:${C.base};transition:border-color .12s,box-shadow .12s}
 .dshb-board-card:hover{border-color:${tint(C.label, 45)}}
 .dshb-board-card:focus-visible{outline:2px solid ${C.label};outline-offset:1px}
@@ -4139,7 +4136,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // The row above a chat's composer (「Ada 思考中 · 1 秒 ●●●」, then the step and the turn's time)
     // is the handle of the run it reports. Unfolded it shows the same thing a task page shows when
     // its process is unfolded, by the same means — no second renderer of the work:
-    //   · the conversation itself, read-only, through `TicketEmbed` (the native Conversation, #41), and
+    //   · the conversation itself, through `TicketEmbed` (the native Conversation, #41), and
     //   · when the host hands no session seats, the step timeline of `ProcessItem` (the same native
     //     DisclosureRow / CodeBlock atoms), read from GET /chat/<bot>/process.
     // While the turn runs the steps are read again on a timer; once it ends the row stays as a
@@ -4153,7 +4150,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /**
      * A chat's activity line and, unfolded under it, the run it reports (issue #93). The line is
      * exactly what it was — who, what it does now, the time, the step and the turn's time — plus a
-     * chevron. The body is the task page's own: the bot Session read-only when the host hands the
+     * chevron. The body is the task page's own: the bot Session when the host hands the
      * seats, else its steps. `ticket` names the task whose conversation the chat shows, when the
      * bot handed itself the work.
      */
@@ -4231,21 +4228,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
-    // --- the task's own Conversation, embedded read-only (issue #41, route B) -------------------
+    // --- the task's own Conversation, embedded (issue #41, route B; #111: the native composer) ---
     //
     // The task page's 「展开过程」 shows its conversation with Harness's own components instead of a
     // list of steps: the Session is retained for as long as the view is on screen, and
     // `conversation.content` renders it inside a SessionProvider.
     //
-    // Three rules the rest of this block exists to keep (they were measured in the spike):
-    // 1. ONE Session has ONE composer: one `SessionInputShell`, one Lexical editor instance, and
-    //    `ComposerContentEditable` claims the editor root (the last mount wins). A second live
-    //    composer therefore loses what the user types — so the embedded side must never own one.
-    // 2. The composer is read-only by a `conversation.composer` chain entry (an elected read-only
-    //    stand-in), NOT by `conversation.blocks.set()`: that is per Session, so it also locks the
-    //    main window's composer. A DOM attribute selector (the spike's
-    //    `[data-conversation-region="composer"]`) is only the CSS backstop, never the shield.
-    // 3. The hold is reference-counted by source and its release is idempotent (lib/embed.mjs).
+    // The whole body is the host's own, the composer included (#111): the native composer bar
+    // renders as-is, so the line under its input (token speed, context, cache hit) comes with it.
+    // The hold is reference-counted by source and its release is idempotent (lib/embed.mjs).
 
     /** The slot the panel declares as a session-scope child, so the framework hands it the seats. */
     const EMBED_SLOT = 'bots.ticket.embed';
@@ -4305,28 +4296,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     // <<< embed-core
 
-    /**
-     * Sessions whose read-only embedded view is mounted right now, by view token (a Session may be
-     * shown in more than one embed over time; the Set makes a re-mark a no-op and a stale one go).
-     */
-    const embedMarks = new Map();
-    function markEmbedded(sessionId, token) {
-      const set = embedMarks.get(sessionId) ?? new Set();
-      embedMarks.set(sessionId, set);
-      set.add(token);
-    }
-    function unmarkEmbedded(sessionId, token) {
-      const set = embedMarks.get(sessionId);
-      if (!set) return;
-      set.delete(token);
-      if (set.size === 0) embedMarks.delete(sessionId);
-    }
-    /** Whether some embedded view holds this Session read-only right now. */
-    function isEmbeddedReadonly(sessionId) {
-      const set = embedMarks.get(sessionId);
-      return Boolean(set && set.size > 0);
-    }
-
     /** The phases `conversation.content` accepts (the host's unpublished Factory contract). */
     const EMBED_CONTENT_PHASES = ['settling', 'hero', 'active'];
     /** The keys the Factory's input carries; asserted so a host change fails here, not as a blank view. */
@@ -4376,41 +4345,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
 
     /**
-     * The read-only stand-in the `conversation.composer` chain elects inside an embedded view: it
-     * keeps the real composer (and its Lexical editor root) out of the embed entirely.
-     */
-    function EmbeddedReadOnlyComposer({ t }) {
-      const say = typeof t === 'function' ? t : fallbackT;
-      return h(
-        'div',
-        { 'data-dsh-bots-embed-readonly': true, role: 'note', style: { display: 'flex', alignItems: 'center', gap: 6, padding: '10px 12px', borderRadius: 10, border: `1px solid ${C.border1}`, background: C.layer1, color: C.muted, fontSize: TINY } },
-        h('span', { style: { display: 'inline-flex', color: C.faint } }, Icon.eye(13)),
-        h('span', { style: { minWidth: 0 } }, say('taskEmbedReadonly')),
-      );
-    }
-
-    /**
-     * One Session's own Conversation, read-only, for the task page. The caller owns `embed`: the
+     * One Session's own Conversation for the task page. The caller owns `embed`: the
      * seats the panel registration was handed (`SessionProvider`, `renderSlot`), or null on a host
      * without the session seats — then `onGiveUp` sends the page back to its step timeline.
      */
     function TicketEmbed({ t, sessionId, embed, onGiveUp }) {
       const [hold, setHold] = useState(null);
-      const token = useRef(null);
-      if (token.current === null) token.current = {};
-      const view = token.current;
       useEffect(() => {
         const opened = embedSession(embed?.sessions?.() ?? null, sessionId);
         if (!opened.ok) {
           onGiveUp?.(opened);
           return undefined;
         }
-        // Marked before the content renders (the effect runs before the render that mounts it), so
-        // the composer chain elects the read-only stand-in from the very first frame.
-        markEmbedded(sessionId, view);
         setHold(opened);
         return () => {
-          unmarkEmbedded(sessionId, view);
           opened.release();
         };
       }, [sessionId]);
@@ -4426,7 +4374,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
     /**
      * The live block on a task's page (Bots 0.26): what it does right now, and — unfolded — the
-     * task's own conversation, embedded read-only when the host hands the panel its session seats,
+     * task's own conversation, embedded when the host hands the panel its session seats,
      * else the steps its conversation has taken so far (read from the same stored Session events
      * the main chat's process view uses). A link at the foot opens the conversation natively.
      */
@@ -14563,7 +14511,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         runDoneBare: 'last run · finished',
         runWaiting: 'Waiting for its first step…',
         taskEmbedOpening: 'Opening the conversation…',
-        taskEmbedReadonly: 'Read-only view — type in the main window to reply.',
         taskEmbedFallback: 'This host cannot embed the conversation; showing its steps instead.',
         taskEmbedUnavailable: 'This host does not provide the native conversation view.',
         taskAsked: 'What was asked',
@@ -16038,7 +15985,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         runDoneBare: '上一轮 · 已完成',
         runWaiting: '等待第一步…',
         taskEmbedOpening: '正在打开会话…',
-        taskEmbedReadonly: '只读视图——要回复请在主窗口输入。',
         taskEmbedFallback: '当前主机无法在此嵌入会话视图，改为显示步骤。',
         taskEmbedUnavailable: '当前主机没有提供原生会话视图。',
         taskAsked: '交代的内容',
@@ -17451,23 +17397,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         );
         // The body of the embedded Conversation: the host's own `conversation.content` Factory.
         ctx.slots.inject(EMBED_SLOT, () => ctx.slots.register({ name: EMBED_SLOT, locale: NS }, withT(TicketEmbedBody)));
-        // The read-only shield of an embedded Conversation: a chain entry that elects a stand-in for
-        // the composer while an embedded view holds that Session. The host's chain contract carries
-        // only the Session (no occurrence identity), so the election also requires the Bots panel to
-        // be the panel on screen: a Session shown in the panel cannot be the main window's at the
-        // same time, and the panel goes inactive before the main conversation mounts again — so this
-        // never leaves the main window's composer read-only.
-        ctx.slots.inject('conversation.composer', () =>
-          ctx.slots.register(
-            {
-              name: 'conversation.composer',
-              priority: -20,
-              locale: NS,
-              select: (owner) => (shownPanel() === PANEL_ID && isEmbeddedReadonly(owner?.sessionId) ? { reason: 'embedded' } : null),
-            },
-            withT(EmbeddedReadOnlyComposer),
-          ),
-        );
+        // No `conversation.composer` chain entry (#111): the embedded Conversation keeps the host's
+        // native composer bar — input box plus the line under it (token speed, context, cache hit).
         // Which bot a conversation belongs to.
         ctx.slots.inject('conversation.session.header.utilities', () =>
           ctx.slots.register({ name: 'conversation.session.header.utilities', id: 'bots', key: 'bots', order: 40, locale: NS }, withT(SessionBadge)),
