@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPrSource, reviewDecision, prRow, closedIssueRefs, sameIssue, PR_TTL_MS } from '../lib/prs.mjs';
+import { createPrSource, reviewDecision, prRow, closedIssueRefs, sameIssue, permissionText, PR_TTL_MS } from '../lib/prs.mjs';
 
 const review = (login, state, at = '2026-12-10T00:00:00Z') => ({ state, submitted_at: at, user: { login } });
 const pr = (number, over = {}) => ({
@@ -210,4 +210,47 @@ test('createPrSource: merge clears the cached PR list so the next poll drops the
   await source.merge({ repo: 'acme/site', token: 'tok', number: 81, issueRefs: ['#69'] });
   await source.view({ repo: 'acme/site', token: 'tok' });
   assert.equal(lists, 2, 'the second poll refetches after a merge');
+});
+
+test('permissionText: turns GitHub’s x-accepted-github-permissions into words a person finds in the token settings', () => {
+  assert.equal(permissionText('contents=write'), 'Contents: read and write');
+  assert.equal(permissionText('pull_requests=write, contents=write'), 'Pull requests: read and write, Contents: read and write');
+  assert.equal(permissionText(''), '');
+  assert.equal(permissionText(undefined), '');
+});
+
+test('createPrSource.merge: a GitHub 403 carries GitHub’s own message and the permission the token lacks', async () => {
+  const fetchImpl = async (url) => {
+    if (/\/pulls\/81$/.test(url)) return json(pr(81, { body: 'closes #69', state: 'open' }));
+    if (/\/pulls\/81\/merge$/.test(url)) {
+      return {
+        ok: false,
+        status: 403,
+        headers: { get: (k) => (String(k).toLowerCase() === 'x-accepted-github-permissions' ? 'contents=write' : null) },
+        json: async () => ({ message: 'Resource not accessible by personal access token' }),
+      };
+    }
+    throw new Error(`unexpected URL ${url}`);
+  };
+  const source = createPrSource({ fetchImpl });
+  await assert.rejects(
+    () => source.merge({ repo: 'acme/site', token: 'tok', number: 81, issueRefs: ['#69'] }),
+    (error) => {
+      assert.match(error.message, /^GitHub 403: Resource not accessible by personal access token/);
+      assert.match(error.message, /Contents: read and write/);
+      return true;
+    },
+  );
+});
+
+test('createPrSource.view: a GitHub 403 in the error names GitHub’s message, not only the status', async () => {
+  const fetchImpl = async () => ({
+    ok: false,
+    status: 403,
+    headers: { get: () => null },
+    json: async () => ({ message: 'API rate limit exceeded' }),
+  });
+  const source = createPrSource({ fetchImpl });
+  const result = await source.view({ repo: 'acme/site', token: 'tok' });
+  assert.match(result.error, /GitHub 403: API rate limit exceeded/);
 });
