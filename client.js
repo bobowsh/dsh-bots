@@ -17990,6 +17990,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             const now = v && typeof v === 'object' && 'activePanelId' in v ? v.activePanelId : shownPanel();
             const was = last;
             last = now;
+            // Before the startup view was entered (#118) — a selectPanel that found the panel not
+            // registered yet — a layout change is the next chance to enter it.
+            if (now === null) enterOnStart(layout);
             // Showing the Bots view folds Harness's left sidebar away (#104). Deferred a tick so the
             // frame has applied the change: a narrow drawer the layout already closed reads as
             // collapsed and is left alone. On the way in only — reopening the sidebar while the
@@ -18025,9 +18028,36 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             }
           };
         };
+        /**
+         * The page opens on the Bots view (#118): Harness boots on the Conversation (no central panel
+         * shown), so a layout with no panel enters Bots by itself, once per load. Leaving the view
+         * afterwards is the person's own call. A layout already showing a panel — or one that cannot
+         * say what it shows — is left alone.
+         */
+        let enteredOnStart = false;
+        const enterOnStart = (layout) => {
+          if (enteredOnStart) return;
+          const now = shownPanel();
+          if (now !== null) {
+            // Another panel is up (leave it alone), or the layout cannot say what it shows.
+            if (now !== undefined) enteredOnStart = true;
+            return;
+          }
+          try {
+            layout?.selectPanel?.(PANEL_ID);
+            enteredOnStart = true;
+          } catch {
+            // Harness may not have registered the panel yet: a later panel change tries again.
+          }
+        };
         // The layout service may come up after this client does.
-        if (typeof ctx.inject === 'function') ctx.inject(['layout'], (scope) => scope.effect(() => watchPanel(scope.layout ?? service('layout')), 'bots: the panel stays open over a new topic'));
-        else ctx.effect(() => watchPanel(service('layout')), 'bots: the panel stays open over a new topic');
+        const watchLayout = (layout) => {
+          const stop = watchPanel(layout);
+          enterOnStart(layout);
+          return stop;
+        };
+        if (typeof ctx.inject === 'function') ctx.inject(['layout'], (scope) => scope.effect(() => watchLayout(scope.layout ?? service('layout')), 'bots: the panel stays open over a new topic'));
+        else ctx.effect(() => watchLayout(service('layout')), 'bots: the panel stays open over a new topic');
         const openSession = (id) => {
           try {
             const ws = service('uiWorkspace');
