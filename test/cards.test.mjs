@@ -533,6 +533,7 @@ test('issue #126: a conversation text names a bot by its name, not its @handle',
   assert.equal(nameMentions('ask @nobody and @coder now', bots), 'ask @nobody and Coder now');
   assert.equal(nameMentions('@coder', undefined), '@coder');
   assert.equal(nameMentions('no mentions', bots), 'no mentions');
-  // An @ inside a URL is not a mention.
+  // An @ inside a URL is not a mention; a handle followed by `_` (`@coder_test`) is not that handle.
   assert.equal(nameMentions('see https://x.test/@coder', bots), 'see https://x.test/@coder');
+  assert.equal(nameMentions('ask @coder_test', bots), 'ask @coder_test');
 });

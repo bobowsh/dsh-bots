@@ -476,7 +476,7 @@ window.__ModuleLoader__.load({
     function nameMentions(text) {
       const s = str(text);
       if (!s.includes('@')) return s;
-      return s.replace(/(^|[^\w@/])@([a-z0-9-]+)(?![a-z0-9-])/gi, (whole, before, handle) => {
+      return s.replace(/(^|[^\w@/])@([a-z0-9-]+)(?![a-z0-9_-])/gi, (whole, before, handle) => {
         const b = botsOf().find((x) => String(x.handle ?? '').toLowerCase() === handle.toLowerCase());
         return b && b.name ? `${before}${b.name}` : whole;
       });
@@ -2174,7 +2174,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** The message a reply quotes, on top of it as a chat app shows a quoted reply: who and a line or two; it opens the thread. */
     function QuoteLine({ t, q, light = false, onOpen }) {
       const who = q.from === 'user' && str(q.who) ? { name: str(q.who) } : party(t, q.from);
-      const body = h('span', { className: 'dshb-clamp2' }, h('span', { style: { fontWeight: 600 } }, t('quoteWho', { name: who.name })), plainPreview(q.text));
+      const body = h('span', { className: 'dshb-clamp2' }, h('span', { style: { fontWeight: 600 } }, t('quoteWho', { name: who.name })), plainPreview(nameMentions(q.text)));
       const className = light ? 'dshb-qline dshb-qline-light' : 'dshb-qline';
       if (!onOpen) return h('div', { className, 'data-dsh-bots-quoted': q.id }, body);
       return h(
@@ -3492,7 +3492,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { [attr]: m.id, className: 'dshb-quote' },
         h('span', { style: { color: C.label, display: 'inline-flex', flex: 'none' } }, Icon.back(12)),
         h('span', { style: { fontWeight: 600, flex: 'none' } }, t('replyingTo', { name: who.name })),
-        h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: C.muted } }, excerpt(m.text, 80)),
+        h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: C.muted } }, excerpt(nameMentions(m.text), 80)),
         h('button', { type: 'button', className: 'dshb-link', [`${attr}-cancel`]: m.id, title: t('cancelReply'), 'aria-label': t('cancelReply'), onClick: onCancel, style: { display: 'inline-flex', color: C.muted, flex: 'none' } }, Icon.close(12)),
       );
     }
