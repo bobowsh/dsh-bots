@@ -3841,7 +3841,8 @@ test('projects: 通过审核 that GitHub refuses (403) says why, and leaves the 
       return true;
     },
   );
-  assert.notEqual(api.needs.get(need.id).status, 'done', 'a refused merge leaves the need open');
+  assert.equal(api.needs.get(need.id).closed, undefined, 'a refused merge leaves the need open');
+  assert.notEqual((await api.request('GET', `/needs/${need.id}`)).status, 'done', 'the need view is not done either');
   assert.equal(api.prApprovals.has('acme/site', 81), true, 'the approval is kept, so the button can be retried');
   dispose();
 });
