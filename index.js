@@ -2440,6 +2440,43 @@ export function apply(ctx, config, deps = {}) {
   }
 
   /**
+   * Issue #113: the `/` menu of a Bots chat composer. A line the person sends that begins with `/name`
+   * naming a Harness command of this bot's conversation runs the command (the command registry's own
+   * `execute`) instead of reaching the model — the same thing the native composer's `/` menu does.
+   * Returns `{sessionId, message}` with the person's line and the command's result in the chat, or
+   * null when the line is no command (a skill line and plain text stay ordinary messages).
+   */
+  async function runSlash(bot, agent, body) {
+    const m = /^\/([a-z0-9][a-z0-9_-]*)(?=\s|$)/.exec(body);
+    if (!m) return null;
+    const commands = service(ctx, 'commands');
+    if (typeof commands?.find !== 'function' || typeof commands?.execute !== 'function') return null;
+    let def;
+    try {
+      def = commands.find(agent, m[1]);
+    } catch {
+      def = undefined;
+    }
+    if (!def) return null;
+    const sid = agent.session.id;
+    const id = newPanelId();
+    store.log({ id, from: 'user', to: bot.id, chat: bot.id, kind: 'user', text: body, thread: panelThreadKey(sid), sid });
+    let outcome;
+    try {
+      outcome = await commands.execute(agent, body, [], AbortSignal.timeout(120_000));
+    } catch (error) {
+      outcome = undefined;
+      ctx.logger?.warn?.(`bots: the /${m[1]} command failed: ${error?.message ?? error}`);
+    }
+    const result = outcome?.result;
+    const said = String(result?.text ?? '').trim();
+    const text = said || (result?.kind === 'error' ? `/${m[1]} failed` : `/${m[1]} ✓`);
+    const reply = newPanelId();
+    store.log({ id: reply, from: bot.id, to: 'user', chat: bot.id, kind: 'reply', text, thread: panelThreadKey(sid), sid });
+    return { sessionId: sid, message: messageView(store.message(id)) };
+  }
+
+  /**
    * The user writes to a bot from the panel. `/new` (or `/clear`, `/新话题`) first starts a new
    * topic of its conversation; text after it goes there. Every message is logged before it is
    * handed over (the panel shows it at once, `pending` until a model takes it). A message goes
@@ -2463,6 +2500,12 @@ export function apply(ctx, config, deps = {}) {
     const bot = store.get(target.id) ?? target;
     const agent = await agentOf(bot);
     const sid = agent.session.id;
+    // Issue #113: a `/命令 …` line naming a command of this conversation runs through the command registry,
+    // as the native composer's `/` menu does, instead of reaching the model.
+    if (!card && !about) {
+      const ran = await runSlash(bot, agent, body);
+      if (ran) return ran;
+    }
     // A message to the dispatcher that starts with a card's reference goes to that card's task (Bots 0.13).
     const lead = !card && !about && isRouterHome(bot, sid) ? leadingCard(body) : null;
     if (lead) {
@@ -6657,6 +6700,43 @@ export function apply(ctx, config, deps = {}) {
     return out;
   }
 
+  /**
+   * Issue #113: what the `/` menu of a bot's chat composer offers — the Harness commands that bot's
+   * conversation answers to (its command registry), then the skills it can use (its own enabled
+   * skills, then the Harness skills). A name both a command and a skill take belongs to the command,
+   * as in the native composer's `/` menu.
+   */
+  async function slashItems(bot) {
+    const commands = [];
+    const agent = bot.sessionId ? agents()?.get?.(bot.sessionId) : undefined;
+    if (agent) {
+      try {
+        for (const c of service(ctx, 'commands')?.list?.(agent) ?? []) {
+          if (c && c.name) commands.push({ kind: 'command', name: String(c.name), description: String(c.description ?? ''), ...(c.input?.hint ? { hint: String(c.input.hint) } : {}) });
+        }
+      } catch {
+        // A registry that cannot list leaves skills only.
+      }
+    }
+    // The Bots chat's own new-topic line (`/new`, also /clear, /reset): no Harness command covers it.
+    if (!commands.some((c) => c.name === 'new')) commands.push({ kind: 'command', name: 'new', description: '' });
+    const taken = new Set(commands.map((c) => c.name));
+    const skills = [];
+    const add = (name, description) => {
+      const n = String(name ?? '').trim();
+      if (!n || taken.has(n)) return;
+      taken.add(n);
+      skills.push({ kind: 'skill', name: n, description: String(description ?? '').replace(/\s+/g, ' ').slice(0, 400) });
+    };
+    for (const s of bot.skills ?? []) if (s.enabled !== false) add(s.name, s.description || dshSkillInfo.get(s.name) || '');
+    try {
+      for (const s of await dshSkills()) add(s.name, s.description);
+    } catch {
+      // The bot's own skills still show.
+    }
+    return [...commands, ...skills];
+  }
+
   async function catalog() {
     const toolRows = [];
     try {
@@ -8384,6 +8464,16 @@ export function apply(ctx, config, deps = {}) {
         const bot = store.get(String(body.id ?? ''));
         if (!bot) return { ok: false, reason: 'no such bot' };
         return { ok: true, sessionId: await ensureSession(bot) };
+      },
+    },
+    // The `/` menu of a bot's chat composer (issue #113): the commands and skills that conversation can use.
+    slash: {
+      get: async (url) => {
+        const bot = store.get(String(url.searchParams.get('id') ?? ''));
+        if (!bot) return { ok: false, reason: 'no such bot' };
+        const q = String(url.searchParams.get('q') ?? '').trim().toLowerCase();
+        const items = await slashItems(bot);
+        return { ok: true, items: q === '' ? items : items.filter((it) => it.name.toLowerCase().includes(q) || String(it.description ?? '').toLowerCase().includes(q)) };
       },
     },
     send: {

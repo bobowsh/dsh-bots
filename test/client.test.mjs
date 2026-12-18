@@ -458,6 +458,17 @@ const NEED_HISTORY = {
   ],
 };
 
+// Issue #113: the `/` menu of the chat composer (GET /__dsh_bots/slash).
+const SLASH = {
+  ok: true,
+  items: [
+    { kind: 'command', name: 'goal', description: 'Set or view the goal for a long-running task', hint: '[<objective>]' },
+    { kind: 'command', name: 'compact', description: 'Compact older conversation history' },
+    { kind: 'command', name: 'new', description: '' },
+    { kind: 'skill', name: 'deep-research', description: 'Research a topic' },
+  ],
+};
+
 function mockFetch(posts = []) {
   globalThis.fetch = async (url, init) => {
     const path = String(url);
@@ -565,6 +576,7 @@ function mockFetch(posts = []) {
       return { ok: true, json: async () => STATE.chatRun?.[id] ?? { ok: true, bot: id, running: false, facts: { steps: 0 }, items: [], count: 0 } };
     }
     if (path.startsWith('/__dsh_bots/state')) return { ok: true, json: async () => STATE };
+    if (path.startsWith('/__dsh_bots/slash')) return { ok: true, json: async () => STATE.slash ?? SLASH };
     if (path.startsWith('/__dsh_bots/catalog')) return { ok: true, json: async () => CATALOG };
     if (path.startsWith('/__dsh_bots/computer-use')) return { ok: true, json: async () => COMPUTER_USE };
     if (path.startsWith('/__dsh_bots/messages')) return { ok: true, json: async () => ({ items: MESSAGES }) };
@@ -8621,6 +8633,80 @@ test('issue #94: a path change is not blocked by the request of the path before 
   } finally {
     globalThis.fetch = base;
     hooks.runCleanups();
+  }
+});
+
+test('issue #113: typing `/` in the chat composer lists the commands and skills and a pick fills the draft', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    const menu = findAll(v.tree, (n) => n.props['data-dsh-bots-slash'] === 'chat');
+    assert.equal(menu.length, 1, 'the / menu opens');
+    const items = findAll(menu[0], (n) => n.props['data-dsh-bots-slash-item'] !== undefined);
+    assert.deepEqual(items.map((n) => n.props['data-dsh-bots-slash-item']), ['goal', 'compact', 'new', 'deep-research']);
+    assert.deepEqual(items.map((n) => n.props['data-kind']), ['command', 'command', 'command', 'skill']);
+    // A click picks: the token becomes `/goal ` and the menu closes.
+    items[0].props.onMouseDown({ preventDefault() {} });
+    await v.rerender();
+    assert.equal(box().props.value, '/goal ');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0);
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #113: the `/` menu filters by query and Enter/Tab picks the highlighted row instead of sending', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    box().props.onChange({ target: { value: '/go', selectionStart: 3 } });
+    await v.rerender(4);
+    const names = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash-item'] !== undefined).map((n) => n.props['data-dsh-bots-slash-item']);
+    assert.deepEqual(names(), ['goal'], 'the query filters the menu');
+    let prevented = false;
+    box().props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault: () => { prevented = true; } });
+    await v.rerender();
+    assert.equal(prevented, true);
+    assert.equal(box().props.value, '/goal ');
+    assert.equal(v.posts.filter((p) => p.path.endsWith('/send')).length, 0, 'Enter picked the row, it did not send');
+    // Arrow keys move the highlight and Tab takes it.
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    box().props.onKeyDown({ key: 'ArrowDown', preventDefault() {} });
+    await v.rerender();
+    const active = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash-item'] !== undefined).filter((n) => n.props['data-active'] === true).map((n) => n.props['data-dsh-bots-slash-item']);
+    assert.deepEqual(active(), ['compact']);
+    box().props.onKeyDown({ key: 'Tab', shiftKey: false, preventDefault() {} });
+    await v.rerender();
+    assert.equal(box().props.value, '/compact ');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #113: Escape closes the `/` menu, and a `/` inside a word or a URL is not a trigger', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 1);
+    box().props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+    await v.rerender();
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0, 'Escape closes the menu');
+    box().props.onChange({ target: { value: 'hello /go' } });
+    await v.rerender(3);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0, 'only a leading token opens the menu');
+    box().props.onChange({ target: { value: 'see https://example.com/goal' } });
+    await v.rerender(3);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0, 'a URL is not a trigger');
+    box().props.onChange({ target: { value: 'a/go', selectionStart: 4 } });
+    await v.rerender(3);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 0, 'not at a word boundary');
+  } finally {
+    v.hooks.runCleanups();
   }
 });
 
