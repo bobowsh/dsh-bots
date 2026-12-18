@@ -8739,6 +8739,29 @@ test('issue #113: after Escape a fresh `/` opens the menu again, and a new query
   }
 });
 
+test('issue #113: after Escape, sending the draft and typing `/` again opens the menu (clear resets it)', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    const menu = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length;
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(menu(), 1);
+    box().props.onKeyDown({ key: 'Escape', stopPropagation() {} });
+    await v.rerender();
+    assert.equal(menu(), 0);
+    // Sending clears the draft (clear() bypasses onChange): the dismissed token is gone with it.
+    findAll(v.tree, (n) => n.props['data-dsh-bots-send'] === true)[0].props.onClick();
+    await v.rerender(2);
+    assert.equal(box().props.value, '', 'the draft is cleared after sending');
+    box().props.onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(3);
+    assert.equal(menu(), 1, 'a fresh / after sending opens the menu again');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
 test('issue #94: a task the Host says does not exist (HTTP 200 + ok:false, as serveJson answers) keeps the "not available" words, with no retry button', async () => {
   const v = await mountTaskDetail('tquestion', (base) => (url, init) => {
     if (String(url) === '/__dsh_bots/tickets/tquestion' && init?.method !== 'POST') {

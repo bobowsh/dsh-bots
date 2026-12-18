@@ -3428,7 +3428,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The suggestions in an empty chat can fill the draft from outside the composer.
       useEffect(() => {
         if (!draftRef) return;
-        draftRef.current = setText;
+        draftRef.current = (v) => {
+          setText(v);
+          setCaret(null);
+          setSlashClosed('');
+        };
         return () => { draftRef.current = null; };
       }, [draftRef]);
       const chat = kind === 'chat';
@@ -3440,6 +3444,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // Chat and thread sends clear at once; a task keeps the draft until the Host accepts it.
       const clear = () => {
         setText('');
+        setCaret(null);
+        setSlashClosed('');
         att.clear();
       };
       const send = () => {
