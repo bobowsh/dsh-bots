@@ -48,7 +48,7 @@ import { deskTasksOfLead, planLeadMigration, planTeamMigration } from './lib/tea
 import { maskedApp, scanExternalMcp } from './lib/mcp-import.mjs';
 import { createUnfurler } from './lib/unfurl.mjs';
 import { apiBaseOf, repoParts, reposOf } from './lib/channels/github.mjs';
-import { createPrSource } from './lib/prs.mjs';
+import { createPrSource, sameIssue } from './lib/prs.mjs';
 import { createPrApprovals } from './lib/pr-approvals.mjs';
 import { isLogoName, withLogo } from './lib/logos.mjs';
 import { SECRET_MASK, askNoticeText, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
@@ -481,6 +481,36 @@ export function apply(ctx, config, deps = {}) {
     // 待审核: reviewed by the dispatcher, waiting for the person's 通过审核. Not a GitHub review state.
     const pending = items.filter((r) => r.atlasApproved).length;
     return { items, approved, pending, ...(answer.error ? { error: answer.error } : {}) };
+  }
+  /**
+   * The needs whose linked GitHub issue a dispatcher-approved PR closes (待审核, issue #125). Their tasks
+   * have finished (the need is `done`), but the person still has to press 通过审核 — the board lists such
+   * a card in 等你处理 as well.
+   */
+  async function pendingReviewNeedIds() {
+    const ids = new Set();
+    const approvals = prApprovals.list();
+    if (!approvals.length) return ids;
+    for (const p of projects.list()) {
+      if (!p.repo) continue;
+      // Only a repo the dispatcher approved a PR in can have 待审核 cards; this also keeps the board's
+      // poll from reading GitHub for every other project.
+      if (!approvals.some((a) => String(a.repo).toLowerCase() === String(p.repo).toLowerCase())) continue;
+      let view;
+      try {
+        view = await projectPrs(p);
+      } catch {
+        continue;
+      }
+      const approved = (Array.isArray(view?.items) ? view.items : []).filter((r) => r?.atlasApproved);
+      if (!approved.length) continue;
+      for (const n of needs.list()) {
+        if (n.projectId !== p.id) continue;
+        const refs = (Array.isArray(n.links) ? n.links : []).filter((l) => l?.kind === 'github' && typeof l.ref === 'string').map((l) => l.ref);
+        if (refs.length && approved.some((pr) => (Array.isArray(pr.closes) ? pr.closes : []).some((c) => refs.some((r) => sameIssue(r, c))))) ids.add(n.id);
+      }
+    }
+    return ids;
   }
   const zone = (() => {
     try {
@@ -8441,7 +8471,19 @@ export function apply(ctx, config, deps = {}) {
       },
     },
     // The first read fills Harness skill descriptions for skills stored without one.
-    state: { get: async () => (dshSkillInfo.size ? state() : dshSkills().then(state, state)) },
+    state: {
+      get: async () => {
+        const st = await (dshSkillInfo.size ? state() : dshSkills().then(state, state));
+        // Issue #125: a card whose PR awaits the person's 通过审核 (待审核) is in 等你处理, so the rail's count includes it.
+        try {
+          const pending = await pendingReviewNeedIds();
+          if (pending.size) st.needs = needCounts(pending);
+        } catch {
+          // The count stays as state() made it.
+        }
+        return st;
+      },
+    },
     catalog: { get: () => catalog() },
     // A link preview card for the chat: YouTube, X posts, or any page's OpenGraph meta.
     unfurl: { get: (url) => unfurlLink(url.searchParams.get('url') ?? '') },
@@ -8912,8 +8954,9 @@ export function apply(ctx, config, deps = {}) {
    * in ms: the panel sends the days of the person's own calendar) and `archived` (`1`: the archived cards only, `all`:
    * those too; otherwise only the cards on the board).
    */
-  function needList(url) {
+  async function needList(url) {
     const want = (url.searchParams.get('status') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+    const pendingReview = await pendingReviewNeedIds();
     const limit = Math.min(300, Math.max(1, Math.floor(Number(url.searchParams.get('limit')) || 100)));
     const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0));
     const project = (url.searchParams.get('project') ?? '').trim();
@@ -8933,11 +8976,13 @@ export function apply(ctx, config, deps = {}) {
       const text = `${cardRefOf(n)}\n${n.title}\n${n.description ?? ''}`.toLowerCase();
       return words.every((w) => text.includes(w));
     };
+    // Issue #125: a card whose PR awaits the person's 通过审核 (待审核) is in 等你处理, though its status is done.
+    const wanted = (r) => !want.length || (r.pendingReview ? want.includes('waiting') || want.includes('failed') : want.includes(r.status));
     const rows = needs
       .list()
       .filter((n) => shelved(n) && inProject(n) && filed(n) && says(n))
-      .map(needRow)
-      .filter((r) => !want.length || want.includes(r.status))
+      .map((n) => ({ ...needRow(n), ...(pendingReview.has(n.id) ? { pendingReview: true } : {}) }))
+      .filter(wanted)
       .sort(byCardNumber);
     return { items: rows.slice(offset, offset + limit), next_offset: offset + limit < rows.length ? offset + limit : null };
   }
@@ -8947,14 +8992,16 @@ export function apply(ctx, config, deps = {}) {
    * group), and — whatever their column — how many cards are on the board at all (`total`, every
    * need not archived, To do cards included).
    */
-  function needCounts() {
+  function needCounts(pendingReview) {
     const out = { waiting: 0, working: 0, todo: 0, total: 0 };
+    const pending = pendingReview instanceof Set ? pendingReview : null;
     try {
       for (const n of needs.list()) {
         if (n.archivedAt) continue; // An archived card is off the board, so it leaves the count.
         out.total += 1;
         const st = needStatusOf(n).status;
-        if (st === 'waiting' || st === 'failed') out.waiting += 1;
+        // Issue #125: a card whose PR awaits the person's 通过审核 (待审核) is in 等你处理 too.
+        if (pending?.has(n.id) || st === 'waiting' || st === 'failed') out.waiting += 1;
         else if (st === 'working') out.working += 1;
         else if (st === 'todo') out.todo += 1;
       }
