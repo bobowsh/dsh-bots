@@ -3546,6 +3546,28 @@ test('a card whose every task paused can start again (its start guard knows paus
   env.dispose();
 });
 
+test('a paused card keeps its start_with, so the panel starts it again with the bot it was filed for', async (t) => {
+  const env = boardBoot();
+  t.after(env.dispose);
+  const { api } = env;
+  await api.request('POST', '/projects/save', { project: { name: 'One-person company', key: 'OPC' } });
+  const scout = api.store.find('scout');
+  const card = await api.request('POST', '/needs/create', { title: 'Paused with a pick', projectId: 'OPC', assignee: '@scout', start: false });
+  assert.equal(card.status, 'todo');
+  assert.equal(card.startWith, scout.id);
+  const started = await api.request('POST', `/needs/${card.id}/start`, { assignee: '@scout' });
+  const task = started.tickets[0];
+  assert.equal(api.tickets.get(task.id).botId, scout.id);
+  await api.request('POST', `/tickets/${task.id}/stop`, {});
+  await tick();
+  await settle();
+  const paused = await api.request('GET', `/needs/${card.id}`);
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.startWith, scout.id, 'a paused card still names the bot it was filed for');
+  const again = await api.request('POST', `/needs/${card.id}/start`, { assignee: paused.startWith });
+  assert.equal(api.tickets.get(again.tickets[0].id).botId, scout.id, 'starting it again hands it to that bot');
+});
+
 test('board filters: by the day a card was filed, by words in its number, title or description, with the project; a match past the first page is found', async () => {
   // Days of the local calendar, as the panel sends them.
   const day = (y, m, d, ...time) => new Date(y, m - 1, d, ...time).getTime();

@@ -3284,8 +3284,7 @@ export function apply(ctx, config, deps = {}) {
       ...(n.auto ? { auto: true } : {}),
       ...(ref ? { ref, projectId: n.projectId, number: n.number } : {}),
       ...(n.after?.length && n.todo ? afterRow(n) : {}),
-      // Who takes a card in To do when it starts, waiting for others or not (0.27.2).
-      ...(n.todo && n.startWith ? { startWith: n.startWith } : {}),
+      ...(n.startWith ? { startWith: n.startWith } : {}),
       ...(n.links?.length ? { links: n.links } : {}),
       status: s.status,
       done: s.done,
