@@ -3811,6 +3811,42 @@ test('projects: 通过审核 merges the PR that closes the need’s issue, with 
   dispose();
 });
 
+test('projects: 通过审核 that GitHub refuses (403) says why, and leaves the need open with the approval set', async () => {
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (/\/pulls\/81$/.test(u)) return { ok: true, status: 200, json: async () => ({ number: 81, state: 'open', merged: false, body: 'closes #69' }) };
+    if (/\/pulls\/81\/merge$/.test(u)) {
+      return {
+        ok: false,
+        status: 403,
+        headers: { get: (k) => (String(k).toLowerCase() === 'x-accepted-github-permissions' ? 'contents=write' : null) },
+        json: async () => ({ message: 'Resource not accessible by personal access token' }),
+      };
+    }
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const env = boot({ fetch: fetchImpl });
+  const { api, dispose } = env;
+  const atlas = api.store.find('atlas');
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_secret', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  const need = api.needs.create({ title: 'Ship #69', projectId: project.id, links: [{ kind: 'github', ref: 'acme/site#69' }] });
+  api.prApprovals.approve({ repo: 'acme/site', number: 81, by: atlas.id });
+  await assert.rejects(
+    api.request('POST', '/prs/merge', { need: need.id, pr: 81 }),
+    (error) => {
+      assert.match(error.message, /GitHub 403/);
+      assert.match(error.message, /Resource not accessible by personal access token/);
+      assert.match(error.message, /Contents: read and write/);
+      return true;
+    },
+  );
+  assert.equal(api.needs.get(need.id).closed, undefined, 'a refused merge leaves the need open');
+  assert.notEqual((await api.request('GET', `/needs/${need.id}`)).status, 'done', 'the need view is not done either');
+  assert.equal(api.prApprovals.has('acme/site', 81), true, 'the approval is kept, so the button can be retried');
+  dispose();
+});
+
 test('projects: 通过审核 with no configured token refuses to merge instead of sending a token to the project host', async () => {
   const called = [];
   const env = boot({ fetch: async (url, init) => { called.push(String(url)); return { ok: true, status: 200, json: async () => ({}) }; } });
