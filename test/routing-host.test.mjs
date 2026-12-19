@@ -982,6 +982,34 @@ test('a turn that fails after Harness\'s retries says so in the panel and the tu
   env.dispose();
 });
 
+test('the notes Harness writes into a turn (its own user-role snapshots) do not hide a failed turn\'s notice (#135)', async () => {
+  const env = boot();
+  const { h, api } = env;
+  const atlas = api.store.find('atlas');
+  const sid = await api.userSend(atlas, 'Plan the release');
+  const agent = h.agentsById.get(sid);
+  // One turn as Harness reports it: the person's message, then the notes it appends to it (workspace
+  // instructions, runtime context, the skill catalog, the time) — each a user/message with its own source.kind.
+  const claimed = agent.inbox.nextStep.length ? agent.inbox.nextStep.splice(0) : agent.inbox.nextTurn.splice(0, 1);
+  agent.status = 'running';
+  h.emit('agent/status', { agent, status: 'running' });
+  let seq = 900001;
+  for (const m of claimed) h.emit('session/event', agent.session, { type: 'user/message', seq: seq++, time: Date.now(), data: m });
+  for (const kind of ['agent-instructions', 'runtime-context', 'skill-catalog', 'time-context']) {
+    h.emit('session/event', agent.session, { type: 'user/message', seq: seq++, time: Date.now(), data: { id: `note-${kind}`, role: 'user', source: { kind }, content: [{ type: 'text', text: '<system-reminder>note</system-reminder>' }] } });
+  }
+  h.emit('session/event', agent.session, { type: 'turn/end', seq: seq++, time: Date.now(), data: { turn: 1, reason: { kind: 'error', error: { message: 'Connection error.', code: 'TRANSPORT' } } } });
+  agent.status = 'idle';
+  h.emit('agent/status', { agent, status: 'idle' });
+  await settle();
+  const failures = api.store.messages({ bot: atlas.id }).filter((m) => m.kind === 'reply' && m.error);
+  assert.equal(failures.length, 1, 'the failed turn still says so');
+  assert.equal(failures[0].error, 'Connection error.');
+  assert.match(failures[0].text, /Connection error\./);
+  assert.ok(failures[0].text.startsWith('没能回复') || failures[0].text.startsWith("Couldn't reply"), 'the notice answers the person ("asked" form)');
+  env.dispose();
+});
+
 test('the failure notice speaks the bot\'s language', async () => {
   const { turnFailedText } = await import('../lib/channels.mjs');
   assert.equal(turnFailedText({ name: 'Atlas 幕僚长' }, 'Connection error.'), '没能回复：调用模型失败（Connection error.）。稍后再发一次。');

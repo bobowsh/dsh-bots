@@ -4625,6 +4625,14 @@ export function apply(ctx, config, deps = {}) {
   };
   /** What a turn answers that the person reads: their message, a report passed on to them, a scheduled run. */
   const NOTICE_TRIGGERS = new Set(['user', 'report', 'schedule']);
+  /**
+   * What a `user/message` has to be to count as an input of the turn: a person's message, a scheduled
+   * run, or a report/note/teammate's message. Harness also writes its own notes into a turn as
+   * user-role messages (workspace instructions, runtime context, the skill catalog, the time, memory
+   * recalls…): they are not something the person said, and must not name the turn — otherwise the
+   * last such note replaces `trigger` and a failed turn goes quiet (issue #135).
+   */
+  const TURN_INPUTS = new Set(['user', 'schedule', 'agent-message']);
 
   // --- files a bot hands over (Bots 0.22, lib/delivered.mjs) ------------------------------------
   /**
@@ -4819,6 +4827,10 @@ export function apply(ctx, config, deps = {}) {
         }
       } else if (event.type === 'user/message') {
         kind = event.data?.source?.kind;
+        // Harness's own notes arrive as user-role messages too (instructions, runtime context, the skill
+        // catalog, the time…). They are no input of the turn: without this the last one replaces the
+        // turn's trigger and a failed turn says nothing (issue #135).
+        if (!TURN_INPUTS.has(kind)) return;
         const id = String(event.data?.id ?? '');
         // The Harness tells a session about task edits made elsewhere; that is not a delivery.
         if (kind === 'schedule' && /^\[SCHEDULE CHANGE\]/.test(textOf(event.data.content))) kind = 'schedule-notice';
