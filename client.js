@@ -12704,7 +12704,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * inside, tick the bots, choose what comes along. The Host reads the folder and writes nothing until
      * the import runs; the old install is never modified.
      */
-    function LegacyImportModal({ t, onClose, onDone, toast, canPick }) {
+    function LegacyImportModal({ t, onClose, onDone, toast, canPick, env }) {
       const [path, setPath] = useState('');
       const [scan, setScan] = useState(null);
       const [picked, setPicked] = useState([]);
@@ -13817,6 +13817,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           ? h(LegacyImportModal, {
               t,
               toast: showToast,
+              env,
               canPick: Boolean(env?.pickDirectory) && env.canPickDirectory?.() !== false,
               onClose: () => setImportOld(false),
               // Land on the first bot that arrived, as a new bot does.
