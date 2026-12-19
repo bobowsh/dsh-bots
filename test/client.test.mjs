@@ -1852,9 +1852,9 @@ async function withRoster(bots, fn) {
     STATE.primaryId = savedPrimary;
   }
 }
-async function mountPanel() {
+async function mountPanel(options) {
   const { exports, hooks } = await loadClient();
-  const { ctx, seen } = fakeContext();
+  const { ctx, seen } = fakeContext(options);
   exports.apply(ctx);
   const posts = mockFetch();
   const panel = seen.slots.find((s) => s.options.name === 'main').component;
@@ -8412,6 +8412,26 @@ test('DB-90: the new-bot menu offers 「导入 bot」, which scans a Bots data f
   const done = findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-done']);
   assert.equal(done.length, 1, 'the result is shown');
   assert.match(collect(done[0]).join(' '), /Imported 1 bots: 2 notes, 1 journal lines, 0 conversations/);
+  w.hooks.runCleanups();
+});
+
+test('DB-97: the 「导入 bot」 folder button picks a directory through env.pickDirectory', async () => {
+  // A host that can pick a directory: uiWorkspace.pickDirectory exists, so canPick is true.
+  const w = await mountPanel({ services: { uiWorkspace: { pickDirectory: async () => '/old/linkbot/data' } } });
+  findAll(w.tree, (n) => n.props['data-dsh-bots-new'])[0].props.onClick();
+  await w.rerender(1);
+  findAll(w.tree, (n) => n.props.role === 'menuitem' && collect(n).join('').includes('Import bot'))[0].props.onClick();
+  await w.rerender(1);
+  const pick = findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-pick']);
+  assert.equal(pick.length, 1, 'the folder dialog button shows when the host can pick a directory');
+  // Pressing it must reach env.pickDirectory (it used to throw `env is not defined`), fill the path
+  // and look inside; no pick-failed error is shown.
+  pick[0].props.onClick();
+  await flush();
+  await w.rerender(2);
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-path'])[0].props.value, '/old/linkbot/data');
+  assert.deepEqual(w.posts.find((p) => p.path.endsWith('/imports/scan')).body, { path: '/old/linkbot/data' });
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-error']).length, 0, 'no pick-failed error is shown');
   w.hooks.runCleanups();
 });
 
