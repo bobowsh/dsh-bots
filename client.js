@@ -6141,7 +6141,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // in from other cards (`from`) are shown.
       const ownFirst = v.via === 'board' ? (Array.isArray(v.asks) ? v.asks : []).find((a) => a && str(a.text).trim() && !a.from) : null;
       const asks = (Array.isArray(v.asks) ? v.asks : []).filter((a) => a && str(a.text).trim() && a !== ownFirst);
-      const results = (Array.isArray(v.results) ? v.results : []).filter((r) => r && str(r.text).trim());
+      // Newest first, the same as a task's own reports timeline (#140): report rounds and what was delivered read
+      // with the latest at the top.
+      const needReports = (Array.isArray(v.reports) ? v.reports : []).filter((r) => r && typeof r === 'object').sort((a, b) => (toMs(b.at) || 0) - (toMs(a.at) || 0));
+      const results = (Array.isArray(v.results) ? v.results : []).filter((r) => r && str(r.text).trim()).sort((a, b) => (toMs(b.at) || 0) - (toMs(a.at) || 0));
       const tasks = (Array.isArray(v.tickets) ? v.tickets : []).filter((r) => r && typeof r.id === 'string');
       const waiting = new Set(Array.isArray(v.waiting) ? v.waiting : []);
       const asking = v.latest && waiting.has(v.latest.ticket) ? v.latest : null;
@@ -6414,12 +6417,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 h(
                   Section,
                   { title: t('needReports') },
-                  !Array.isArray(v.reports) || v.reports.length === 0
+                  needReports.length === 0
                     ? h('div', { style: { fontSize: SMALL, color: C.faint } }, t('needNoReports'))
                     : h(
                         'div',
-                        { 'data-dsh-bots-need-reports': v.reports.length, style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-                        v.reports.map((r, i) =>
+                        { 'data-dsh-bots-need-reports': needReports.length, style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+                        needReports.map((r, i) =>
                           h(
                             'div',
                             { key: `${r.at}-${i}`, 'data-dsh-bots-need-report': r.ticket ?? i, style: { display: 'flex', flexDirection: 'column', gap: 5 } },

@@ -7662,6 +7662,8 @@ test('need detail: shows every report round and 通过审核 posts to the server
     assert.ok(detail, 'the card opened');
     const reports = findAll(detail, (n) => n.props['data-dsh-bots-need-report']);
     assert.equal(reports.length, 2, 'both report rounds are shown');
+    assert.match(collect(reports[0]).join(' '), /12 项全部通过/, 'the newest report round is first (#140)');
+    assert.match(collect(reports[1]).join(' '), /初版抓取脚本/, 'the older report round is below it');
     const text = collect(detail).join(' ');
     assert.match(text, /初版抓取脚本/);
     assert.match(text, /12 项全部通过/);
@@ -7673,6 +7675,41 @@ test('need detail: shows every report round and 通过审核 posts to the server
     assert.deepEqual(merge?.body, { need: 'nworking1', pr: 41 }, 'the browser only calls the local merge route, never GitHub');
     v.hooks.runCleanups();
   });
+});
+
+test('need detail: report rounds and delivered results read newest first (#140)', async () => {
+  const t0 = Date.now();
+  const savedReports = NEED_DETAIL.nworking1.reports;
+  const savedResults = NEED_DETAIL.ndone0001.results;
+  NEED_DETAIL.nworking1.reports = [
+    { at: t0 - 30 * MIN, botId: 'bot-b', ticket: 'tworking1', status: 'progress', text: '中间一轮汇报' },
+    { at: t0 - 10 * MIN, botId: 'bot-c', ticket: 'tworking1', status: 'done', text: '最新一轮汇报' },
+    { at: t0 - 50 * MIN, botId: 'bot-b', ticket: 'tworking1', status: 'progress', text: '最早一轮汇报' },
+  ];
+  NEED_DETAIL.ndone0001.results = [
+    { at: t0 - 20 * MIN, botId: 'bot-b', ticket: 'tdone0001', text: '较早的交付结果' },
+    { at: t0 - 5 * MIN, botId: 'bot-b', ticket: 'tdone0001', text: '最新的交付结果' },
+  ];
+  try {
+    const v = await openView('data-dsh-bots-needs-entry');
+    click(v.tree, 'data-dsh-bots-need', 'nworking1');
+    await v.rerender();
+    const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1')[0];
+    const reports = findAll(detail, (n) => n.props['data-dsh-bots-need-report']);
+    assert.match(collect(reports[0]).join(' '), /最新一轮汇报/, 'the newest report round is at the top');
+    assert.match(collect(reports[1]).join(' '), /中间一轮汇报/);
+    assert.match(collect(reports[2]).join(' '), /最早一轮汇报/);
+    click(v.tree, 'data-dsh-bots-needs-back');
+    await v.rerender();
+    click(v.tree, 'data-dsh-bots-need', 'ndone0001');
+    await v.rerender();
+    const text = collect(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'ndone0001')[0]).join(' ');
+    assert.ok(text.indexOf('最新的交付结果') < text.indexOf('较早的交付结果'), 'delivered results read newest first too');
+    v.hooks.runCleanups();
+  } finally {
+    NEED_DETAIL.nworking1.reports = savedReports;
+    NEED_DETAIL.ndone0001.results = savedResults;
+  }
 });
 
 test('need detail: a PR awaiting the dispatcher’s review has no 通过审核 button', async () => {
