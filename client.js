@@ -12353,7 +12353,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .then((raw) => JSON.parse(raw))
           .then((pkg) => postJson('import', { pkg, strategy, ...(withBoard ? {} : { board: false }) }))
           .then((r) => {
-            if (!r?.ok) { toast(r?.reason || t('importBotFailed'), 'error'); return; }
+            if (!r?.ok) {
+              // A board that failed after the bot landed says so: the bot is here, only its work is not.
+              toast(r?.botImported ? t('importedBoardFailed', { name: r.bot?.name ?? '', reason: r?.reason ?? '' }) : r?.reason || t('importBotFailed'), 'error');
+              if (r?.botImported) { void refreshState(); onClose(); }
+              return;
+            }
             const b = r.board;
             if (b && (b.conflicts?.length ?? 0) > 0) {
               // Something here already had those ids: they were left as they are, and the person is told.
@@ -15590,6 +15595,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         importBoardNone: 'This package carries no projects, requests or tasks: only the bot and its memory come in.',
         importedWithBoard: 'Imported {name}: {p} project(s), {n} request card(s), {tk} task(s)',
         importedWithConflicts: 'Imported {name}, but {n} item(s) are already here and were left as they are: {rows}',
+        importedBoardFailed: 'Imported {name}, but its projects, requests and tasks did not come in: {reason}',
         chooseBot: 'Choose a bot…',
         chooseFile: 'Choose file',
         noFile: 'No file chosen',
@@ -17119,6 +17125,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         importBoardNone: '这个包里没有项目、需求或任务：只导入 bot 和它的记忆。',
         importedWithBoard: '已导入 {name}：{p} 个项目、{n} 张需求卡片、{tk} 个任务',
         importedWithConflicts: '已导入 {name}，但有 {n} 项在这里已经存在，原样保留没有覆盖：{rows}',
+        importedBoardFailed: '已导入 {name}，但它的项目、需求、任务没有进来：{reason}',
         chooseBot: '选择一个 bot…',
         chooseFile: '选择文件',
         noFile: '未选择文件',

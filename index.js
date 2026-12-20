@@ -8042,11 +8042,13 @@ export function apply(ctx, config, deps = {}) {
       return { ok: false, reason: `the board data did not come in: ${error?.message ?? error}`, ...(backups.length ? { backups } : {}) };
     }
     // A card's status comes from its tasks: refresh each one that came in so the board shows it.
-    for (const n of pkg.needs ?? []) {
-      const card = needs.get(n.id);
+    for (const id of result.addedNeeds ?? []) {
+      const card = needs.get(id);
       if (card && card.botId === botId) refreshNeed(card);
     }
-    scheduleWaiting();
+    delete result.addedNeeds;
+    // Deliberately no `scheduleWaiting()`: a card brought over waits for nothing here, so it must
+    // not start its work by itself on the importing machine (its tasks come in stopped anyway).
     return { ...result, ...(backups.length ? { backups } : {}) };
   }
 
@@ -8675,7 +8677,11 @@ export function apply(ctx, config, deps = {}) {
         // alone, even when the package carries more.
         const withBoard = body?.board !== false;
         const board = withBoard && (pkg.projects || pkg.needs || pkg.tickets) ? importBoard(pkg, bot.id, body) : null;
-        if (board && board.ok === false) return { ok: false, reason: board.reason, ...(board.backups ? { backups: board.backups } : {}), bot: publicBot(bot), strategy: strategy || 'new', ...added };
+        // The board failed after the bot itself landed: say so plainly rather than "the import failed",
+        // since the bot and its memory are here and only its projects, cards and tasks are not.
+        if (board && board.ok === false) {
+          return { ok: false, code: 'board-failed', reason: board.reason, ...(board.backups ? { backups: board.backups } : {}), bot: publicBot(bot), botImported: true, strategy: strategy || 'new', ...added };
+        }
         return {
           ok: true,
           bot: publicBot(bot),

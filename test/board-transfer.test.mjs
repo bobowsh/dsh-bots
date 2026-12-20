@@ -137,6 +137,17 @@ test('a package from before 0.27.4 (no source bot) hands its rows to the bot it 
   assert.equal(dst.needs.get(n.id).botId, 'bot-new');
 });
 
+test('a card brought over waits for nothing here, so its work cannot start by itself', () => {
+  const src = store();
+  const done = src.needs.create({ title: 'Already done', botId: 'bot-a' });
+  const todo = src.needs.create({ title: 'Waits for it', botId: 'bot-a', todo: true, after: [done.id] });
+  const board = collectBoard({ botId: 'bot-a', tickets: src.tickets, needs: src.needs, projects: src.projects });
+  const dst = store();
+  const res = applyBoard({ pkg: board, botId: 'bot-new', sourceBotId: 'bot-a', projects: dst.projects, needs: dst.needs, tickets: dst.tickets });
+  assert.equal(dst.needs.get(todo.id).after, undefined, 'it does not wait for a card that is not here');
+  assert.deepEqual(res.addedNeeds.sort(), [done.id, todo.id].sort(), 'the caller knows which cards to refresh');
+});
+
 test('a sub-task names its parent only when that parent comes too', () => {
   const src = store();
   const parent = src.tickets.create({ title: 'Parent', text: 'Parent', botId: 'bot-a' });
