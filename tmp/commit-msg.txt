@@ -1,7 +1,0 @@
-fix: 导入的卡片不再等目标端已完成的卡片自动开工；board 失败时明确提示
-
-- 导入的卡片清空 after（目标端那些卡片可能已经完成，会让它自己开工），并且 importBoard 不再调用 scheduleWaiting。
-- applyBoard 返回 addedNeeds 供刷新卡片状态，不再按包里的 id 猜。
-- import 路由在 board 失败但 bot 已写入时返回 code: board-failed / botImported，面板用专门文案说明「bot 已导入，但项目/需求/任务没进来」。
-- 补单测：导入卡片不带 after。
-
