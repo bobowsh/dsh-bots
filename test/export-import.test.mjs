@@ -370,6 +370,31 @@ test('#143: a task brought over is not started by the queue', async () => {
   assert.deepEqual(dst.api.tickets.open(), [], 'nothing is queued');
 });
 
+test('#143: a board that fails halfway answers partial with the rows that did land', async () => {
+  const { src } = await boardSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=board-scout&board=1');
+  const dst = boot();
+  // The cards file blows up outside a single row (a read-only data folder, a full disk).
+  const had = dst.api.needs.has;
+  dst.api.needs.has = () => {
+    throw new Error('EACCES: permission denied');
+  };
+  try {
+    const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg });
+    assert.equal(res.ok, false, 'the import says it did not finish');
+    assert.equal(res.code, 'board-failed');
+    assert.equal(res.partial, true, 'and that it came in only in part');
+    assert.equal(res.botImported, true, 'the bot itself is here');
+    assert.equal(res.projects.added, 1, 'what did land is reported as data, not only in the reason');
+    assert.equal(res.needs.added, 0);
+    assert.match(res.reason, /only in part/);
+    assert.ok(dst.api.store.find('board-scout'), 'the bot is really here');
+    assert.equal(dst.api.projects.list().length, 1, 'and so is the project that landed');
+  } finally {
+    dst.api.needs.has = had;
+  }
+});
+
 test('#143: a package carrying more board rows than the cap is refused whole', () => {
   const tooMany = Array.from({ length: 5001 }, (_, i) => ({ id: `t${i}`, botId: 'b' }));
   assert.throws(() => parseImportPackage({ version: 1, kind: 'dsh-bots-bot', bot: { name: 'X', handle: 'x' }, tickets: tooMany }), /more than 5000/);

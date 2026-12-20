@@ -8683,9 +8683,21 @@ export function apply(ctx, config, deps = {}) {
         const withBoard = body?.board !== false;
         const board = withBoard && (pkg.projects || pkg.needs || pkg.tickets) ? importBoard(pkg, bot.id, body) : null;
         // The board failed after the bot itself landed: say so plainly rather than "the import failed",
-        // since the bot and its memory are here and only its projects, cards and tasks are not.
+        // since the bot and its memory are here and only its projects, cards and tasks are not. A run
+        // that stopped halfway carries `partial` and the rows that did land, so a caller can see what
+        // is here without parsing the reason.
         if (board && board.ok === false) {
-          return { ok: false, code: 'board-failed', reason: board.reason, ...(board.backups ? { backups: board.backups } : {}), bot: publicBot(bot), botImported: true, strategy: strategy || 'new', ...added };
+          return {
+            ok: false,
+            code: 'board-failed',
+            reason: board.reason,
+            ...(board.partial ? { partial: true, projects: board.projects, needs: board.needs, tickets: board.tickets } : {}),
+            ...(board.backups ? { backups: board.backups } : {}),
+            bot: publicBot(bot),
+            botImported: true,
+            strategy: strategy || 'new',
+            ...added,
+          };
         }
         return {
           ok: true,
