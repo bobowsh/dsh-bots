@@ -137,6 +137,61 @@ test('a package from before 0.27.4 (no source bot) hands its rows to the bot it 
   assert.equal(dst.needs.get(n.id).botId, 'bot-new');
 });
 
+test('a package from before 0.27.4 whose bot id is here already keeps that bot\'s rows apart from this one', () => {
+  const src = store();
+  const mine = src.tickets.create({ title: 'Mine', text: 'Mine', botId: 'bot-a' });
+  const theirs = src.tickets.create({ title: 'Theirs', text: 'Theirs', botId: 'bot-here' });
+  const card = src.needs.create({ title: 'Split work', botId: 'bot-a', tickets: [mine.id, theirs.id] });
+  const pkg = collectBoard({ botId: 'bot-a', tickets: src.tickets, needs: src.needs, projects: src.projects });
+
+  const dst = store();
+  // The old package names no source bot, but `bot-here` is a bot of this install: its task is not this bot's.
+  const res = applyBoard({ pkg, botId: 'bot-new', projects: dst.projects, needs: dst.needs, tickets: dst.tickets, botExists: (id) => id === 'bot-here' });
+  assert.equal(dst.tickets.get(mine.id).botId, 'bot-new', 'the task of a bot that is not here is the imported bot\'s');
+  assert.equal(dst.tickets.get(theirs.id), undefined, 'the task of a bot that is here stays with it');
+  assert.deepEqual(dst.needs.get(card.id).tickets, [mine.id], 'the card lists only the task that came in');
+  assert.equal(res.tickets.added, 1);
+});
+
+test('a card filed without a bot comes in as the imported bot\'s, so the board still shows it', () => {
+  // A package may carry a card with no bot of its own (filed on the board before anyone took it).
+  const pkg = {
+    projects: [{ id: 'pjresearch', key: 'RD', name: 'Research', brief: '', dir: '', repo: '', last: 1, createdAt: 1, updatedAt: 1 }],
+    needs: [{ id: 'norphan01', title: 'Nobody filed this', botId: '', projectId: 'pjresearch', number: 1, tickets: [], asks: [], createdAt: 1, updatedAt: 1 }],
+    tickets: [],
+  };
+  const dst = store();
+  applyBoard({ pkg, botId: 'bot-new', sourceBotId: 'bot-a', projects: dst.projects, needs: dst.needs, tickets: dst.tickets });
+  assert.equal(dst.needs.get('norphan01').botId, 'bot-new', 'it belongs to the bot it came with, not to nobody');
+});
+
+test('a write that fails halfway is reported as partial, with what did land', () => {
+  const src = store();
+  sample(src);
+  const pkg = collectBoard({ botId: 'bot-a', tickets: src.tickets, needs: src.needs, projects: src.projects });
+  const dst = store();
+  // A store that blows up outside a single `adopt` (here: reading the cards), after the project landed.
+  const brokenNeeds = { ...dst.needs, has() { throw new Error('disk full'); } };
+  const res = applyBoard({ pkg, botId: 'bot-new', sourceBotId: 'bot-a', projects: dst.projects, needs: brokenNeeds, tickets: dst.tickets });
+  assert.equal(res.partial, true, 'the caller is told it came in only in part');
+  assert.match(res.error, /disk full/);
+  assert.equal(res.projects.added, 1, 'what did land is counted');
+  assert.equal(dst.projects.list().length, 1, 'and it is really there');
+});
+
+test('one row that cannot be written is a conflict, not a partial run', () => {
+  const src = store();
+  sample(src);
+  const pkg = collectBoard({ botId: 'bot-a', tickets: src.tickets, needs: src.needs, projects: src.projects });
+  const dst = store();
+  const brokenNeeds = { ...dst.needs, adopt() { throw new Error('that card is not a card'); } };
+  const res = applyBoard({ pkg, botId: 'bot-new', sourceBotId: 'bot-a', projects: dst.projects, needs: brokenNeeds, tickets: dst.tickets });
+  assert.equal(res.partial, undefined, 'the run went on');
+  assert.equal(res.projects.added, 1);
+  assert.equal(res.needs.skipped, 1);
+  assert.equal(res.conflicts.length, 1);
+});
+
 test('a card brought over waits for nothing here, so its work cannot start by itself', () => {
   const src = store();
   const done = src.needs.create({ title: 'Already done', botId: 'bot-a' });

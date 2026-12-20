@@ -12387,8 +12387,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .then((pkg) => {
             const c = { projects: pkg?.projects?.length ?? 0, needs: pkg?.needs?.length ?? 0, tickets: pkg?.tickets?.length ?? 0 };
             setCounts(c);
-            // A package with no board data brings nothing of it either way.
-            if (c.projects + c.needs + c.tickets === 0) setImportBoard(false);
+            // A package with no board data brings nothing of it either way; one with it comes in with
+            // it, so choosing a different file resets the switch to on rather than carrying the last
+            // choice over (which would drop the board without saying so).
+            setImportBoard(c.projects + c.needs + c.tickets > 0);
           })
           .catch(() => setCounts(null));
       };

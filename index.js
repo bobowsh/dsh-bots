@@ -8049,7 +8049,12 @@ export function apply(ctx, config, deps = {}) {
     delete result.addedNeeds;
     // Deliberately no `scheduleWaiting()`: a card brought over waits for nothing here, so it must
     // not start its work by itself on the importing machine (its tasks come in stopped anyway).
-    return { ...result, ...(backups.length ? { backups } : {}) };
+    const { partial, error, ...done } = result;
+    if (partial) {
+      // Some rows landed before the write failed: say what did come in, not that nothing did.
+      return { ok: false, partial: true, reason: `the board data came in only in part (${error ?? 'a write failed'}): ${done.projects.added} project(s), ${done.needs.added} card(s), ${done.tickets.added} task(s) are here`, ...done, ...(backups.length ? { backups } : {}) };
+    }
+    return { ...done, ...(backups.length ? { backups } : {}) };
   }
 
   /**

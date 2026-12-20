@@ -207,7 +207,10 @@ its `parentId`. `import` answers `board: { projects: { added, skipped }, needs: 
 A row whose id is already here is **skipped and named in `conflicts`**, never overwritten, so importing the same
 package twice writes nothing; a project whose key another project here holds stays out and its cards come in unfiled.
 `projects.json`, `needs.json` and `tickets.json` are each copied to `<file>.bak-import-<time>` before the first write.
-The panel shows what a chosen file carries and turns the board off when the package has none.
+The panel shows what a chosen file carries and turns the board off when the package has none. A write that fails
+outside a single row (a read-only data folder, a full disk) answers `{ ok: false, code: 'board-failed', partial: true,
+reason, projects, needs, tickets, backups? }`: what did land is named, so the panel says "only part of it came in"
+rather than "nothing came in".
 
 ### Import from an older installation
 

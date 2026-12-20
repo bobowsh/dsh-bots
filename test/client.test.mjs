@@ -3682,6 +3682,35 @@ test('issue #143: a package with nothing of the board says so, and imports the b
   });
 });
 
+test('issue #143: choosing a different package resets the board switch instead of carrying the last choice', async () => {
+  await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
+    const v = await mountPanel();
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Import bot'))[0].props.onClick();
+    await v.rerender(3);
+    const plain = { v: 1, bot: { handle: 'plain', name: 'Plain' } };
+    const withBoard = { v: 1, bot: { handle: 'boarded', name: 'Boarded' }, needs: [{ id: 'nboarded1', title: 'A card' }] };
+    const pick = async (pkg) => {
+      const file = { name: `${pkg.bot.handle}-bot.json`, text: async () => JSON.stringify(pkg) };
+      findAll(v.tree, (n) => n.props['data-dsh-bots-import-file'])[0].props.onChange({ target: { files: [file] } });
+      await v.rerender(1);
+      await flush();
+      await v.rerender(1);
+    };
+    // A package with no board turns the switch off; a package with one must turn it back on.
+    await pick(plain);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-board']).length, 0);
+    await pick(withBoard);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-board'])[0].props['aria-checked'], true, 'a package with a board comes in with it');
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
+    await flush();
+    await flush();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/import')).body, { pkg: withBoard, strategy: 'merge' }, 'the board is not dropped silently');
+    v.hooks.runCleanups();
+  });
+});
+
 test('issue #143: rows already here are reported in a toast, not silently skipped', async () => {
   await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
     const v = await mountPanel();
