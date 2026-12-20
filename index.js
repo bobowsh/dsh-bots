@@ -119,6 +119,18 @@ const createUserMessage = llmModule?.createUserMessage ?? ((input) => Object.fre
 /** A message whose id the caller chose (an idempotent delivery); detached and frozen like Harness's own. */
 const freezeMessage = llmModule?.freezeMessage ?? ((message) => Object.freeze(structuredClone(message)));
 
+/**
+ * The scope key an Agent's registry view is read through. Harness mints an Agent's scope with the
+ * Agent itself as the key (`createScope(loopCtx, this)`), so the Agent stands in when this copy
+ * cannot reach `@deepseek-ai/dsh-scope`. A read with no key falls back to the global view, which
+ * holds only the tools registered globally: a preset's tools (`read`, `bash`, `web_search`, …) are
+ * missing from it, so the bot profile lists a handful of toolkits instead of all of them, and a
+ * bot's own tool limits match nothing and go unapplied (issue #145).
+ * @param {object} [agent] a live Agent (`{ ctx }`)
+ * @returns its scope key, or undefined when there is no Agent to read through
+ */
+const agentScope = (agent) => (agent ? scopeOf(agent.ctx) ?? agent : undefined);
+
 export const inject = ['tools'];
 export const name = 'bots';
 
@@ -842,14 +854,14 @@ export function apply(ctx, config, deps = {}) {
       }
     }
     // What this conversation has before any limit below: the profile lists the denied tools too.
-    noteTools(scopeOf(actx));
+    noteTools(agentScope(agent));
     // A router home is also denied the tools that do the work, except those the user gave back; a team's dispatcher starts no sub-agents.
     const allowed = new Set(bot.tools.routerAllow ?? []);
     const wanted = [...new Set([...bot.tools.deny, ...(router ? ROUTER_DENY.filter((n) => !allowed.has(n)) : []), ...(noSubagents(bot) ? SUBAGENT_TOOLS : [])])];
     if (wanted.length > 0) {
       const tools = service(actx, 'tools');
       try {
-        const known = restrictableOf(scopeOf(actx)) ?? new Set(seenDefinitions().map((d) => d.name));
+        const known = restrictableOf(agentScope(agent)) ?? new Set(seenDefinitions(agentScope(agent)).map((d) => d.name));
         const deny = wanted.filter((n) => known.has(n) && n !== 'run_code');
         if (deny.length > 0 && tools?.restrict) disposers.push(tools.restrict({ deny }));
       } catch (error) {
@@ -6893,7 +6905,7 @@ export function apply(ctx, config, deps = {}) {
       // Preset tools live in an Agent's scope: read them through a live bot (or any live Agent).
       const live = agents();
       const sample = store.list().map((b) => (b.sessionId ? live?.get?.(b.sessionId) : undefined)).find(Boolean) ?? live?.list?.()?.[0];
-      const scope = sample ? scopeOf(sample.ctx) : undefined;
+      const scope = agentScope(sample);
       // Before the sample's limits (a router home's would hide what Router mode turns off, 0.10.1).
       for (const name of unlimitedTools(scope)) {
         if (TOOL_NAMES.includes(name) || name.startsWith('mcp__') || name === 'run_code') continue;

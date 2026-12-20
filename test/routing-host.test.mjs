@@ -1201,6 +1201,39 @@ test('0.27.2: on Harness 0.3.0-rc.4 (tools.visible and tools.names, no definitio
   env.dispose();
 });
 
+test('#145: a Host where the plugin cannot load @deepseek-ai/dsh-scope still lists every preset tool in the profile, and applies the bot\'s limits', async () => {
+  // A Web-profile Harness (0.3): a few tools are registered globally, while the core ones (`bash`, `read`,
+  // `web_search`, …) live in each Agent's preset scope, keyed by the Agent itself. Without `dsh-scope` the
+  // plugin read the global view instead, so the profile showed only the global toolkits (#145).
+  const GLOBAL = ['create_worktree', 'team_task_create'];
+  const PRESET = ['bash', 'write', 'edit', 'read', 'web_search', 'web_fetch', 'job_output', 'ask_user_question', 'subagent', 'present', 'plugin_manager'];
+  const ALL = [...GLOBAL, ...PRESET];
+  const env = boot({
+    pre: (h) => {
+      // `definitions(scope)` / `view(scope)` as Harness's ToolsService answers them for an Agent scope.
+      h.ctx.tools.definitions = (scope) => (scope === undefined ? GLOBAL : ALL).map((name) => ({ name, description: `${name} does it. More.` }));
+      h.ctx.tools.view = (scope) => ({ restrictableNames: new Set(scope === undefined ? GLOBAL : ALL) });
+    },
+  });
+  const { h, api } = env;
+  api.store.save({ name: 'Forge' });
+  const sid = await api.userSend(api.store.find('forge'), 'Fix the login');
+  // The catalog reads through Forge's live Agent: every preset tool and its ability group are there.
+  const cat = await api.request('GET', '/__dsh_bots/catalog');
+  assert.deepEqual(cat.tools.map((t) => t.name), [...ALL].sort());
+  assert.equal(cat.tools.find((t) => t.name === 'bash').description, 'bash does it.');
+  assert.deepEqual(cat.abilities.find((a) => a.id === 'web').available, ['web_search', 'web_fetch']);
+  assert.ok(cat.abilities.find((a) => a.id === 'code').available.includes('bash'));
+  assert.deepEqual(cat.abilities.find((a) => a.id === 'ask').available, ['ask_user_question']);
+  // A bot with an ability turned off still has those tools denied.
+  const forge = api.store.find('forge');
+  api.store.save({ ...forge, tools: { ...forge.tools, deny: ['web_search', 'web_fetch'] } });
+  const sid2 = await api.userSend(api.store.find('forge'), 'Look it up');
+  assert.deepEqual([...h.agentsById.get(sid2).restricts.at(-1).deny].sort(), ['web_fetch', 'web_search']);
+  assert.equal(h.agentsById.get(sid).restricts.length > 0, true);
+  env.dispose();
+});
+
 test('0.10.1: a teammate\'s message to the Router opens no task: it goes into the Router\'s conversation, and an answer goes to the task it came from', async () => {
   const env = boot();
   const { h, api, call } = env;
