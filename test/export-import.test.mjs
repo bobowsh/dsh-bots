@@ -592,6 +592,35 @@ test('#149: a note that is here is left alone, taken over or filled in, as the p
   assert.equal(dst.api.memory.notes('team').length, 1);
 });
 
+test('#149: a built-in team’s own name travels with the bot, and a name here is not overwritten', async () => {
+  const src = boot();
+  const made = await src.api.request('POST', '/__dsh_bots/save', { bot: { name: 'Team Scout', handle: 'team-scout' } });
+  const botId = made.bot.id;
+  // The bot joins the built-in dev team, which the person renames.
+  src.api.store.save({ id: botId, team: 'dev' });
+  const renamed = await src.api.request('POST', '/__dsh_bots/teams/update', { id: 'dev', name: '研发组', tagline: '改过的名字' });
+  assert.equal(renamed.ok, true, renamed.reason);
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=team-scout&memory=1');
+  assert.equal(pkg.teamMeta?.name, '研发组', 'the name the person gave the team travels');
+  assert.equal(pkg.teamMeta?.id, 'dev');
+
+  // Into an install that never renamed it: the name is applied.
+  const dst = boot();
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { memory: true } });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(dst.api.settings.get().teams.dev?.name, '研发组');
+  assert.equal(dst.api.store.find('team-scout').team, 'dev', 'the bot keeps its team');
+
+  // Into one that named it itself: that name stays.
+  const other = boot();
+  const mine = await other.api.request('POST', '/__dsh_bots/save', { bot: { name: 'Local Lead', handle: 'local-lead' } });
+  other.api.store.save({ id: mine.bot.id, team: 'dev' });
+  await other.api.request('POST', '/__dsh_bots/teams/update', { id: 'dev', name: '本机组' });
+  const kept = await other.api.request('POST', '/__dsh_bots/import', { pkg, data: { memory: true } });
+  assert.equal(kept.ok, true, kept.reason);
+  assert.equal(other.api.settings.get().teams.dev.name, '本机组', 'the name here is not overwritten');
+});
+
 test('#149: a bot whose team is not here says so instead of joining a team that is not', async () => {
   const { src, team } = await fullSource();
   const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout');
