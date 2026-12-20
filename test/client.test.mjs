@@ -4356,6 +4356,74 @@ test('tasks: 展开过程 embeds the task\'s own conversation with the native co
   assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
 });
 
+test('tasks: 展开过程 can fill the current window and restore, keeping the conversation mounted (#144)', async () => {
+  const sessions = fakeSessionController();
+  const layout = { selectPanel: () => {}, panelInfo: { getSnapshot: () => ({ activePanelId: 'bots' }) } };
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext({ services: { sessions, layout } });
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const { props: seats } = embedSeats(seen);
+  let tree = await renderSettled(panel, seats, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel(seats);
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel(seats);
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tworking1');
+  await rerender();
+  // The fill entry only exists once the process is unfolded.
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-process-fill']).length, 0, 'no fill entry while folded');
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  const fillBtn = () => findAll(tree, (n) => n.props['data-dsh-bots-process-fill'] === 'tworking1')[0];
+  assert.ok(fillBtn(), 'the fill entry appears once unfolded');
+  let [live] = findAll(tree, (n) => n.props['data-dsh-bots-ticket-live'] === 'tworking1');
+  assert.equal(live.props['data-dsh-bots-live-fill'], undefined, 'not filled by default');
+  assert.equal(fillBtn().props['aria-pressed'], false);
+  // The embed is the normal, bounded one before filling.
+  let [embed] = findAll(tree, (n) => n.props['data-dsh-bots-embed'] === 'ticket-tworking1');
+  assert.equal(embed.props['data-fill'], undefined, 'the conversation is not filling yet');
+  // Fill: the very same card becomes a full-window overlay and the conversation grows to fill it.
+  fillBtn().props.onClick();
+  await rerender();
+  [live] = findAll(tree, (n) => n.props['data-dsh-bots-ticket-live'] === 'tworking1');
+  assert.equal(live.props['data-dsh-bots-live-fill'], 'true', 'the card fills the window');
+  assert.equal(live.props.style.position, 'fixed', 'it is pinned to the current window');
+  assert.equal(live.props.style.inset, 0, 'it covers the whole window');
+  [embed] = findAll(tree, (n) => n.props['data-dsh-bots-embed'] === 'ticket-tworking1');
+  assert.equal(embed.props['data-fill'], 'true', 'the conversation fills the card');
+  assert.equal(fillBtn().props['aria-pressed'], true);
+  // Filling changed only the layout: the Session hold was kept, so the conversation never remounted
+  // and keeps its scroll position (no second retain, no release).
+  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView' }], 'no remount while filling');
+  // Exit: back to the pre-fill layout, the conversation still mounted.
+  fillBtn().props.onClick();
+  await rerender();
+  [live] = findAll(tree, (n) => n.props['data-dsh-bots-ticket-live'] === 'tworking1');
+  assert.equal(live.props['data-dsh-bots-live-fill'], undefined, 'restored to the unfolded layout');
+  assert.equal(live.props.style.position, undefined, 'no longer pinned');
+  [embed] = findAll(tree, (n) => n.props['data-dsh-bots-embed'] === 'ticket-tworking1');
+  assert.equal(embed.props['data-fill'], undefined);
+  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView' }], 'still the one hold');
+  // Folding the process after filling also drops the fill state, so nothing lingers fullscreen.
+  fillBtn().props.onClick();
+  await rerender();
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-live'] === 'tworking1' && n.props['data-dsh-bots-live-fill']).length, 0, 'folding clears the fill');
+  hooks.runCleanups();
+  assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
+});
+
 test('tasks: 展开过程 falls back to the step timeline when the host cannot retain the Session', async () => {
   const sessions = fakeSessionController({ retainThrows: new Error('Session Controller is disposed') });
   const { exports, hooks } = await loadClient({ primitives: nativePrimitives() });
