@@ -3507,7 +3507,7 @@ test('issue #119: the dispatcher group header menu carries export / import, and 
     assert.equal(exportBtn().props.disabled, true, 'no bot chosen, no export');
     findAll(v.tree, (n) => n.props['data-dsh-bots-export-bot'])[0].props.onChange({ target: { value: 'bot-b' } });
     await v.rerender(1);
-    click(v.tree, 'data-dsh-bots-export-data', 'projects');
+    tickBox(v.tree, 'data-dsh-bots-export-data', 'projects');
     await v.rerender(1);
     const plain = globalThis.fetch;
     const gets = [];
@@ -3573,13 +3573,13 @@ test('issue #143: the export dialog asks kind by kind, and says so in the reques
     findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Export bot'))[0].props.onClick();
     await v.rerender(3);
     const text = collect(v.tree).join(' ');
-    for (const kind of ['projects', 'requests', 'tasks', 'connectors', 'shared memory']) {
-      assert.match(text, new RegExp(`Include ${kind}`), `the ${kind} switch is there`);
+    for (const kind of ['Projects', 'Requests', 'Tasks', 'Connectors', 'Shared memory']) {
+      assert.match(text, new RegExp(`\\b${kind}\\b`), `the ${kind} switch is there`);
     }
-    assert.match(text, /Off by default/, 'and says it is off unless asked for');
+    assert.match(text, /What comes along/, 'one row of kinds, as in the folder import dialog');
     const kindSwitch = (key) => findAll(v.tree, (n) => n.props['data-dsh-bots-export-data'] === key)[0];
     for (const key of ['projects', 'needs', 'tickets', 'connectors', 'memory']) {
-      assert.equal(kindSwitch(key).props['aria-checked'], false, `${key} off by default`);
+      assert.equal(kindSwitch(key).props.checked, false, `${key} off by default`);
     }
     findAll(v.tree, (n) => n.props['data-dsh-bots-export-bot'])[0].props.onChange({ target: { value: 'bot-b' } });
     await v.rerender(1);
@@ -3600,17 +3600,17 @@ test('issue #143: the export dialog asks kind by kind, and says so in the reques
       await flush();
       await flush();
       assert.deepEqual(gets, ['/__dsh_bots/export?bot=bot-b'], 'the bot alone when no switch is on');
-      click(v.tree, 'data-dsh-bots-export-data', 'projects');
+      tickBox(v.tree, 'data-dsh-bots-export-data', 'projects');
       await v.rerender(1);
-      assert.equal(kindSwitch('projects').props['aria-checked'], true);
+      assert.equal(kindSwitch('projects').props.checked, true);
       findAll(v.tree, (n) => n.props['data-dsh-bots-export'])[0].props.onClick();
       await flush();
       await flush();
       assert.equal(gets[1], '/__dsh_bots/export?bot=bot-b&projects=1', 'only the kind switched on');
       // Every kind has its own switch and its own request parameter.
-      click(v.tree, 'data-dsh-bots-export-data', 'memory');
+      tickBox(v.tree, 'data-dsh-bots-export-data', 'memory');
       await v.rerender(1);
-      click(v.tree, 'data-dsh-bots-export-data', 'connectors');
+      tickBox(v.tree, 'data-dsh-bots-export-data', 'connectors');
       await v.rerender(1);
       findAll(v.tree, (n) => n.props['data-dsh-bots-export'])[0].props.onClick();
       await flush();
@@ -3647,10 +3647,10 @@ test('issue #143: choosing a package shows what it carries, and each switch deci
     const text = collect(v.tree).join(' ');
     assert.match(text, /1 project\(s\), 1 request card\(s\), 1 task\(s\), 0 connector\(s\) and 0 shared note\(s\)/, 'the counts are shown before anything is written');
     const kindSwitch = (key) => findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === key)[0];
-    assert.equal(kindSwitch('projects').props['aria-checked'], true, 'on by default when the package carries it');
-    assert.equal(kindSwitch('needs').props['aria-checked'], true);
-    assert.equal(kindSwitch('tickets').props['aria-checked'], true);
-    assert.equal(kindSwitch('connectors').props['aria-checked'], false, 'off when the package carries none');
+    assert.equal(kindSwitch('projects').props.checked, true, 'on by default when the package carries it');
+    assert.equal(kindSwitch('needs').props.checked, true);
+    assert.equal(kindSwitch('tickets').props.checked, true);
+    assert.equal(kindSwitch('connectors').props.checked, false, 'off when the package carries none');
     findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
     await flush();
     await flush();
@@ -3670,9 +3670,9 @@ test('issue #143: choosing a package shows what it carries, and each switch deci
     await v.rerender(1);
     await flush();
     await v.rerender(1);
-    click(v.tree, 'data-dsh-bots-import-data', 'projects');
+    tickBox(v.tree, 'data-dsh-bots-import-data', 'projects');
     await v.rerender(1);
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === 'projects')[0].props['aria-checked'], false);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === 'projects')[0].props.checked, false);
     findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
     await flush();
     await flush();
@@ -3700,7 +3700,7 @@ test('issue #143: a package with nothing of the board says so, and imports the b
     assert.match(collect(v.tree).join(' '), /0 project\(s\), 0 request card\(s\), 0 task\(s\), 0 connector\(s\) and 0 shared note\(s\)/, 'it says the package has none');
     // The switches are there but all off: nothing is brought in.
     for (const key of ['projects', 'needs', 'tickets', 'connectors', 'memory']) {
-      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === key)[0].props['aria-checked'], false);
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === key)[0].props.checked, false);
     }
     findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
     await flush();
@@ -3731,10 +3731,10 @@ test('issue #143: choosing a different package resets the switches instead of ca
     };
     // A package with no board turns the switches off; a package with one must turn them back on.
     await pick(plain);
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === 'needs')[0].props['aria-checked'], false);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === 'needs')[0].props.checked, false);
     await pick(withBoard);
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === 'needs')[0].props['aria-checked'], true, 'a package with a card brings it in');
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === 'projects')[0].props['aria-checked'], false, 'and only the kinds it carries');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === 'needs')[0].props.checked, true, 'a package with a card brings it in');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === 'projects')[0].props.checked, false, 'and only the kinds it carries');
     findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
     await flush();
     await flush();
@@ -3769,10 +3769,10 @@ test('issue #149: the import dialog offers a conflict strategy, and every kind i
     await flush();
     await v.rerender(1);
     const kindSwitch = (key) => findAll(v.tree, (n) => n.props['data-dsh-bots-import-data'] === key)[0];
-    assert.equal(kindSwitch('projects').props['aria-checked'], true);
-    assert.equal(kindSwitch('connectors').props['aria-checked'], true, 'the connector came in the package');
-    assert.equal(kindSwitch('memory').props['aria-checked'], true, 'the team note came in the package');
-    assert.equal(kindSwitch('tickets').props['aria-checked'], false, 'the task did not');
+    assert.equal(kindSwitch('projects').props.checked, true);
+    assert.equal(kindSwitch('connectors').props.checked, true, 'the connector came in the package');
+    assert.equal(kindSwitch('memory').props.checked, true, 'the team note came in the package');
+    assert.equal(kindSwitch('tickets').props.checked, false, 'the task did not');
     findAll(v.tree, (n) => n.props['data-dsh-bots-import-conflict'])[0].props.onChange({ target: { value: 'overwrite' } });
     await v.rerender(1);
     findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
@@ -3997,6 +3997,12 @@ async function withTaskState(patch, fn) {
 }
 const ATTENTION = TICKETS.filter((r) => ['question', 'failed', 'stalled'].includes(r.stage));
 const TASK_COUNTS = { bots: [null, { tickets: { working: 1, question: 1, stalled: 0, queued: 0 } }, { tickets: { working: 0, question: 0, stalled: 1, queued: 1 } }] };
+/** Tick or untick a checkbox found by one of its data attributes. */
+const tickBox = (tree, attr, value) => {
+  const [node] = findAll(tree, (n) => n.props[attr] === value);
+  assert.ok(node, `${attr}=${value}`);
+  node.props.onChange?.({ target: { checked: !node.props.checked } });
+};
 const click = (tree, attr, value = true) => {
   const [node] = findAll(tree, (n) => (value === true ? Boolean(n.props[attr]) : n.props[attr] === value));
   assert.ok(node, `${attr}=${value}`);
@@ -8853,10 +8859,10 @@ test('DB-90: the new-bot menu offers 「导入 bot」, which scans a Bots data f
   findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-go'])[0].props.onClick();
   await flush();
   await w.rerender(2);
-  assert.deepEqual(w.posts.find((p) => p.path.endsWith('/imports/legacy')).body, { path: '/old/linkbot/data', bots: ['bot-old-1'], strategy: 'copy', notes: true, journal: true, sessions: false });
+  assert.deepEqual(w.posts.find((p) => p.path.endsWith('/imports/legacy')).body, { path: '/old/linkbot/data', bots: ['bot-old-1'], strategy: 'copy', notes: true, journal: true, sessions: false, board: true, connectors: true, memory: true });
   const done = findAll(w.tree, (n) => n.props['data-dsh-bots-legacy-done']);
   assert.equal(done.length, 1, 'the result is shown');
-  assert.match(collect(done[0]).join(' '), /Imported 1 bots: 2 notes, 1 journal lines, 0 conversations/);
+  assert.match(collect(done[0]).join(' '), /Imported 1 bots: 2 notes, 1 journal lines, 0 conversations; 0 projects, 0 requests, 0 tasks, 0 connectors/);
   w.hooks.runCleanups();
 });
 

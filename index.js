@@ -8176,8 +8176,14 @@ export function apply(ctx, config, deps = {}) {
     if (!wanted.length) return { ok: false, reason: 'choose at least one bot to import' };
     const strategy = ['merge', 'overwrite', 'copy'].includes(body?.strategy) ? body.strategy : '';
     const withSessions = body?.sessions !== false;
+    // What comes along (issue #149): everything the old folder kept of the bot's working
+    // environment is on by default, and each kind can be turned off.
     const withNotes = body?.notes !== false;
     const withJournal = body?.journal !== false;
+    const withBoard = body?.board !== false;
+    const withConnectors = body?.connectors !== false;
+    const withMemory = body?.memory !== false;
+    const boardKinds = { projects: withBoard && body?.projects !== false, needs: withBoard && body?.needs !== false, tickets: withBoard && body?.tickets !== false };
 
     // Validate every bot before the first write: a package the core refuses must not leave half an import.
     // A DS Bot has no handle, so one is made from its name here; whether that clashes with this install
@@ -8185,8 +8191,18 @@ export function apply(ctx, config, deps = {}) {
     const prepared = [];
     for (const id of wanted) {
       try {
-        const raw = legacyPackage(scan, id, { notes: withNotes, journal: withJournal });
-        prepared.push({ id, pkg: parseImportPackage(buildExportPackage(raw.bot, raw.notes, raw.journal)) });
+        const raw = legacyPackage(scan, id, { notes: withNotes, journal: withJournal, board: withBoard, connectors: withConnectors, memory: withMemory });
+        const options = {
+          ...(raw.projects ? { projects: raw.projects } : {}),
+          ...(raw.needs ? { needs: raw.needs } : {}),
+          ...(raw.tickets ? { tickets: raw.tickets } : {}),
+          ...(raw.connectors ? { connectors: raw.connectors } : {}),
+          ...(raw.teamNotes ? { teamNotes: raw.teamNotes } : {}),
+          ...(raw.squadNotes ? { squadNotes: raw.squadNotes } : {}),
+          ...(raw.projectNotes ? { projectNotes: raw.projectNotes } : {}),
+          ...(raw.teamMeta ? { teamMeta: raw.teamMeta } : {}),
+        };
+        prepared.push({ id, pkg: parseImportPackage(buildExportPackage(raw.bot, raw.notes, raw.journal, options)) });
       } catch (error) {
         return { ok: false, reason: `@${(scan.bots.find((b) => b.id === id) ?? {}).handle || id}: ${error?.message ?? error}` };
       }
@@ -8225,6 +8241,20 @@ export function apply(ctx, config, deps = {}) {
         return { ok: false, reason: `could not back up bots.json: ${error?.message ?? error}` };
       }
     }
+    // The files the shared data goes into are backed up too (issue #149).
+    const extraBackups = [];
+    for (const [name, on] of [['apps.json', withConnectors], ['settings.json', withMemory]]) {
+      if (!on) continue;
+      const file = join(dir, name);
+      if (!existsSync(file)) continue;
+      const to = `${file}.bak-legacy-${Date.now()}`;
+      try {
+        copyFileSync(file, to);
+        extraBackups.push(basename(to));
+      } catch (error) {
+        return { ok: false, reason: `could not back up ${name}: ${error?.message ?? error}` };
+      }
+    }
 
     const results = [];
     for (const { id, pkg } of prepared) {
@@ -8260,11 +8290,39 @@ export function apply(ctx, config, deps = {}) {
         // the bare reason and the top-level one names the bot, so the panel shows "@tester: …" once.
         const detail = String(error?.message ?? error);
         results.push({ handle: pkg.bot.handle, ok: false, reason: detail });
-        return { ok: false, reason: `@${pkg.bot.handle}: ${detail}`, items: results, done: results.filter((r) => r.ok).length, ...(backup ? { backup: basename(backup) } : {}) };
+        return {
+          ok: false,
+          reason: `@${pkg.bot.handle}: ${detail}`,
+          items: results,
+          done: results.filter((r) => r.ok).length,
+          ...(backup ? { backup: basename(backup) } : {}),
+          ...(extraBackups.length ? { backups: extraBackups } : {}),
+        };
       }
       const added = importMemory(bot.id, pkg, { replace: strategy === 'overwrite' && Boolean(existing) });
       const sessions = withSessions ? copyLegacySessions(scan, id, bot) : { copied: 0, skipped: 0, failed: [] };
-      results.push({ id: bot.id, handle: bot.handle, name: bot.name, ok: true, strategy: strategy || (existing ? 'copy' : 'new'), ...added, sessions });
+      // The rest of its working environment (issue #149): the connectors it used, the team's words,
+      // the shared notes and the board it worked with.
+      const connectors = withConnectors && pkg.connectors?.length ? applyConnectors({ connectors: pkg.connectors, apps: library }) : null;
+      const packageConnections = fixConnections(pkg.bot.connections, connectors?.ids ?? {});
+      const localConnections = existing ? fixConnections(existing.connections, {}, { keepUnknown: true }) : [];
+      const connections = strategy === 'merge' && existing ? [...packageConnections, ...localConnections].filter((c, i, all) => all.findIndex((x) => x.app === c.app) === i) : packageConnections;
+      const sameConnections = connections.length === (bot.connections?.length ?? 0) && connections.every((c, i) => bot.connections?.[i]?.app === c.app);
+      if (!sameConnections) {
+        try {
+          bot = store.save({ id: bot.id, connections });
+        } catch (error) {
+          const reason = `@${pkg.bot.handle}: ${error?.message ?? error}`;
+          results.push({ handle: pkg.bot.handle, ok: false, reason });
+          return { ok: false, reason, items: results, done: results.filter((r) => r.ok).length, ...(backup ? { backup: basename(backup) } : {}), ...(extraBackups.length ? { backups: extraBackups } : {}) };
+        }
+      }
+      const teamId = String(bot.team ?? '');
+      if (withMemory && pkg.teamMeta?.id === teamId) applyTeamMeta(pkg.teamMeta, { settings, templateIds: TEAMS.map((t) => t.id) });
+      // The board first: a project's notes can only be filed once the project itself is here.
+      const board = boardKinds.projects || boardKinds.needs || boardKinds.tickets ? importBoard(pkg, bot.id, {}, boardKinds, 'skip') : null;
+      const shared = importShared(pkg, { memory: withMemory, projects: boardKinds.projects }, 'skip', bot);
+      results.push({ id: bot.id, handle: bot.handle, name: bot.name, ok: true, strategy: strategy || (existing ? 'copy' : 'new'), ...added, sessions, ...(connectors ? { connectors } : {}), ...(shared ? { shared } : {}), ...(board ? { board } : {}) });
     }
     staleMemory();
     const failed = results.filter((r) => !r.ok);
@@ -8274,6 +8332,7 @@ export function apply(ctx, config, deps = {}) {
       // A partial run says so at the top: the panel must not show it as a clean success.
       ...(failed.length ? { reason: failed.map((r) => r.reason).join('; '), done: results.length - failed.length } : {}),
       ...(backup ? { backup: basename(backup) } : {}),
+      ...(extraBackups.length ? { backups: extraBackups } : {}),
     };
   }
 
@@ -8809,16 +8868,17 @@ export function apply(ctx, config, deps = {}) {
           try { bot = store.save({ id: bot.id, connections }); }
           catch (error) { return { ok: false, reason: error?.message ?? String(error) }; }
         }
-        // The team of the person's own is made again here, so the imported bot keeps its place in it
-        // (issue #149). A team that is here already is left as it is; a team that does not travel
-        // is said, and the bot joins no team rather than one that is not here.
+        // The team of the person's own is made again here, and a built-in team's own name is put
+        // back, so the imported bot keeps its place in it (issue #149). A team that is here already
+        // keeps its words; a team that does not travel at all is said, and the bot joins no team
+        // rather than one that is not here.
         const warnings = [];
         const teamId = String(bot.team ?? '');
-        if (teamId && !TEAMS.some((t) => t.id === teamId)) {
+        if (teamId) {
           const meta = kinds.memory ? pkg.teamMeta : null;
           if (meta?.id === teamId) {
             applyTeamMeta(meta, { settings, templateIds: TEAMS.map((t) => t.id) });
-          } else if (!teamMetas()[teamId]) {
+          } else if (!TEAMS.some((t) => t.id === teamId) && !teamMetas()[teamId]) {
             warnings.push(`the team ${teamId} is not here; the bot joined no team`);
             try { bot = store.save({ id: bot.id, team: '' }); }
             catch (error) { return { ok: false, reason: error?.message ?? String(error) }; }

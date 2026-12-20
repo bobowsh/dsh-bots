@@ -75,7 +75,9 @@ test('collectTeamMeta takes a team of the person’s own, not a built-in one', (
   assert.equal(out.id, 'mine');
   assert.equal(out.name, 'My team');
   assert.equal(out.tagline, 'Ours');
-  assert.equal(collectTeamMeta({ team: 'opc' }, metas, ['opc']), null, 'a built-in team is everywhere');
+  // A built-in team is everywhere, but the person's words for it are not: those travel too.
+  assert.equal(collectTeamMeta({ team: 'opc' }, metas, ['opc']).name, 'Renamed');
+  assert.equal(collectTeamMeta({ team: 'opc' }, {}, ['opc']), null, 'a built-in team with no words of its own travels nothing');
   assert.equal(collectTeamMeta({ team: 'other' }, metas, ['opc']), null, 'a team that is not here has no words');
 });
 

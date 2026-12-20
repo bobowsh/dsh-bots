@@ -12358,17 +12358,29 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [file, setFile] = useState(null);
       const [counts, setCounts] = useState(null);
       const fileRef = useRef(null);
-      const row = (label, hint, control) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } }, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600, fontSize: SMALL } }, label), hint ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 2 } }, hint) : null), control);
-      const dataRow = (kind, side, on, setOn) => {
-        const key = `${side === 'export' ? 'setExport' : 'setImport'}${kind[0].toUpperCase()}${kind.slice(1)}`;
-        const hintKey = `${key}Hint`;
-        const hint = side === 'import' && counts && counts[kind] ? t('setImportDataCount', { n: counts[kind] }) : t(hintKey);
-        return row(
-          t(key),
-          hint,
-          h(Switch, { on, onChange: setOn, title: t(key), [`data-dsh-bots-${side}-data`]: kind }),
+      // The kinds of data as a row of checkboxes, in the same shape as the folder import dialog.
+      const kindsRow = (side, state, setState) =>
+        h(
+          Field,
+          { label: t('legacyParts') },
+          h(
+            'div',
+            { style: { display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: SMALL } },
+            KINDS.map((kind) =>
+              h(
+                'label',
+                { key: kind, style: { display: 'flex', alignItems: 'center', gap: 7 }, title: t(`${side === 'export' ? 'setExport' : 'setImport'}${kind[0].toUpperCase()}${kind.slice(1)}Hint`) },
+                h('input', {
+                  type: 'checkbox',
+                  checked: Boolean(state[kind]),
+                  [`data-dsh-bots-${side}-data`]: kind,
+                  onChange: () => setState((d) => ({ ...d, [kind]: !d[kind] })),
+                }),
+                t(`kind${kind[0].toUpperCase()}${kind.slice(1)}`),
+              ),
+            ),
+          ),
         );
-      };
       const doExport = () => {
         setBusy(true);
         const q = `bot=${encodeURIComponent(exportBot)}${KINDS.filter((k) => exportData[k]).map((k) => `&${k}=1`).join('')}`;
@@ -12458,23 +12470,25 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       };
       return h(
         Modal,
-        { title: t('setExportImport'), onClose, width: 560, closeLabel: t('close') },
-        [
+        { title: t('setExportImport'), onClose, width: 680, closeLabel: t('close') },
+        h(
+          'div',
+          { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
           h(
             Section,
             { key: 'export', title: t('exportTitle') },
-            row(
-              t('setExportBot'),
-              t('setExportBotHint'),
+            h(
+              Field,
+              { label: t('setExportBot'), hint: t('setExportBotHint') },
               h(
                 'select',
-                { className: 'dshb-input', value: exportBot, style: { width: 230 }, onChange: (e) => setExportBot(e.target.value), 'data-dsh-bots-export-bot': true },
+                { className: 'dshb-input', value: exportBot, onChange: (e) => setExportBot(e.target.value), 'data-dsh-bots-export-bot': true },
                 h('option', { value: '' }, t('chooseBot')),
                 bots.map((b) => h('option', { key: b.id, value: b.id }, `@${b.handle} — ${b.name}`)),
               ),
             ),
-            ...KINDS.map((k) => dataRow(k, 'export', exportData[k], (v) => setExportData((d) => ({ ...d, [k]: v })))),
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h(Btn, { size: 'sm', disabled: !exportBot || busy, onClick: doExport, 'data-dsh-bots-export': true }, t('exportBot'))),
+            kindsRow('export', exportData, setExportData),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h(Btn, { disabled: !exportBot || busy, onClick: doExport, 'data-dsh-bots-export': true }, t('exportBot'))),
           ),
           h(
             Section,
@@ -12484,34 +12498,38 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               'div',
               { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
               h('input', { type: 'file', accept: '.json,application/json', ref: fileRef, style: { display: 'none' }, 'data-dsh-bots-import-file': true, onChange: (e) => readFile(e.target.files?.[0] ?? null) }),
-              h(Btn, { size: 'sm', kind: 'ghost', onClick: () => fileRef.current?.click(), 'data-dsh-bots-choose-file': true }, t('chooseFile')),
+              h(Btn, { kind: 'ghost', icon: Icon.folder(13), onClick: () => fileRef.current?.click(), 'data-dsh-bots-choose-file': true }, t('chooseFile')),
               h('span', { style: { fontSize: TINY, color: C.faint } }, file ? file.name : t('noFile')),
             ),
             counts
               ? h('div', { 'data-dsh-bots-import-counts': true, style: { fontSize: TINY, color: C.faint, lineHeight: 1.5 } }, t('setImportDataHint', { p: counts.projects, n: counts.needs, tk: counts.tickets, c: counts.connectors, m: counts.memory }))
               : null,
-            ...KINDS.map((k) => dataRow(k, 'import', importData[k], (v) => setImportData((d) => ({ ...d, [k]: v })))),
+            kindsRow('import', importData, setImportData),
             h(
-              'div',
-              { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              Field,
+              { label: t('conflict') },
               h(
-                'select',
-                { className: 'dshb-input', value: conflict, style: { width: 130 }, onChange: (e) => setConflict(e.target.value), 'data-dsh-bots-import-conflict': true, title: t('conflictData') },
-                h('option', { value: 'skip' }, t('importConflictSkip')),
-                h('option', { value: 'merge' }, t('importConflictMerge')),
-                h('option', { value: 'overwrite' }, t('importConflictOverwrite')),
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                h(
+                  'select',
+                  { className: 'dshb-input', value: strategy, style: { width: 150 }, onChange: (e) => setStrategy(e.target.value), 'data-dsh-bots-import-strategy': true, title: t('conflict') },
+                  h('option', { value: 'merge' }, t('importMerge')),
+                  h('option', { value: 'overwrite' }, t('importOverwrite')),
+                  h('option', { value: 'copy' }, t('importCopy')),
+                ),
+                h(
+                  'select',
+                  { className: 'dshb-input', value: conflict, style: { width: 150 }, onChange: (e) => setConflict(e.target.value), 'data-dsh-bots-import-conflict': true, title: t('conflictData') },
+                  h('option', { value: 'skip' }, t('importConflictSkip')),
+                  h('option', { value: 'merge' }, t('importConflictMerge')),
+                  h('option', { value: 'overwrite' }, t('importConflictOverwrite')),
+                ),
               ),
-              h(
-                'select',
-                { className: 'dshb-input', value: strategy, style: { width: 130 }, onChange: (e) => setStrategy(e.target.value), 'data-dsh-bots-import-strategy': true, title: t('conflict') },
-                h('option', { value: 'merge' }, t('importMerge')),
-                h('option', { value: 'overwrite' }, t('importOverwrite')),
-                h('option', { value: 'copy' }, t('importCopy')),
-              ),
-              h(Btn, { size: 'sm', disabled: !file || busy, onClick: doImport, 'data-dsh-bots-import': true }, t('importBot')),
             ),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h(Btn, { disabled: !file || busy, onClick: doImport, 'data-dsh-bots-import': true }, t('importBot'))),
           ),
-        ],
+        ),
       );
     }
 
@@ -12825,7 +12843,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [path, setPath] = useState('');
       const [scan, setScan] = useState(null);
       const [picked, setPicked] = useState([]);
-      const [parts, setParts] = useState({ notes: true, journal: true, sessions: true });
+      const [parts, setParts] = useState({ notes: true, journal: true, sessions: true, board: true, connectors: true, memory: true });
       const [strategy, setStrategy] = useState('merge');
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
@@ -12885,11 +12903,17 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               setError(r?.reason || t('legacyFailed'));
               return;
             }
+            const sum = (key) => good.reduce((n, x) => n + (Number(x[key]) || 0), 0);
             const summary = {
               n: good.length,
-              notes: good.reduce((n, x) => n + (Number(x.notes) || 0), 0),
-              journal: good.reduce((n, x) => n + (Number(x.journal) || 0), 0),
+              notes: sum('notes'),
+              journal: sum('journal'),
               sessions: good.reduce((n, x) => n + (Number(x.sessions?.copied) || 0), 0),
+              // The working environment of issue #149, when it came along.
+              projects: good.reduce((n, x) => n + (Number(x.board?.projects?.added) || 0), 0),
+              needs: good.reduce((n, x) => n + (Number(x.board?.needs?.added) || 0), 0),
+              tickets: good.reduce((n, x) => n + (Number(x.board?.tickets?.added) || 0), 0),
+              connectors: good.reduce((n, x) => n + (Number(x.connectors?.added) || 0) + (Number(x.connectors?.reused) || 0), 0),
             };
             // A reason that already names the bot ("@tester: …") is not prefixed again.
             const label = (x) => {
@@ -13006,7 +13030,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                           h(
                             'div',
                             { style: { display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: SMALL } },
-                            [['notes', 'legacyNotes'], ['journal', 'legacyJournal'], ['sessions', 'legacySessions']].map(([key, label]) =>
+                            [
+                              ['notes', 'legacyNotes'],
+                              ['journal', 'legacyJournal'],
+                              ['sessions', 'legacySessions'],
+                              ['board', 'legacyBoard'],
+                              ['connectors', 'legacyConnectors'],
+                              ['memory', 'legacyMemory'],
+                            ].map(([key, label]) =>
                               h(
                                 'label',
                                 { key, style: { display: 'flex', alignItems: 'center', gap: 7 } },
@@ -15676,6 +15707,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setImportConnectorsHint: 'Bring the apps in without keys; the bot is pointed at the ones here.',
         setImportMemory: 'Import shared memory',
         setImportMemoryHint: 'Bring the team’s notes, the squad’s and a team of your own.',
+        kindProjects: 'Projects',
+        kindNeeds: 'Requests',
+        kindTickets: 'Tasks',
+        kindConnectors: 'Connectors',
+        kindMemory: 'Shared memory',
         setImportDataCount: 'The package carries {n} of these.',
         setImportDataHint: 'This package carries {p} project(s), {n} request card(s), {tk} task(s), {c} connector(s) and {m} shared note(s). Turn off anything you do not want.',
         importedWithBoard: 'Imported {name}: {p} project(s), {n} request card(s), {tk} task(s)',
@@ -15720,11 +15756,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         legacyNotes: 'Notes',
         legacyJournal: 'Journal',
         legacySessions: 'Conversations',
+        legacyBoard: 'Projects, requests and tasks',
+        legacyConnectors: 'Connectors',
+        legacyMemory: 'Team memory',
         legacySessionsHint: 'Copied under this install, so these conversations open here. A conversation already here is never overwritten.',
         legacyConflict: 'If a handle is taken',
         legacyGo: 'Import {n}',
         legacyImporting: 'Importing…',
-        legacyDone: 'Imported {n} bots: {notes} notes, {journal} journal lines, {sessions} conversations.',
+        legacyDone: 'Imported {n} bots: {notes} notes, {journal} journal lines, {sessions} conversations; {projects} projects, {needs} requests, {tickets} tasks, {connectors} connectors.',
         legacyPartly: 'Imported {n} bots; {failed} did not come in.',
         legacyProblems: 'These did not come in:',
         legacyFailed: 'Nothing was imported',
@@ -17226,6 +17265,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setImportConnectorsHint: '把连接器（应用）不带密钥地导入，bot 会指向本机的连接器。',
         setImportMemory: '导入共享记忆',
         setImportMemoryHint: '把团队笔记、小队笔记和自定义团队一起导入。',
+        kindProjects: '项目',
+        kindNeeds: '需求',
+        kindTickets: '任务',
+        kindConnectors: '连接器',
+        kindMemory: '共享记忆',
         setImportDataCount: '这个包里有 {n} 项。',
         setImportDataHint: '这个包里有 {p} 个项目、{n} 张需求卡片、{tk} 个任务、{c} 个连接器和 {m} 条共享笔记。不想要的可以关掉。',
         importedWithBoard: '已导入 {name}：{p} 个项目、{n} 张需求卡片、{tk} 个任务',
@@ -17270,11 +17314,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         legacyNotes: '笔记',
         legacyJournal: '工作日志',
         legacySessions: '会话',
+        legacyBoard: '项目、需求、任务',
+        legacyConnectors: '连接器',
+        legacyMemory: '团队记忆',
         legacySessionsHint: '会复制到当前安装下，这些会话在这里也能打开；这里已有的会话不会被覆盖。',
         legacyConflict: 'handle 已存在时',
         legacyGo: '导入 {n} 个',
         legacyImporting: '正在导入…',
-        legacyDone: '已导入 {n} 个 bot：{notes} 条笔记、{journal} 条日志、{sessions} 个会话。',
+        legacyDone: '已导入 {n} 个 bot：{notes} 条笔记、{journal} 条日志、{sessions} 个会话；{projects} 个项目、{needs} 张需求卡、{tickets} 个任务、{connectors} 个连接器。',
         legacyPartly: '已导入 {n} 个 bot，{failed} 项没成功。',
         legacyProblems: '这些没成功：',
         legacyFailed: '没有导入任何东西',
