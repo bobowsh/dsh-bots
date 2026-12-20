@@ -12343,22 +12343,35 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /**
      * Export one bot (with its memory) as a JSON package, or import such a package (issue #119).
      * It opens from the rail's dispatcher group header menu, not from Bots settings any more.
-     * Issue #143: the board it worked with (projects, cards, tasks) goes along only when the
-     * person turns it on, both ways, and a conflict is reported rather than quietly written over.
+     * Issues #143/#149: the data that goes with the bot — projects, cards, tasks, connectors and
+     * the team's shared memory — is chosen kind by kind, both ways, and a clash is reported rather
+     * than quietly written over.
      */
     function ExportImportModal({ t, bots = [], toast, onClose }) {
+      const KINDS = ['projects', 'needs', 'tickets', 'connectors', 'memory'];
       const [busy, setBusy] = useState(false);
       const [exportBot, setExportBot] = useState('');
-      const [withBoard, setWithBoard] = useState(false);
-      const [importBoard, setImportBoard] = useState(true);
+      const [exportData, setExportData] = useState({ projects: false, needs: false, tickets: false, connectors: false, memory: false });
+      const [importData, setImportData] = useState({ projects: false, needs: false, tickets: false, connectors: false, memory: false });
       const [strategy, setStrategy] = useState('merge');
+      const [conflict, setConflict] = useState('skip');
       const [file, setFile] = useState(null);
       const [counts, setCounts] = useState(null);
       const fileRef = useRef(null);
       const row = (label, hint, control) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } }, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600, fontSize: SMALL } }, label), hint ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 2 } }, hint) : null), control);
+      const dataRow = (kind, side, on, setOn) => {
+        const key = `${side === 'export' ? 'setExport' : 'setImport'}${kind[0].toUpperCase()}${kind.slice(1)}`;
+        const hintKey = `${key}Hint`;
+        const hint = side === 'import' && counts && counts[kind] ? t('setImportDataCount', { n: counts[kind] }) : t(hintKey);
+        return row(
+          t(key),
+          hint,
+          h(Switch, { on, onChange: setOn, title: t(key), [`data-dsh-bots-${side}-data`]: kind }),
+        );
+      };
       const doExport = () => {
         setBusy(true);
-        const q = `bot=${encodeURIComponent(exportBot)}${withBoard ? '&board=1' : ''}`;
+        const q = `bot=${encodeURIComponent(exportBot)}${KINDS.filter((k) => exportData[k]).map((k) => `&${k}=1`).join('')}`;
         getJson(`export?${q}`)
           .then((pkg) => {
             if (!pkg || pkg.ok === false) { toast(pkg?.reason || t('exportFailed'), 'error'); return; }
@@ -12376,16 +12389,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .catch(() => toast(t('exportFailed'), 'error'))
           .finally(() => setBusy(false));
       };
-      const carried = counts ? counts.projects + counts.needs + counts.tickets : 0;
       const doImport = () => {
         if (!file) return;
         setBusy(true);
-        // `board: false` only when the package carries board data the person turned off: a package
-        // without it imports the same either way.
-        const withBoard = !(carried > 0 && !importBoard);
         file.text()
           .then((raw) => JSON.parse(raw))
-          .then((pkg) => postJson('import', { pkg, strategy, ...(withBoard ? {} : { board: false }) }))
+          .then((pkg) => postJson('import', { pkg, strategy, conflict, data: importData }))
           .then((r) => {
             if (!r?.ok) {
               // A board that failed after the bot landed says so: the bot is here, only its work is not.
@@ -12394,14 +12403,25 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               return;
             }
             const b = r.board;
-            if (b && (b.conflicts?.length ?? 0) > 0) {
+            const s = r.shared;
+            const shareConflicts = [];
+            if (s) {
+              for (const scope of [s.team, ...Object.values(s.squads ?? {}), ...Object.values(s.projects ?? {})]) {
+                if (scope && Array.isArray(scope.conflicts)) shareConflicts.push(...scope.conflicts);
+              }
+            }
+            const allConflicts = [...(b?.conflicts ?? []), ...shareConflicts, ...(r.connectors?.conflicts ?? [])];
+            if (allConflicts.length > 0) {
               // Something here already had those ids: they were left as they are, and the person is told.
-              toast(t('importedWithConflicts', { name: r.bot?.name ?? '', n: b.conflicts.length, rows: b.conflicts.slice(0, 3).join('、') }), 'error');
+              toast(t('importedWithConflicts', { name: r.bot?.name ?? '', n: allConflicts.length, rows: allConflicts.slice(0, 3).join('、') }), 'error');
             } else if (b) {
               toast(t('importedWithBoard', { name: r.bot?.name ?? '', p: b.projects.added, n: b.needs.added, tk: b.tickets.added }));
             } else {
               toast(t('imported', { name: r.bot?.name ?? '' }));
             }
+            // A team that did not travel is named: the bot joined no team, rather than silently
+            // pointing at one that is not here (issue #149).
+            if (r.warnings?.length) toast(t('importedWithWarnings', { name: r.bot?.name ?? '', rows: r.warnings.join('、') }), 'error');
             setFile(null);
             setCounts(null);
             if (fileRef.current) fileRef.current.value = '';
@@ -12419,12 +12439,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         f.text()
           .then((raw) => JSON.parse(raw))
           .then((pkg) => {
-            const c = { projects: pkg?.projects?.length ?? 0, needs: pkg?.needs?.length ?? 0, tickets: pkg?.tickets?.length ?? 0 };
+            const sum = (map) => Object.values(map ?? {}).reduce((a, b) => a + (Array.isArray(b) ? b.length : 0), 0);
+            // What the package carries of each kind. A project's notes travel with the project,
+            // so they are not counted as shared memory.
+            const c = {
+              projects: pkg?.projects?.length ?? 0,
+              needs: pkg?.needs?.length ?? 0,
+              tickets: pkg?.tickets?.length ?? 0,
+              connectors: pkg?.connectors?.length ?? 0,
+              memory: (pkg?.teamNotes?.length ?? 0) + sum(pkg?.squadNotes) + (pkg?.teamMeta ? 1 : 0),
+            };
             setCounts(c);
-            // A package with no board data brings nothing of it either way; one with it comes in with
-            // it, so choosing a different file resets the switch to on rather than carrying the last
-            // choice over (which would drop the board without saying so).
-            setImportBoard(c.projects + c.needs + c.tickets > 0);
+            // A package with none of a kind turns that switch off; one that has it turns it on, so
+            // choosing a different file resets the switches rather than carrying the last choice over.
+            setImportData(Object.fromEntries(KINDS.map((k) => [k, c[k] > 0])));
           })
           .catch(() => setCounts(null));
       };
@@ -12445,7 +12473,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 bots.map((b) => h('option', { key: b.id, value: b.id }, `@${b.handle} — ${b.name}`)),
               ),
             ),
-            row(t('setExportBoard'), t('setExportBoardHint'), h(Switch, { on: withBoard, onChange: setWithBoard, title: t('setExportBoard'), 'data-dsh-bots-export-board': true })),
+            ...KINDS.map((k) => dataRow(k, 'export', exportData[k], (v) => setExportData((d) => ({ ...d, [k]: v })))),
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h(Btn, { size: 'sm', disabled: !exportBot || busy, onClick: doExport, 'data-dsh-bots-export': true }, t('exportBot'))),
           ),
           h(
@@ -12458,6 +12486,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               h('input', { type: 'file', accept: '.json,application/json', ref: fileRef, style: { display: 'none' }, 'data-dsh-bots-import-file': true, onChange: (e) => readFile(e.target.files?.[0] ?? null) }),
               h(Btn, { size: 'sm', kind: 'ghost', onClick: () => fileRef.current?.click(), 'data-dsh-bots-choose-file': true }, t('chooseFile')),
               h('span', { style: { fontSize: TINY, color: C.faint } }, file ? file.name : t('noFile')),
+            ),
+            counts
+              ? h('div', { 'data-dsh-bots-import-counts': true, style: { fontSize: TINY, color: C.faint, lineHeight: 1.5 } }, t('setImportDataHint', { p: counts.projects, n: counts.needs, tk: counts.tickets, c: counts.connectors, m: counts.memory }))
+              : null,
+            ...KINDS.map((k) => dataRow(k, 'import', importData[k], (v) => setImportData((d) => ({ ...d, [k]: v })))),
+            h(
+              'div',
+              { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h(
+                'select',
+                { className: 'dshb-input', value: conflict, style: { width: 130 }, onChange: (e) => setConflict(e.target.value), 'data-dsh-bots-import-conflict': true, title: t('conflictData') },
+                h('option', { value: 'skip' }, t('importConflictSkip')),
+                h('option', { value: 'merge' }, t('importConflictMerge')),
+                h('option', { value: 'overwrite' }, t('importConflictOverwrite')),
+              ),
               h(
                 'select',
                 { className: 'dshb-input', value: strategy, style: { width: 130 }, onChange: (e) => setStrategy(e.target.value), 'data-dsh-bots-import-strategy': true, title: t('conflict') },
@@ -12467,15 +12510,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               ),
               h(Btn, { size: 'sm', disabled: !file || busy, onClick: doImport, 'data-dsh-bots-import': true }, t('importBot')),
             ),
-            counts && carried > 0
-              ? row(
-                  t('setImportBoard'),
-                  t('setImportBoardHint', { p: counts.projects, n: counts.needs, tk: counts.tickets }),
-                  h(Switch, { on: importBoard, onChange: setImportBoard, title: t('setImportBoard'), 'data-dsh-bots-import-board': true }),
-                )
-              : counts
-                ? h('div', { 'data-dsh-bots-import-board-empty': true, style: { fontSize: TINY, color: C.faint, lineHeight: 1.5 } }, t('importBoardNone'))
-                : null,
           ),
         ],
       );
@@ -15622,22 +15656,40 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         importBotMenu: 'Import bot…',
         setExportBot: 'Bot',
         setExportBotHint: 'Download one bot with its memory as a JSON package.',
-        setExportTickets: 'Include tasks',
-        setExportTicketsHint: 'Off by default: adds this bot’s tasks to the package (a larger file).',
+        setExportProjects: 'Include projects',
+        setExportProjectsHint: 'Off by default: the projects this bot worked on, with their ids, card numbers and notes.',
         setExportNeeds: 'Include requests',
-        setExportNeedsHint: 'Off by default: adds this bot’s request cards to the package (a larger file).',
-        setExportBoard: 'Include projects, requests and tasks',
-        setExportBoardHint: 'Off by default: also packs the projects, request cards and tasks this bot worked with, with their relations. A bigger file, and its ids come along.',
-        setImportBoard: 'Import projects, requests and tasks',
-        setImportBoardHint: 'The package carries {p} project(s), {n} request card(s) and {tk} task(s). Off: only the bot and its memory come in.',
-        importBoardNone: 'This package carries no projects, requests or tasks: only the bot and its memory come in.',
+        setExportNeedsHint: 'Off by default: this bot’s request cards, with the project and tasks they name.',
+        setExportTickets: 'Include tasks',
+        setExportTicketsHint: 'Off by default: this bot’s tasks, ended so they do not run on another install.',
+        setExportConnectors: 'Include connectors',
+        setExportConnectorsHint: 'Off by default: the apps this bot works through, without any keys.',
+        setExportMemory: 'Include shared memory',
+        setExportMemoryHint: 'Off by default: the team’s notes, this bot’s squad notes and a team of your own.',
+        setImportProjects: 'Import projects',
+        setImportProjectsHint: 'Bring the projects in with their ids, card numbers and notes.',
+        setImportNeeds: 'Import requests',
+        setImportNeedsHint: 'Bring the request cards in with their project and tasks.',
+        setImportTickets: 'Import tasks',
+        setImportTicketsHint: 'Bring the tasks in, ended so they do not start here on their own.',
+        setImportConnectors: 'Import connectors',
+        setImportConnectorsHint: 'Bring the apps in without keys; the bot is pointed at the ones here.',
+        setImportMemory: 'Import shared memory',
+        setImportMemoryHint: 'Bring the team’s notes, the squad’s and a team of your own.',
+        setImportDataCount: 'The package carries {n} of these.',
+        setImportDataHint: 'This package carries {p} project(s), {n} request card(s), {tk} task(s), {c} connector(s) and {m} shared note(s). Turn off anything you do not want.',
         importedWithBoard: 'Imported {name}: {p} project(s), {n} request card(s), {tk} task(s)',
         importedWithConflicts: 'Imported {name}, but {n} item(s) are already here and were left as they are: {rows}',
+        importedWithWarnings: 'Imported {name}, with a note: {rows}',
         importedBoardFailed: 'Imported {name}, but its projects, requests and tasks did not come in: {reason}',
         chooseBot: 'Choose a bot…',
         chooseFile: 'Choose file',
         noFile: 'No file chosen',
         conflict: 'If the handle is taken',
+        conflictData: 'If a row is already here',
+        importConflictSkip: 'Leave it alone',
+        importConflictMerge: 'Fill in what is missing',
+        importConflictOverwrite: 'Take the package’s',
         importMerge: 'Merge',
         importOverwrite: 'Overwrite',
         importCopy: 'New copy',
@@ -17154,22 +17206,40 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         importBotMenu: '导入 bot…',
         setExportBot: 'Bot',
         setExportBotHint: '把一个 bot 连同它的记忆下载成 JSON 包。',
-        setExportTickets: '包含任务',
-        setExportTicketsHint: '默认关闭：把该 bot 的任务一起打包（文件更大）。',
+        setExportProjects: '包含项目',
+        setExportProjectsHint: '默认关闭：把这个 bot 做过的项目连同编号、卡片序号和项目笔记一起打包。',
         setExportNeeds: '包含需求',
-        setExportNeedsHint: '默认关闭：把该 bot 的需求卡片一起打包（文件更大）。',
-        setExportBoard: '包含项目、需求、任务',
-        setExportBoardHint: '默认关闭：把这个 bot 做过的项目、需求卡片和任务连同它们之间的关联一起打包。文件更大，数据带着各自的编号。',
-        setImportBoard: '导入项目、需求、任务',
-        setImportBoardHint: '这个包里带 {p} 个项目、{n} 张需求卡片和 {tk} 个任务。关掉就只导入 bot 和它的记忆。',
-        importBoardNone: '这个包里没有项目、需求或任务：只导入 bot 和它的记忆。',
+        setExportNeedsHint: '默认关闭：把这个 bot 的需求卡片连同它关联的项目和任务打包。',
+        setExportTickets: '包含任务',
+        setExportTicketsHint: '默认关闭：把这个 bot 的任务打包，导入后处于已结束状态，不会自己跑起来。',
+        setExportConnectors: '包含连接器',
+        setExportConnectorsHint: '默认关闭：把这个 bot 用到的连接器（应用）打包，不带任何密钥。',
+        setExportMemory: '包含共享记忆',
+        setExportMemoryHint: '默认关闭：把团队笔记、该 bot 小队的笔记和自定义团队一起打包。',
+        setImportProjects: '导入项目',
+        setImportProjectsHint: '把项目连同编号、卡片序号和项目笔记一起导入。',
+        setImportNeeds: '导入需求',
+        setImportNeedsHint: '把需求卡片连同它关联的项目和任务一起导入。',
+        setImportTickets: '导入任务',
+        setImportTicketsHint: '把任务导入，并置为已结束，不会在这里自己启动。',
+        setImportConnectors: '导入连接器',
+        setImportConnectorsHint: '把连接器（应用）不带密钥地导入，bot 会指向本机的连接器。',
+        setImportMemory: '导入共享记忆',
+        setImportMemoryHint: '把团队笔记、小队笔记和自定义团队一起导入。',
+        setImportDataCount: '这个包里有 {n} 项。',
+        setImportDataHint: '这个包里有 {p} 个项目、{n} 张需求卡片、{tk} 个任务、{c} 个连接器和 {m} 条共享笔记。不想要的可以关掉。',
         importedWithBoard: '已导入 {name}：{p} 个项目、{n} 张需求卡片、{tk} 个任务',
         importedWithConflicts: '已导入 {name}，但有 {n} 项在这里已经存在，原样保留没有覆盖：{rows}',
+        importedWithWarnings: '已导入 {name}，请注意：{rows}',
         importedBoardFailed: '已导入 {name}，但它的项目、需求、任务没有进来：{reason}',
         chooseBot: '选择一个 bot…',
         chooseFile: '选择文件',
         noFile: '未选择文件',
         conflict: 'handle 已存在时',
+        conflictData: '某项已存在时',
+        importConflictSkip: '保持原样',
+        importConflictMerge: '补齐缺少的',
+        importConflictOverwrite: '以包里的为准',
         importMerge: '合并',
         importOverwrite: '覆盖',
         importCopy: '新建副本',

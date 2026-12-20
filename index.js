@@ -78,6 +78,7 @@ import { API_KINDS, CODEX_ROUTE, PI_SCOPE, ROUTE_PREFIX, codexAuthFile, createCo
 import { cleanupTaskWorktree, ensureProjectOnMain, ensureTaskWorktree, worktreeViewOf } from './lib/worktree.mjs';
 import { buildExportPackage, parseImportPackage } from './lib/export-import.mjs';
 import { applyBoard, collectBoard } from './lib/board-transfer.mjs';
+import { applyConnectors, applyNotes, applyTeamMeta, collectConnectors, collectProjectNotes, collectSharedNotes, collectTeamMeta, conflictStrategy, fixConnections } from './lib/shared-transfer.mjs';
 import { hasSession, legacyPackage, legacyScanView, resolveLegacyDir, scanLegacyData, sessionTarget } from './lib/legacy-import.mjs';
 
 /**
@@ -8030,13 +8031,76 @@ export function apply(ctx, config, deps = {}) {
   }
 
   /**
+   * Which kinds of data an import brings in (issue #149). The panel says so kind by kind; an older
+   * call (no `data`) keeps the old rule: the board comes in unless it says `board: false`.
+   * @param {object} body
+   * @returns {{projects: boolean, needs: boolean, tickets: boolean, connectors: boolean, memory: boolean}}
+   */
+  function importKinds(body) {
+    const data = body?.data;
+    const board = body?.board !== false;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { projects: board, needs: board, tickets: board, connectors: false, memory: false };
+    }
+    return {
+      projects: board && data.projects === true,
+      needs: board && data.needs === true,
+      tickets: board && data.tickets === true,
+      connectors: data.connectors === true,
+      memory: data.memory === true,
+    };
+  }
+
+  /**
+   * The shared data of issue #149: the team's notes, the notes of the bot's own squad, and the
+   * notes of the projects that came along. A note that is here already is left alone (or taken
+   * over, or filled in, as the person chose), and the answer says how many of each came in.
+   * @param {object} pkg
+   * @param {{memory: boolean, projects: boolean}} kinds
+   * @param {string} conflict
+   * @param {object} bot
+   */
+  function importShared(pkg, kinds, conflict, bot) {
+    const counts = (r) => ({ added: r.added, skipped: r.skipped, merged: r.merged, conflicts: r.conflicts });
+    const out = { team: null, squads: {}, projects: {} };
+    // Nothing of the shared data was asked for: it is not even looked at.
+    if (!kinds.memory && !kinds.projects) return null;
+    if (kinds.memory && pkg.teamNotes?.length) {
+      out.team = counts(applyNotes({ memory, scope: 'team', rows: pkg.teamNotes, conflict }));
+    }
+    if (kinds.memory) {
+      // The notes of the bot's own squad: the team it is in here.
+      const squad = String(bot?.team ?? '');
+      const rows = squad ? pkg.squadNotes?.[squad] : null;
+      if (rows?.length) out.squads[squad] = counts(applyNotes({ memory, scope: squadScope(squad), rows, conflict }));
+    }
+    if (kinds.projects) {
+      // What a project knows travels with the project itself.
+      for (const [projectId, rows] of Object.entries(pkg.projectNotes ?? {})) {
+        if (!/^pj[a-z0-9]{8}$/.test(projectId)) continue;
+        if (!projects.get(projectId)) continue;
+        out.projects[projectId] = counts(applyNotes({ memory, scope: projectId, rows, conflict }));
+      }
+    }
+    // Nothing of the shared data was asked for, or the package carried none: it is not reported.
+    if (!out.team && !Object.keys(out.squads).length && !Object.keys(out.projects).length) return null;
+    return out;
+  }
+
+  /**
    * Bring a package's projects, cards and tasks in, beside the bot they came with (issue #143).
    * The three files are backed up first, so an unwanted import is one copy away from undone; a row
    * whose id is already here is skipped and named, never overwritten.
    */
-  function importBoard(pkg, botId, body = {}) {
+  function importBoard(pkg, botId, body = {}, kinds = null, conflict = 'skip') {
+    const wanted = {
+      projects: kinds ? kinds.projects : true,
+      needs: kinds ? kinds.needs : true,
+      tickets: kinds ? kinds.tickets : true,
+    };
     const backups = [];
-    for (const name of ['projects.json', 'needs.json', 'tickets.json']) {
+    for (const [name, on] of [['projects.json', wanted.projects], ['needs.json', wanted.needs], ['tickets.json', wanted.tickets]]) {
+      if (!on) continue;
       const file = join(dir, name);
       if (!existsSync(file)) continue;
       const to = `${file}.bak-import-${Date.now()}`;
@@ -8047,9 +8111,16 @@ export function apply(ctx, config, deps = {}) {
         return { ok: false, reason: `could not back up ${name}: ${error?.message ?? error}` };
       }
     }
+    // Only the kinds the person asked for: a kind left out is not written at all.
+    const part = {
+      sourceBotId: pkg.sourceBotId,
+      ...(wanted.projects ? { projects: pkg.projects } : {}),
+      ...(wanted.needs ? { needs: pkg.needs } : {}),
+      ...(wanted.tickets ? { tickets: pkg.tickets } : {}),
+    };
     let result;
     try {
-      result = applyBoard({ pkg, botId, sourceBotId: pkg.sourceBotId ?? String(body?.sourceBotId ?? ''), projects, needs, tickets, botExists: (id) => Boolean(store.get(id)) });
+      result = applyBoard({ pkg: part, botId, sourceBotId: pkg.sourceBotId ?? String(body?.sourceBotId ?? ''), projects, needs, tickets, botExists: (id) => Boolean(store.get(id)), conflict });
     } catch (error) {
       return { ok: false, reason: `the board data did not come in: ${error?.message ?? error}`, ...(backups.length ? { backups } : {}) };
     }
@@ -8618,20 +8689,34 @@ export function apply(ctx, config, deps = {}) {
     },
     // Export one bot's config and memory as a versioned package, and bring one back (Bots 0.29).
     // `board=1` also carries its projects, cards and tasks (issue #143): the board it worked with.
+    // Issue #149: every kind of data is chosen on its own — `projects`, `needs`, `tickets`,
+    // `connectors` (the apps it works through) and `memory` (what the team and its squad read).
     export: {
       get: (url) => {
         const ref = String(url.searchParams.get('bot') ?? url.searchParams.get('handle') ?? '');
         const bot = store.find(ref);
         if (!bot) return { ok: false, reason: 'no such bot' };
         const withBoard = url.searchParams.get('board') === '1';
-        // The older per-kind switches stay for a panel from before 0.27.4.
-        const withTickets = withBoard || url.searchParams.get('tickets') === '1';
-        const withNeeds = withBoard || url.searchParams.get('needs') === '1';
-        const board = withBoard ? collectBoard({ botId: bot.id, tickets, needs, projects }) : null;
+        // The kinds of issue #149: one switch each, off unless the person turns it on. `board=1`
+        // (the panel from before #149) still turns on all three board kinds together.
+        const wantProjects = withBoard || url.searchParams.get('projects') === '1';
+        const wantNeeds = withBoard || url.searchParams.get('needs') === '1';
+        const wantTickets = withBoard || url.searchParams.get('tickets') === '1';
+        const wantConnectors = url.searchParams.get('connectors') === '1';
+        const wantMemory = url.searchParams.get('memory') === '1';
+        const board = wantProjects || wantNeeds || wantTickets ? collectBoard({ botId: bot.id, tickets, needs, projects }) : null;
+        const shared = wantMemory ? collectSharedNotes(memory, bot) : null;
         return buildExportPackage(bot, memory.notes(bot.id), memory.journal({ bot: bot.id, limit: 20_000 }), {
-          ...(board ? { sourceBotId: bot.id, projects: board.projects, needs: board.needs, tickets: board.tickets } : {}),
-          ...(!board && withTickets ? { tickets: tickets.list().filter((t) => t.botId === bot.id) } : {}),
-          ...(!board && withNeeds ? { needs: needs.list().filter((n) => n.botId === bot.id) } : {}),
+          ...(board ? { sourceBotId: bot.id } : {}),
+          ...(board && wantProjects ? { projects: board.projects } : {}),
+          ...(board && wantNeeds ? { needs: board.needs } : {}),
+          ...(board && wantTickets ? { tickets: board.tickets } : {}),
+          ...(!board && wantTickets ? { tickets: tickets.list().filter((t) => t.botId === bot.id) } : {}),
+          ...(!board && wantNeeds ? { needs: needs.list().filter((n) => n.botId === bot.id) } : {}),
+          ...(wantConnectors ? { connectors: collectConnectors(bot, library.list()) } : {}),
+          ...(shared ? { teamNotes: shared.teamNotes, squadNotes: shared.squadNotes } : {}),
+          ...(board && wantProjects ? { projectNotes: collectProjectNotes(memory, board.projects) } : {}),
+          ...(wantMemory ? { teamMeta: collectTeamMeta(bot, teamMetas(), TEAMS.map((t) => t.id)) } : {}),
         });
       },
     },
@@ -8646,6 +8731,11 @@ export function apply(ctx, config, deps = {}) {
         const strategy = ['merge', 'overwrite', 'copy'].includes(body?.strategy) ? body.strategy : '';
         const existing = store.find(pkg.bot.handle);
         if (existing && !strategy) return { ok: false, reason: `@${pkg.bot.handle} already exists; choose merge, overwrite or copy`, code: 'handle-exists', botId: existing.id };
+        // Which kinds of data come in (issue #149): the panel says so kind by kind. An older call
+        // (no `data`) keeps the old rule: the board comes in unless it says `board: false`.
+        const kinds = importKinds(body);
+        // What happens to a row that is already here: left alone, taken over, or filled in.
+        const conflict = conflictStrategy(body?.conflict);
 
         // Back up the roster before a single write: an unwanted import is one copy away from undone.
         const roster = join(dir, 'bots.json');
@@ -8655,6 +8745,26 @@ export function apply(ctx, config, deps = {}) {
           try { copyFileSync(roster, backup); }
           catch (error) { return { ok: false, reason: `could not back up bots.json: ${error?.message ?? error}` }; }
         }
+
+        // The files the shared data goes into are backed up too, so an unwanted import is one copy
+        // away from undone (issue #149).
+        const backups = [];
+        for (const [name, on] of [['apps.json', kinds.connectors], ['settings.json', kinds.memory]]) {
+          if (!on) continue;
+          const file = join(dir, name);
+          if (!existsSync(file)) continue;
+          const to = `${file}.bak-import-${Date.now()}`;
+          try {
+            copyFileSync(file, to);
+            backups.push(basename(to));
+          } catch (error) {
+            return { ok: false, reason: `could not back up ${name}: ${error?.message ?? error}` };
+          }
+        }
+
+        // The connectors of the package come in first: the bot's connections are pointed at the ones
+        // here, since the ids of the other install mean nothing here (issue #149).
+        const connectors = kinds.connectors && pkg.connectors?.length ? applyConnectors({ connectors: pkg.connectors, apps: library }) : null;
 
         // Keep an existing dispatcher as the dispatcher: store.mjs promotes bots[0] when none is left,
         // which would silently hand the role to an unrelated bot. A fresh import or a copy is a plain bot.
@@ -8688,12 +8798,43 @@ export function apply(ctx, config, deps = {}) {
         }
         const added = importMemory(bot.id, pkg, { replace: strategy === 'overwrite' && Boolean(existing) });
         staleMemory();
+        // The bot's connections: the package names the connectors of the install it came from, so
+        // they are pointed at the ones here — and dropped when they did not travel, rather than
+        // left pointing at an app of another machine. A merge keeps the local connections too.
+        const packageConnections = fixConnections(pkg.bot.connections, connectors?.ids ?? {});
+        const localConnections = existing ? fixConnections(existing.connections, {}, { keepUnknown: true }) : [];
+        const connections = strategy === 'merge' && existing ? [...packageConnections, ...localConnections].filter((c, i, all) => all.findIndex((x) => x.app === c.app) === i) : packageConnections;
+        const sameConnections = connections.length === (bot.connections?.length ?? 0) && connections.every((c, i) => bot.connections?.[i]?.app === c.app);
+        if (!sameConnections) {
+          try { bot = store.save({ id: bot.id, connections }); }
+          catch (error) { return { ok: false, reason: error?.message ?? String(error) }; }
+        }
+        // The team of the person's own is made again here, so the imported bot keeps its place in it
+        // (issue #149). A team that is here already is left as it is; a team that does not travel
+        // is said, and the bot joins no team rather than one that is not here.
+        const warnings = [];
+        const teamId = String(bot.team ?? '');
+        if (teamId && !TEAMS.some((t) => t.id === teamId)) {
+          const meta = kinds.memory ? pkg.teamMeta : null;
+          if (meta?.id === teamId) {
+            applyTeamMeta(meta, { settings, templateIds: TEAMS.map((t) => t.id) });
+          } else if (!teamMetas()[teamId]) {
+            warnings.push(`the team ${teamId} is not here; the bot joined no team`);
+            try { bot = store.save({ id: bot.id, team: '' }); }
+            catch (error) { return { ok: false, reason: error?.message ?? String(error) }; }
+          }
+        }
         // Its projects, cards and tasks, when the person asked for them (issue #143). Each file is
         // backed up first, and a row already here is skipped rather than written over: the answer
         // says how many of each came in and which were left alone. `board: false` brings the bot
-        // alone, even when the package carries more.
-        const withBoard = body?.board !== false;
-        const board = withBoard && (pkg.projects || pkg.needs || pkg.tickets) ? importBoard(pkg, bot.id, body) : null;
+        // alone, even when the package carries more. This runs before the shared data: a project's
+        // notes can only be filed once the project itself is here (issue #149).
+        const board = kinds.projects || kinds.needs || kinds.tickets ? importBoard(pkg, bot.id, body, kinds, conflict) : null;
+        // The shared data of issue #149: the team's notes, its squad's and its projects'. A note
+        // that is here already is left alone (or taken over, or filled in), and never lost.
+        const shared = importShared(pkg, kinds, conflict, bot);
+        // Every file the import wrote is named, so an unwanted import is one copy away from undone.
+        const allBackups = [...(board?.backups ?? []), ...backups];
         // The board failed after the bot itself landed: say so plainly rather than "the import failed",
         // since the bot and its memory are here and only its projects, cards and tasks are not. A run
         // that stopped halfway carries `partial` and the rows that did land, so a caller can see what
@@ -8704,11 +8845,14 @@ export function apply(ctx, config, deps = {}) {
             code: 'board-failed',
             reason: board.reason,
             ...(board.partial ? { partial: true, projects: board.projects, needs: board.needs, tickets: board.tickets } : {}),
-            ...(board.backups ? { backups: board.backups } : {}),
             bot: publicBot(bot),
             botImported: true,
             strategy: strategy || 'new',
             ...added,
+            ...(shared ? { shared } : {}),
+            ...(connectors ? { connectors } : {}),
+            ...(warnings.length ? { warnings } : {}),
+            ...(allBackups.length ? { backups: allBackups } : {}),
           };
         }
         return {
@@ -8718,6 +8862,10 @@ export function apply(ctx, config, deps = {}) {
           ...added,
           ...(backup ? { backup: basename(backup) } : {}),
           ...(board ? { board } : {}),
+          ...(shared ? { shared } : {}),
+          ...(connectors ? { connectors } : {}),
+          ...(warnings.length ? { warnings } : {}),
+          ...(allBackups.length ? { backups: allBackups } : {}),
         };
       },
     },

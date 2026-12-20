@@ -179,6 +179,18 @@ test('a write that fails halfway is reported as partial, with what did land', ()
   assert.equal(dst.projects.list().length, 1, 'and it is really there');
 });
 
+test('an unknown conflict strategy is read as skip: nothing local is ever overwritten by a typo', () => {
+  const src = store();
+  const { p } = sample(src);
+  const pkg = collectBoard({ botId: 'bot-a', tickets: src.tickets, needs: src.needs, projects: src.projects });
+  const dst = store();
+  dst.projects.adopt(p);
+  dst.projects.update(p.id, { brief: 'Changed here.' });
+  const res = applyBoard({ pkg, botId: 'bot-new', sourceBotId: 'bot-a', projects: dst.projects, needs: dst.needs, tickets: dst.tickets, conflict: 'overwrit' });
+  assert.equal(res.projects.skipped, 1, 'the unknown value is read as skip');
+  assert.equal(dst.projects.get(p.id).brief, 'Changed here.', 'the local project is left as it is');
+});
+
 test('one row that cannot be written is a conflict, not a partial run', () => {
   const src = store();
   sample(src);
@@ -201,6 +213,22 @@ test('a card brought over waits for nothing here, so its work cannot start by it
   const res = applyBoard({ pkg: board, botId: 'bot-new', sourceBotId: 'bot-a', projects: dst.projects, needs: dst.needs, tickets: dst.tickets });
   assert.equal(dst.needs.get(todo.id).after, undefined, 'it does not wait for a card that is not here');
   assert.deepEqual(res.addedNeeds.sort(), [done.id, todo.id].sort(), 'the caller knows which cards to refresh');
+});
+
+test('overwriting a card keeps the project it has here when the package did not bring one', () => {
+  const src = store();
+  const { n, t } = sample(src);
+  const pkg = collectBoard({ botId: 'bot-a', tickets: src.tickets, needs: src.needs, projects: src.projects });
+  // The project did not travel: the package carries the cards and tasks alone.
+  pkg.projects = [];
+  const dst = store();
+  const local = dst.projects.create({ name: 'Local work', key: 'LCL' });
+  dst.needs.adopt({ ...n, projectId: local.id, number: 1 });
+  dst.tickets.adopt({ ...t, projectId: local.id });
+  const res = applyBoard({ pkg, botId: 'bot-new', sourceBotId: 'bot-a', projects: dst.projects, needs: dst.needs, tickets: dst.tickets, conflict: 'overwrite' });
+  assert.equal(res.needs.merged, 1);
+  assert.equal(dst.needs.get(n.id).projectId, local.id, 'the card keeps the project it has here');
+  assert.equal(dst.tickets.get(t.id).projectId, local.id, 'so does the task');
 });
 
 test('a sub-task names its parent only when that parent comes too', () => {
