@@ -765,6 +765,9 @@ window.__ModuleLoader__.load({
       wand: (s = 14) => svg(s, ['M4 20l11-11', 'M13 7l4 4', 'M18 3v4', 'M16 5h4', 'M8 3v2', 'M7 4h2']),
       shot: (s = 16) => svg(s, ['M9 6a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M20 4L8.12 15.88', 'M14.47 14.48L20 20', 'M8.12 8.12L12 12']),
       chevron: (s = 12) => svg(s, ['M6 9l6 6 6-6']),
+      // Issue #144: fill the window / restore — arrows to the four corners, and back in.
+      expand: (s = 14) => svg(s, ['M4 9V4h5', 'M20 9V4h-5', 'M4 15v5h5', 'M20 15v5h-5']),
+      collapse: (s = 14) => svg(s, ['M9 4v5H4', 'M15 4v5h5', 'M9 20v-5H4', 'M15 20v-5h5']),
       back: (s = 12) => svg(s, ['M19 12H5', 'M11 6l-6 6 6 6']),
       tasks: (s = 14) => svg(s, ['M10 6h10', 'M10 12h10', 'M10 18h10', 'M3.5 6l1.5 1.5L7.5 5', 'M3.5 12l1.5 1.5 2.5-2.5', 'M3.5 18l1.5 1.5 2.5-2.5']),
       target: (s = 14) => svg(s, ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M12 12h.01']),
@@ -4667,7 +4670,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * seats the panel registration was handed (`SessionProvider`, `renderSlot`), or null on a host
      * without the session seats — then `onGiveUp` sends the page back to its step timeline.
      */
-    function TicketEmbed({ t, sessionId, embed, onGiveUp }) {
+    function TicketEmbed({ t, sessionId, embed, onGiveUp, fill = false }) {
       const [hold, setHold] = useState(null);
       useEffect(() => {
         const opened = embedSession(embed?.sessions?.() ?? null, sessionId);
@@ -4685,7 +4688,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }
       return h(
         'div',
-        { 'data-dsh-bots-embed': sessionId, style: { display: 'flex', flexDirection: 'column', minHeight: 0, height: 'clamp(320px, 52vh, 560px)', marginTop: 8, paddingTop: 10, borderTop: `1px solid ${C.border1}` } },
+        { 'data-dsh-bots-embed': sessionId, ...(fill ? { 'data-fill': 'true' } : {}), style: { display: 'flex', flexDirection: 'column', minHeight: 0, ...(fill ? { flex: 1, height: 'auto' } : { height: 'clamp(320px, 52vh, 560px)' }), marginTop: 8, paddingTop: 10, borderTop: `1px solid ${C.border1}` } },
         h(embed.SessionProvider, { session: hold.reference }, embed.renderSlot(EMBED_SLOT, {})),
       );
     }
@@ -4698,6 +4701,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      */
     function LiveActivity({ t, v, id, live, env, toast }) {
       const [open, setOpen] = useState(false);
+      // Issue #144: the expanded process view can fill the current window. It is the same card, so
+      // its embedded conversation keeps its hold (and scroll position) while it grows; only the
+      // layout changes, never a remount.
+      const [fill, setFill] = useState(false);
       const [proc, setProc] = useState(null);
       const [failed, setFailed] = useState(false);
       const [loading, setLoading] = useState(false);
@@ -4721,8 +4728,27 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const toggle = () => {
         const next = !open;
         setOpen(next);
+        // Folding the process restores the pre-fill layout too: never leave an invisible fullscreen card.
+        if (!next) setFill(false);
         if (next && !canEmbed) load();
       };
+      // Escape leaves the filled view, like the image lightbox — the entry that opened it stays.
+      useEffect(() => {
+        if (!fill) return undefined;
+        if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+        const onKey = (e) => {
+          if (e.key === 'Escape') {
+            e.stopPropagation?.();
+            setFill(false);
+          }
+        };
+        try {
+          window.addEventListener('keydown', onKey, true);
+        } catch {
+          return undefined;
+        }
+        return () => window.removeEventListener('keydown', onKey, true);
+      }, [fill]);
       const giveUp = (held) => {
         setFallback(held?.reason || 'unavailable');
         load();
@@ -4739,9 +4765,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         proc && proc.truncated ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('taskProcessMore', { n: Math.max(0, Number(proc.count) - items.length) })) : null,
         env?.canOpen?.() && v.sessionId ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-process-open': id, onClick: () => { if (env.openSession?.(v.sessionId) !== true) toast?.(t('openFailed'), 'error'); }, style: { fontSize: TINY, alignSelf: 'flex-start' } }, t('openConversation')) : null,
       );
+      const fillStyle = fill
+        ? { position: 'fixed', inset: 0, zIndex: 1000, margin: 0, maxWidth: 'none', height: '100vh', display: 'flex', flexDirection: 'column', boxSizing: 'border-box', padding: '12px 16px 16px', borderRadius: 0, borderColor: C.border1, background: C.base, overflow: 'hidden' }
+        : { padding: '4px 12px 8px', borderColor: tint(C.ok, 35) };
       return h(
         'div',
-        { className: 'dshb-card', 'data-dsh-bots-ticket-live': id, style: { padding: '4px 12px 8px', borderColor: tint(C.ok, 35) } },
+        { className: `dshb-card${fill ? ' dshb-live-fill' : ''}`, 'data-dsh-bots-ticket-live': id, 'data-dsh-bots-live-fill': fill ? 'true' : undefined, style: fillStyle },
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
@@ -4755,8 +4784,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 { size: 'sm', kind: 'ghost', icon: h('span', { style: { display: 'inline-flex', transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)), onClick: toggle, 'data-dsh-bots-process-toggle': id, 'aria-expanded': open },
                 open ? t('taskProcessHide') : t('taskProcessShow'),
               ),
+          // Issue #144: unfolded, the process can fill the current window (and back again). The entry
+          // sits beside 展开过程; the state is the same card, so the conversation keeps its place.
+          open
+            ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon[fill ? 'collapse' : 'expand'](13), onClick: () => setFill((x) => !x), 'data-dsh-bots-process-fill': id, 'aria-pressed': fill, title: fill ? t('taskProcessExitFill') : t('taskProcessFill') }, fill ? t('taskProcessExitFill') : t('taskProcessFill'))
+            : null,
         ),
-        open ? (canEmbed ? h(TicketEmbed, { t, sessionId: v.sessionId, embed, onGiveUp: giveUp }) : steps) : null,
+        open ? h('div', { 'data-dsh-bots-live-body': fill ? 'fill' : undefined, style: fill ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'auto' } : null }, canEmbed ? h(TicketEmbed, { t, sessionId: v.sessionId, embed, onGiveUp: giveUp, fill }) : steps) : null,
       );
     }
 
@@ -15297,6 +15331,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskWorktreeRemoved: 'Worktree cleaned up (merged).',
         taskProcessShow: 'Show process',
         taskProcessHide: 'Hide process',
+        taskProcessFill: 'Fill window',
+        taskProcessExitFill: 'Exit full window',
         taskProcessEmpty: 'Nothing to show yet.',
         taskProcessFailed: 'Could not read the process.',
         taskProcessMore: 'Earlier {n} steps are not shown.',
@@ -16819,6 +16855,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskWorktreeRemoved: '工作树已清理（已合并）。',
         taskProcessShow: '展开过程',
         taskProcessHide: '收起过程',
+        taskProcessFill: '充满窗口',
+        taskProcessExitFill: '退出充满',
         taskProcessEmpty: '还没有可显示的过程。',
         taskProcessFailed: '暂时无法读取过程。',
         taskProcessMore: '较早的 {n} 步没有显示。',
