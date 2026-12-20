@@ -7,6 +7,17 @@ version is out ([Updates](docs/guide.en.md#updates)).
 
 ## Unreleased
 
+- **Export bot / Import bot can carry its projects, requests and tasks along.** A package used to hold only the
+  bot's config, notes and journal: `tickets` and `needs` were reference data an import never restored, and projects
+  were not in it at all. The export dialog now has an **Include projects, requests and tasks** switch (off by
+  default) that packs the projects, request cards and tasks this bot worked with, with their relations (which project
+  a card is filed under, its number there, which tasks it counts). Picking a package to import shows how many of each
+  it carries and offers an **Import projects, requests and tasks** switch; off, only the bot and its memory come in.
+  Rows keep their ids, an id already here is left as it is and named in the result rather than overwritten, and
+  `projects.json`, `needs.json` and `tickets.json` are each backed up to `.bak-import-<time>` before the first write.
+  An imported task arrives stopped: it does not start on the new machine by itself, and its old Session and worktree
+  do not come along.
+
 - **A request's Reports show the files a task handed over, previewable in the right pane.** The Reports and What was
   delivered sections of a need now show the delivered files as cards, like a task's Reports: click one to preview it
   in the pane beside the page, or open or download it with its own app.

@@ -77,6 +77,7 @@ import { createToolBridge } from './lib/cli-bridge.mjs';
 import { API_KINDS, CODEX_ROUTE, PI_SCOPE, ROUTE_PREFIX, codexAuthFile, createCodexSync, detectLogins, discoverModels, endpointView, keyRefFor, profileFor, readCodexAuth, codexCredential } from './lib/models.mjs';
 import { cleanupTaskWorktree, ensureProjectOnMain, ensureTaskWorktree, worktreeViewOf } from './lib/worktree.mjs';
 import { buildExportPackage, parseImportPackage } from './lib/export-import.mjs';
+import { applyBoard, collectBoard } from './lib/board-transfer.mjs';
 import { hasSession, legacyPackage, legacyScanView, resolveLegacyDir, scanLegacyData, sessionTarget } from './lib/legacy-import.mjs';
 
 /**
@@ -8017,6 +8018,46 @@ export function apply(ctx, config, deps = {}) {
   }
 
   /**
+   * Bring a package's projects, cards and tasks in, beside the bot they came with (issue #143).
+   * The three files are backed up first, so an unwanted import is one copy away from undone; a row
+   * whose id is already here is skipped and named, never overwritten.
+   */
+  function importBoard(pkg, botId, body = {}) {
+    const backups = [];
+    for (const name of ['projects.json', 'needs.json', 'tickets.json']) {
+      const file = join(dir, name);
+      if (!existsSync(file)) continue;
+      const to = `${file}.bak-import-${Date.now()}`;
+      try {
+        copyFileSync(file, to);
+        backups.push(basename(to));
+      } catch (error) {
+        return { ok: false, reason: `could not back up ${name}: ${error?.message ?? error}` };
+      }
+    }
+    let result;
+    try {
+      result = applyBoard({ pkg, botId, sourceBotId: pkg.sourceBotId ?? String(body?.sourceBotId ?? ''), projects, needs, tickets, botExists: (id) => Boolean(store.get(id)) });
+    } catch (error) {
+      return { ok: false, reason: `the board data did not come in: ${error?.message ?? error}`, ...(backups.length ? { backups } : {}) };
+    }
+    // A card's status comes from its tasks: refresh each one that came in so the board shows it.
+    for (const id of result.addedNeeds ?? []) {
+      const card = needs.get(id);
+      if (card && card.botId === botId) refreshNeed(card);
+    }
+    delete result.addedNeeds;
+    // Deliberately no `scheduleWaiting()`: a card brought over waits for nothing here, so it must
+    // not start its work by itself on the importing machine (its tasks come in stopped anyway).
+    const { partial, error, ...done } = result;
+    if (partial) {
+      // Some rows landed before the write failed: say what did come in, not that nothing did.
+      return { ok: false, partial: true, reason: `the board data came in only in part (${error ?? 'a write failed'}): ${done.projects.added} project(s), ${done.needs.added} card(s), ${done.tickets.added} task(s) are here`, ...done, ...(backups.length ? { backups } : {}) };
+    }
+    return { ...done, ...(backups.length ? { backups } : {}) };
+  }
+
+  /**
    * The last scan of an old install, by data directory: `imports/legacy` reuses it instead of reading
    * the whole old sessions tree again for every bot. Bounded in both directions, so a long session does
    * not keep every old roster in memory and a scan the person made long ago is read again rather than
@@ -8564,16 +8605,21 @@ export function apply(ctx, config, deps = {}) {
       post: (body) => importLegacyBots(body),
     },
     // Export one bot's config and memory as a versioned package, and bring one back (Bots 0.29).
+    // `board=1` also carries its projects, cards and tasks (issue #143): the board it worked with.
     export: {
       get: (url) => {
         const ref = String(url.searchParams.get('bot') ?? url.searchParams.get('handle') ?? '');
         const bot = store.find(ref);
         if (!bot) return { ok: false, reason: 'no such bot' };
-        const withTickets = url.searchParams.get('tickets') === '1';
-        const withNeeds = url.searchParams.get('needs') === '1';
+        const withBoard = url.searchParams.get('board') === '1';
+        // The older per-kind switches stay for a panel from before 0.27.4.
+        const withTickets = withBoard || url.searchParams.get('tickets') === '1';
+        const withNeeds = withBoard || url.searchParams.get('needs') === '1';
+        const board = withBoard ? collectBoard({ botId: bot.id, tickets, needs, projects }) : null;
         return buildExportPackage(bot, memory.notes(bot.id), memory.journal({ bot: bot.id, limit: 20_000 }), {
-          ...(withTickets ? { tickets: tickets.list().filter((t) => t.botId === bot.id) } : {}),
-          ...(withNeeds ? { needs: needs.list().filter((n) => n.botId === bot.id) } : {}),
+          ...(board ? { sourceBotId: bot.id, projects: board.projects, needs: board.needs, tickets: board.tickets } : {}),
+          ...(!board && withTickets ? { tickets: tickets.list().filter((t) => t.botId === bot.id) } : {}),
+          ...(!board && withNeeds ? { needs: needs.list().filter((n) => n.botId === bot.id) } : {}),
         });
       },
     },
@@ -8630,7 +8676,37 @@ export function apply(ctx, config, deps = {}) {
         }
         const added = importMemory(bot.id, pkg, { replace: strategy === 'overwrite' && Boolean(existing) });
         staleMemory();
-        return { ok: true, bot: publicBot(bot), strategy: strategy || 'new', ...added, ...(backup ? { backup: basename(backup) } : {}) };
+        // Its projects, cards and tasks, when the person asked for them (issue #143). Each file is
+        // backed up first, and a row already here is skipped rather than written over: the answer
+        // says how many of each came in and which were left alone. `board: false` brings the bot
+        // alone, even when the package carries more.
+        const withBoard = body?.board !== false;
+        const board = withBoard && (pkg.projects || pkg.needs || pkg.tickets) ? importBoard(pkg, bot.id, body) : null;
+        // The board failed after the bot itself landed: say so plainly rather than "the import failed",
+        // since the bot and its memory are here and only its projects, cards and tasks are not. A run
+        // that stopped halfway carries `partial` and the rows that did land, so a caller can see what
+        // is here without parsing the reason.
+        if (board && board.ok === false) {
+          return {
+            ok: false,
+            code: 'board-failed',
+            reason: board.reason,
+            ...(board.partial ? { partial: true, projects: board.projects, needs: board.needs, tickets: board.tickets } : {}),
+            ...(board.backups ? { backups: board.backups } : {}),
+            bot: publicBot(bot),
+            botImported: true,
+            strategy: strategy || 'new',
+            ...added,
+          };
+        }
+        return {
+          ok: true,
+          bot: publicBot(bot),
+          strategy: strategy || 'new',
+          ...added,
+          ...(backup ? { backup: basename(backup) } : {}),
+          ...(board ? { board } : {}),
+        };
       },
     },
     primary: { post: (body) => ({ ok: store.setPrimary(String(body.id ?? '')) }) },
@@ -9427,7 +9503,7 @@ export function apply(ctx, config, deps = {}) {
 
   /** For tests: which per-Session records this process still keeps for `sessionId`. */
   const tracked = (sessionId) => ({ trigger: trigger.has(sessionId), answered: answered.has(sessionId), turn: turnState.has(sessionId), delivered: deliveredIds.has(sessionId), history: historyRead.has(sessionId) });
-  return { mobile, store, discussions, library, state, deliver, install, reconcile, installed, routes, needs, prApprovals, channels, memory, ledger, topics, settings, newTopic, dream, sweep, serveDelivered, serveReferenced, userSend: async (...a) => (await userSend(...a)).sessionId, panelSend: userSend, openTasks, codexSync, finishTask, tickets, slots, pump, botOfSession, request, ticketView, ticketUpkeep, watch, startup, recoverTickets, tracked, migrateTeams };
+  return { mobile, store, discussions, library, state, deliver, install, reconcile, installed, routes, needs, projects, prApprovals, channels, memory, ledger, topics, settings, newTopic, dream, sweep, serveDelivered, serveReferenced, userSend: async (...a) => (await userSend(...a)).sessionId, panelSend: userSend, openTasks, codexSync, finishTask, tickets, slots, pump, botOfSession, request, ticketView, ticketUpkeep, watch, startup, recoverTickets, tracked, migrateTeams };
 }
 
 function serveAvatar(dir, req, res) {

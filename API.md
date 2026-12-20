@@ -175,12 +175,13 @@ keeps the stored value.
 ### Export and import
 
 One bot travels as a versioned JSON package: its config (a field whitelist — no keys, tokens, apps, home session or
-id) plus its own notes and journal. Tasks and request cards may be included with a switch, off by default.
+id) plus its own notes and journal. The board it worked with — its projects, request cards and tasks, with their
+relations — may be included with a switch, off by default (issue #143).
 
 | Method | Path | Body / query | Answer |
 |---|---|---|---|
-| GET | `export` | `?bot=<id \| @handle \| handle>` (or `?handle=`), `&tickets=1&needs=1` (optional) | `{ version, kind, exportedAt, bot, notes, journal, tickets?, needs? }`, or `{ ok: false, reason }` |
-| POST | `import` | `{ pkg, strategy? }` (`strategy`: `merge`, `overwrite` or `copy` when the handle is taken) | `{ ok, bot, strategy, notes, journal, backup }`, or `{ ok: false, reason, code? }` |
+| GET | `export` | `?bot=<id \| @handle \| handle>` (or `?handle=`), `&board=1` (optional; the older `&tickets=1&needs=1` still works) | `{ version, kind, exportedAt, bot, sourceBotId?, notes, journal, projects?, needs?, tickets? }`, or `{ ok: false, reason }` |
+| POST | `import` | `{ pkg, strategy?, board? }` (`strategy`: `merge`, `overwrite` or `copy` when the handle is taken; `board: false` brings the bot alone even when the package carries more) | `{ ok, bot, strategy, notes, journal, backup?, board? }`, or `{ ok: false, reason, code? }` |
 
 `version` is 1; an import refuses a version it does not know and changes nothing. A field whose name looks like a
 credential (including compound ones like `appSecret` or `x-api-key`) is dropped at every depth, and any string that
@@ -191,10 +192,25 @@ local bot and its local notes, `overwrite` replaces the fields and the notes, `c
 handle and notes of its own. Notes whose text is already present are skipped (imported notes get fresh ids); the text and
 `until` of the ones that are new are kept, and journal lines are matched by title and summary. An import never
 replaces the dispatcher already here with another bot. `bots.json` is copied to
-`bots.json.bak-import-<time>` before anything is written. Tasks and cards in a package stay in it as a reference;
-they are not restored. App connections and skills linked to local folders name things the importing machine may not
-have; they are carried but not created there, and a picture avatar becomes initials. The panel offers all of this
-under Settings → **Export / import**.
+`bots.json.bak-import-<time>` before anything is written. App connections and skills linked to local folders name
+things the importing machine may not have; they are carried but not created there, and a picture avatar becomes
+initials. The panel offers all of this from the Bots rail's dispatcher group menu (「导出 bot…」/「导入 bot…」).
+
+**The board** (`projects`, `needs`, `tickets`, `lib/board-transfer.mjs`). With `board=1` the package carries the
+projects the bot's cards are filed under, those cards and the bot's tasks, each with its id, so a card still names its
+project and its tasks and a task still names its card. Rows keep what can travel: a task's `sessionId` (its
+conversation stayed on the other install), its `worktree`, its parked messages and every Thread key are dropped, and a
+task that was open arrives ended `stopped` with `error` saying so — it never starts by itself on the importing
+machine. `sourceBotId` names the bot those rows were, so they come in as the bot they arrive with; a task of another
+bot does not come in (its card then lists only the tasks that did), and a sub-task whose parent did not come in loses
+its `parentId`. `import` answers `board: { projects: { added, skipped }, needs: { added, skipped }, tickets: { added, skipped }, conflicts: string[], backups?: string[] }`.
+A row whose id is already here is **skipped and named in `conflicts`**, never overwritten, so importing the same
+package twice writes nothing; a project whose key another project here holds stays out and its cards come in unfiled.
+`projects.json`, `needs.json` and `tickets.json` are each copied to `<file>.bak-import-<time>` before the first write.
+The panel shows what a chosen file carries and turns the board off when the package has none. A write that fails
+outside a single row (a read-only data folder, a full disk) answers `{ ok: false, code: 'board-failed', partial: true,
+reason, projects, needs, tickets, backups? }`: what did land is named, so the panel says "only part of it came in"
+rather than "nothing came in".
 
 ### Import from an older installation
 

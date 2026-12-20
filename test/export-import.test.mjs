@@ -258,3 +258,144 @@ test('a note with repeated whitespace is not inserted twice when the same packag
   assert.equal(notes[0].text, 'line one line two');
   assert.equal(notes[0].until, '2030-01-01');
 });
+
+// --- issue #143: projects, cards and tasks travel with the bot when asked for ------------------
+
+/** A source install with one bot, a project, a card filed under it and a task that card counts. */
+async function boardSource() {
+  const src = boot();
+  const made = await src.api.request('POST', '/__dsh_bots/save', { bot: { name: 'Board Scout', handle: 'board-scout' } });
+  assert.equal(made.ok, true, made.reason);
+  const botId = made.bot.id;
+  const project = (await src.api.request('POST', '/__dsh_bots/projects/save', { project: { name: 'One-person company', key: 'OPC', brief: 'Ship weekly.' } })).project;
+  const filed = await src.api.request('POST', '/__dsh_bots/needs/create', { title: 'Competitor pricing', description: 'Q3 vs Q2', projectId: project.id, start: false });
+  assert.equal(filed.ok, true, filed.reason);
+  const card = src.api.needs.get(filed.id);
+  assert.ok(card, 'the card was filed');
+  const task = src.api.tickets.create({ title: 'Compare pricing', text: 'Compare Q3 pricing', botId, projectId: project.id });
+  src.api.needs.addTicket(card.id, task.id, []);
+  return { src, botId, project, card, task };
+}
+
+test('#143: export without the board carries the bot alone, as before', async () => {
+  const { src } = await boardSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=board-scout');
+  assert.equal(pkg.bot.handle, 'board-scout');
+  assert.equal(pkg.projects, undefined, 'no projects unless asked for');
+  assert.equal(pkg.needs, undefined);
+  assert.equal(pkg.tickets, undefined);
+  assert.equal(pkg.sourceBotId, undefined, 'no bot id either');
+});
+
+test('#143: export?board=1 carries the project, the card and its task', async () => {
+  const { src, project, card, task } = await boardSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=board-scout&board=1');
+  assert.deepEqual(pkg.projects.map((p) => p.key), ['OPC']);
+  assert.deepEqual(pkg.needs.map((n) => n.id), [card.id]);
+  assert.deepEqual(pkg.tickets.map((t) => t.id), [task.id]);
+  assert.equal(pkg.sourceBotId, src.api.store.find('board-scout').id, 'the package says which bot its rows were');
+  // What cannot travel is not in it.
+  const [row] = pkg.tickets;
+  assert.equal(row.sessionId, undefined, 'no Session of the other install');
+  assert.equal(row.worktree, undefined);
+  assert.equal(row.threads, undefined, 'no Threads of the other install');
+  assert.equal(pkg.needs[0].origin?.threadKey, undefined);
+});
+
+test('#143: importing with the board brings the project, card and task back, related and not running', async () => {
+  const { src, project, card, task } = await boardSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=board-scout&board=1');
+  const dst = boot();
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.board.projects.added, 1);
+  assert.equal(res.board.needs.added, 1);
+  assert.equal(res.board.tickets.added, 1);
+  assert.deepEqual(res.board.conflicts, []);
+  const bot = dst.api.store.find('board-scout');
+
+  const importedProject = dst.api.projects.get(project.id);
+  assert.equal(importedProject.key, 'OPC');
+  assert.equal(importedProject.brief, 'Ship weekly.');
+  const importedCard = dst.api.needs.get(card.id);
+  assert.equal(importedCard.title, 'Competitor pricing');
+  assert.equal(importedCard.projectId, project.id, 'the card is still filed under its project');
+  assert.equal(importedCard.number, card.number);
+  assert.deepEqual(importedCard.tickets, [task.id], 'the card still counts its task');
+  assert.equal(importedCard.botId, bot.id, 'its rows belong to the bot that came in');
+  const importedTask = dst.api.tickets.get(task.id);
+  assert.equal(importedTask.botId, bot.id);
+  assert.equal(importedTask.projectId, project.id);
+  assert.equal(importedTask.ended?.outcome, 'stopped', 'it does not run where it was never asked for');
+  // The board shows the card as its tasks say, and the panel's own views find it.
+  const board = await dst.api.request('GET', '/__dsh_bots/needs?project=' + encodeURIComponent(project.id));
+  assert.deepEqual(board.items.map((n) => n.id), [card.id]);
+  assert.equal(board.items[0].ref, 'OPC-1', 'its board reference came over');
+});
+
+test('#143: importing with board: false brings the bot alone and leaves the board untouched', async () => {
+  const { src } = await boardSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=board-scout&board=1');
+  const dst = boot();
+  const before = dst.api.projects.list().length;
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg, board: false });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.board, undefined, 'nothing of the board was looked at');
+  assert.equal(dst.api.projects.list().length, before, 'no project came in');
+  assert.deepEqual(dst.api.needs.list(), []);
+  assert.deepEqual(dst.api.tickets.list(), []);
+});
+
+test('#143: importing the same board twice skips what is here and says which rows it left alone', async () => {
+  const { src } = await boardSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=board-scout&board=1');
+  const dst = boot();
+  assert.equal((await dst.api.request('POST', '/__dsh_bots/import', { pkg })).ok, true);
+  const again = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge' });
+  assert.equal(again.ok, true, again.reason);
+  assert.deepEqual([again.board.projects.added, again.board.needs.added, again.board.tickets.added], [0, 0, 0], 'nothing is written twice');
+  assert.deepEqual([again.board.projects.skipped, again.board.needs.skipped, again.board.tickets.skipped], [1, 1, 1]);
+  assert.equal(again.board.conflicts.length, 3, 'the answer names them');
+  assert.ok(again.board.backups.length >= 1, 'the board files were backed up before the write');
+});
+
+test('#143: a task brought over is not started by the queue', async () => {
+  const { src, task } = await boardSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=board-scout&board=1');
+  const dst = boot();
+  assert.equal((await dst.api.request('POST', '/__dsh_bots/import', { pkg })).ok, true);
+  const imported = dst.api.tickets.get(task.id);
+  assert.ok(imported.ended, 'it ends as stopped, so the pump skips it');
+  assert.equal(imported.startedAt, undefined, 'it never started here');
+  assert.deepEqual(dst.api.tickets.open(), [], 'nothing is queued');
+});
+
+test('#143: a board that fails halfway answers partial with the rows that did land', async () => {
+  const { src } = await boardSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=board-scout&board=1');
+  const dst = boot();
+  // The cards file blows up outside a single row (a read-only data folder, a full disk).
+  const had = dst.api.needs.has;
+  dst.api.needs.has = () => {
+    throw new Error('EACCES: permission denied');
+  };
+  try {
+    const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg });
+    assert.equal(res.ok, false, 'the import says it did not finish');
+    assert.equal(res.code, 'board-failed');
+    assert.equal(res.partial, true, 'and that it came in only in part');
+    assert.equal(res.botImported, true, 'the bot itself is here');
+    assert.equal(res.projects.added, 1, 'what did land is reported as data, not only in the reason');
+    assert.equal(res.needs.added, 0);
+    assert.match(res.reason, /only in part/);
+    assert.ok(dst.api.store.find('board-scout'), 'the bot is really here');
+    assert.equal(dst.api.projects.list().length, 1, 'and so is the project that landed');
+  } finally {
+    dst.api.needs.has = had;
+  }
+});
+
+test('#143: a package carrying more board rows than the cap is refused whole', () => {
+  const tooMany = Array.from({ length: 5001 }, (_, i) => ({ id: `t${i}`, botId: 'b' }));
+  assert.throws(() => parseImportPackage({ version: 1, kind: 'dsh-bots-bot', bot: { name: 'X', handle: 'x' }, tickets: tooMany }), /more than 5000/);
+});

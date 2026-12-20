@@ -3507,7 +3507,7 @@ test('issue #119: the dispatcher group header menu carries export / import, and 
     assert.equal(exportBtn().props.disabled, true, 'no bot chosen, no export');
     findAll(v.tree, (n) => n.props['data-dsh-bots-export-bot'])[0].props.onChange({ target: { value: 'bot-b' } });
     await v.rerender(1);
-    click(v.tree, 'data-dsh-bots-export-tickets');
+    click(v.tree, 'data-dsh-bots-export-board');
     await v.rerender(1);
     const plain = globalThis.fetch;
     const gets = [];
@@ -3526,7 +3526,7 @@ test('issue #119: the dispatcher group header menu carries export / import, and 
       exportBtn().props.onClick();
       await flush();
       await flush();
-      assert.deepEqual(gets, ['/__dsh_bots/export?bot=bot-b&tickets=1']);
+      assert.deepEqual(gets, ['/__dsh_bots/export?bot=bot-b&board=1']);
       assert.deepEqual(clicked, ['bot-b-bot.json']);
     } finally {
       globalThis.fetch = plain;
@@ -3558,6 +3558,191 @@ test('issue #119: the dispatcher group header menu also opens the import dialog 
     await flush();
     await flush();
     assert.deepEqual(v.posts.find((p) => p.path.endsWith('/import')).body, { pkg, strategy: 'copy' });
+    v.hooks.runCleanups();
+  });
+});
+
+test('issue #143: the export dialog asks whether to take the board, and says so in the request', async () => {
+  await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
+    const v = await mountPanel();
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Export bot'))[0].props.onClick();
+    await v.rerender(3);
+    const text = collect(v.tree).join(' ');
+    assert.match(text, /Include projects, requests and tasks/, 'the switch is there');
+    assert.match(text, /Off by default/, 'and says it is off unless asked for');
+    const boardSwitch = () => findAll(v.tree, (n) => n.props['data-dsh-bots-export-board'])[0];
+    assert.equal(boardSwitch().props['aria-checked'], false, 'off by default');
+    findAll(v.tree, (n) => n.props['data-dsh-bots-export-bot'])[0].props.onChange({ target: { value: 'bot-b' } });
+    await v.rerender(1);
+    const plain = globalThis.fetch;
+    const gets = [];
+    globalThis.fetch = async (url, init) => {
+      const path = String(url);
+      if (path.startsWith('/__dsh_bots/export?')) { gets.push(path); return { ok: true, json: async () => ({ ok: true, bot: { handle: 'bot-b', name: 'Bob' } }) }; }
+      return plain(url, init);
+    };
+    const savedDoc = globalThis.document;
+    const savedUrl = { create: URL.createObjectURL, revoke: URL.revokeObjectURL };
+    globalThis.document = { createElement: () => ({ click() {}, remove() {} }), body: { appendChild() {} } };
+    URL.createObjectURL = () => 'blob:export';
+    URL.revokeObjectURL = () => {};
+    try {
+      findAll(v.tree, (n) => n.props['data-dsh-bots-export'])[0].props.onClick();
+      await flush();
+      await flush();
+      assert.deepEqual(gets, ['/__dsh_bots/export?bot=bot-b'], 'the bot alone when the switch is off');
+      click(v.tree, 'data-dsh-bots-export-board');
+      await v.rerender(1);
+      assert.equal(boardSwitch().props['aria-checked'], true);
+      findAll(v.tree, (n) => n.props['data-dsh-bots-export'])[0].props.onClick();
+      await flush();
+      await flush();
+      assert.equal(gets[1], '/__dsh_bots/export?bot=bot-b&board=1', 'the board when it is on');
+    } finally {
+      globalThis.fetch = plain;
+      if (savedDoc === undefined) delete globalThis.document; else globalThis.document = savedDoc;
+      URL.createObjectURL = savedUrl.create;
+      URL.revokeObjectURL = savedUrl.revoke;
+    }
+    v.hooks.runCleanups();
+  });
+});
+
+test('issue #143: choosing a package shows what it carries, and the board switch decides what goes in', async () => {
+  await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
+    const v = await mountPanel();
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Import bot'))[0].props.onClick();
+    await v.rerender(3);
+    const pkg = {
+      v: 1, bot: { handle: 'newbie', name: 'Newbie' },
+      projects: [{ id: 'pjaaaaaaaa', key: 'OPC', name: 'One-person company' }],
+      needs: [{ id: 'naaaaaaaa', title: 'A card' }],
+      tickets: [{ id: 'taaaaaaaa', title: 'A task', botId: 'bot-x' }],
+    };
+    const file = { name: 'newbie-bot.json', text: async () => JSON.stringify(pkg) };
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import-file'])[0].props.onChange({ target: { files: [file] } });
+    await v.rerender(1);
+    await flush();
+    await v.rerender(1);
+    const text = collect(v.tree).join(' ');
+    assert.match(text, /1 project\(s\), 1 request card\(s\) and 1 task\(s\)/, 'the counts are shown before anything is written');
+    const boardSwitch = () => findAll(v.tree, (n) => n.props['data-dsh-bots-import-board'])[0];
+    assert.equal(boardSwitch().props['aria-checked'], true, 'on by default when the package carries a board');
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
+    await flush();
+    await flush();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/import')).body, { pkg, strategy: 'merge' }, 'the board comes in when the switch is on');
+
+    // Turned off: the import says so, and the bot alone comes in.
+    v.posts.length = 0;
+    // The import closes the dialog: open it again, as the person would.
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Import bot'))[0].props.onClick();
+    await v.rerender(3);
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import-file'])[0].props.onChange({ target: { files: [file] } });
+    await v.rerender(1);
+    await flush();
+    await v.rerender(1);
+    click(v.tree, 'data-dsh-bots-import-board');
+    await v.rerender(1);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-board'])[0].props['aria-checked'], false);
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
+    await flush();
+    await flush();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/import')).body, { pkg, strategy: 'merge', board: false });
+    v.hooks.runCleanups();
+  });
+});
+
+test('issue #143: a package with nothing of the board says so, and imports the bot alone', async () => {
+  await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
+    const v = await mountPanel();
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Import bot'))[0].props.onClick();
+    await v.rerender(3);
+    const pkg = { v: 1, bot: { handle: 'plain', name: 'Plain' } };
+    const file = { name: 'plain-bot.json', text: async () => JSON.stringify(pkg) };
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import-file'])[0].props.onChange({ target: { files: [file] } });
+    await v.rerender(1);
+    await flush();
+    await v.rerender(1);
+    assert.match(collect(v.tree).join(' '), /carries no projects, requests or tasks/, 'it says the package has none');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-board']).length, 0, 'and offers no switch for them');
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
+    await flush();
+    await flush();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/import')).body, { pkg, strategy: 'merge' });
+    v.hooks.runCleanups();
+  });
+});
+
+test('issue #143: choosing a different package resets the board switch instead of carrying the last choice', async () => {
+  await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
+    const v = await mountPanel();
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Import bot'))[0].props.onClick();
+    await v.rerender(3);
+    const plain = { v: 1, bot: { handle: 'plain', name: 'Plain' } };
+    const withBoard = { v: 1, bot: { handle: 'boarded', name: 'Boarded' }, needs: [{ id: 'nboarded1', title: 'A card' }] };
+    const pick = async (pkg) => {
+      const file = { name: `${pkg.bot.handle}-bot.json`, text: async () => JSON.stringify(pkg) };
+      findAll(v.tree, (n) => n.props['data-dsh-bots-import-file'])[0].props.onChange({ target: { files: [file] } });
+      await v.rerender(1);
+      await flush();
+      await v.rerender(1);
+    };
+    // A package with no board turns the switch off; a package with one must turn it back on.
+    await pick(plain);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-board']).length, 0);
+    await pick(withBoard);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-import-board'])[0].props['aria-checked'], true, 'a package with a board comes in with it');
+    findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
+    await flush();
+    await flush();
+    assert.deepEqual(v.posts.find((p) => p.path.endsWith('/import')).body, { pkg: withBoard, strategy: 'merge' }, 'the board is not dropped silently');
+    v.hooks.runCleanups();
+  });
+});
+
+test('issue #143: rows already here are reported in a toast, not silently skipped', async () => {
+  await withRoster([BOTS[0], { ...BOTS[1], team: 'opc' }, BOTS[2]], async () => {
+    const v = await mountPanel();
+    click(v.tree, 'data-dsh-bots-desk-menu');
+    await v.rerender(1);
+    findAll(v.tree, (n) => n.props.role === 'menuitem' && collect(n).join(' ').includes('Import bot'))[0].props.onClick();
+    await v.rerender(3);
+    const pkg = { v: 1, bot: { handle: 'dup', name: 'Dup' }, needs: [{ id: 'ndup00001', title: 'Here already' }] };
+    const file = { name: 'dup-bot.json', text: async () => JSON.stringify(pkg) };
+    const plain = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      if (String(url).endsWith('/__dsh_bots/import')) {
+        return { ok: true, json: async () => ({ ok: true, bot: { id: 'bot-dup', name: 'Dup' }, board: { projects: { added: 0, skipped: 0 }, needs: { added: 0, skipped: 1 }, tickets: { added: 0, skipped: 0 }, conflicts: ['ndup00001'] } }) };
+      }
+      return plain(url, init);
+    };
+    try {
+      findAll(v.tree, (n) => n.props['data-dsh-bots-import-file'])[0].props.onChange({ target: { files: [file] } });
+      await v.rerender(1);
+      await flush();
+      await v.rerender(1);
+      findAll(v.tree, (n) => n.props['data-dsh-bots-import'])[0].props.onClick();
+      await flush();
+      await flush();
+      await v.rerender(1);
+      const toast = findAll(v.tree, (n) => n.props['data-dsh-bots-toast']);
+      assert.equal(toast.length, 1, 'the person is told');
+      assert.match(collect(toast[0]).join(' '), /already here and were left as they are/, 'and what was left alone');
+      assert.match(collect(toast[0]).join(' '), /ndup00001/);
+    } finally {
+      globalThis.fetch = plain;
+    }
     v.hooks.runCleanups();
   });
 });
