@@ -399,3 +399,216 @@ test('#143: a package carrying more board rows than the cap is refused whole', (
   const tooMany = Array.from({ length: 5001 }, (_, i) => ({ id: `t${i}`, botId: 'b' }));
   assert.throws(() => parseImportPackage({ version: 1, kind: 'dsh-bots-bot', bot: { name: 'X', handle: 'x' }, tickets: tooMany }), /more than 5000/);
 });
+
+// --- issue #149: every kind of data is chosen on its own ----------------------------------------
+
+/** A source install with a bot, a project, a card, a task, a connector, a team and shared notes. */
+async function fullSource() {
+  const src = boot();
+  const made = await src.api.request('POST', '/__dsh_bots/save', { bot: { name: 'Full Scout', handle: 'full-scout' } });
+  assert.equal(made.ok, true, made.reason);
+  const botId = made.bot.id;
+  const project = (await src.api.request('POST', '/__dsh_bots/projects/save', { project: { name: 'One-person company', key: 'OPC', brief: 'Ship weekly.' } })).project;
+  const filed = await src.api.request('POST', '/__dsh_bots/needs/create', { title: 'Competitor pricing', projectId: project.id, start: false });
+  const card = src.api.needs.get(filed.id);
+  const task = src.api.tickets.create({ title: 'Compare pricing', text: 'Compare Q3 pricing', botId, projectId: project.id });
+  src.api.needs.addTicket(card.id, task.id, []);
+  // A connector of the team, with a key that must not travel.
+  const app = src.api.library.save({ template: 'github-issues', name: 'GitHub', serverName: 'github', values: { token: 'ghp_secretvalue' } });
+  const linked = await src.api.request('POST', '/__dsh_bots/apps/connect', { botId, appId: app.id });
+  assert.equal(linked.ok, true, linked.reason);
+  // A team of the person's own, with the notes the team and the squad read.
+  const team = (await src.api.request('POST', '/__dsh_bots/teams/create', { name: 'My team', tagline: 'Ours', members: [botId] })).team;
+  assert.ok(team?.id, 'the team was made');
+  src.api.memory.put('team', { text: 'The user prefers dark mode.', kind: 'preference' });
+  src.api.memory.put(`squad:${team.id}`, { text: 'We review each other’s code.', kind: 'procedure' });
+  src.api.memory.put(project.id, { text: 'The shop opens in March.', kind: 'fact' });
+  return { src, botId, project, card, task, app, team };
+}
+
+test('#149: an export without a switch carries the bot alone', async () => {
+  const { src } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout');
+  assert.equal(pkg.bot.handle, 'full-scout');
+  for (const key of ['projects', 'needs', 'tickets', 'connectors', 'teamNotes', 'squadNotes', 'projectNotes', 'teamMeta']) {
+    assert.equal(pkg[key], undefined, `${key} is not in the package unless it is asked for`);
+  }
+});
+
+test('#149: an export carries each kind that is asked for, and no key with it', async () => {
+  const { src, project, card, task, team } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&projects=1&needs=1&tickets=1&connectors=1&memory=1');
+  assert.deepEqual(pkg.projects.map((p) => p.key), ['OPC']);
+  assert.deepEqual(pkg.needs.map((n) => n.id), [card.id]);
+  assert.deepEqual(pkg.tickets.map((t) => t.id), [task.id]);
+  assert.equal(pkg.connectors.length, 1);
+  assert.equal(pkg.connectors[0].template, 'github-issues');
+  assert.equal(pkg.teamNotes.length, 1);
+  assert.match(pkg.teamNotes[0].text, /dark mode/);
+  assert.equal(pkg.squadNotes[team.id].length, 1, 'the notes of the bot’s own squad travel');
+  assert.ok(pkg.projectNotes[project.id], 'what the project knows travels with the project');
+  assert.equal(pkg.teamMeta.id, team.id, 'the team of the person’s own travels');
+  assert.ok(!JSON.stringify(pkg).includes('ghp_secretvalue'), 'no key travels');
+  // Only what was asked for: the projects alone.
+  const some = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&projects=1');
+  assert.deepEqual(some.projects.map((p) => p.key), ['OPC']);
+  assert.equal(some.needs, undefined, 'the cards are not in it');
+  assert.equal(some.connectors, undefined);
+});
+
+test('#149: importing with the connectors brings them, and the bot is pointed at the one here', async () => {
+  const { src } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&connectors=1');
+  const dst = boot();
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { connectors: true } });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.connectors.added, 1);
+  const app = dst.api.library.list().find((a) => a.serverName === 'github');
+  assert.ok(app, 'the connector is here');
+  assert.deepEqual(app.values, {}, 'it comes without its keys: the person fills them in');
+  const bot = dst.api.store.find('full-scout');
+  assert.deepEqual(bot.connections.map((c) => c.app), [app.id], 'the bot works through the connector here');
+});
+
+test('#149: importing the connectors twice reuses the one that is here', async () => {
+  const { src } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&connectors=1');
+  const dst = boot();
+  await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { connectors: true } });
+  const again = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge', data: { connectors: true } });
+  assert.equal(again.ok, true, again.reason);
+  assert.equal(again.connectors.added, 0, 'no second copy of the same connector');
+  assert.equal(again.connectors.reused, 1);
+  assert.equal(dst.api.library.list().filter((a) => a.serverName === 'github').length, 1);
+  // The file the connectors live in is backed up before it is written to.
+  assert.ok((again.backups ?? []).some((f) => f.startsWith('apps.json.bak-import-')), 'apps.json is backed up');
+});
+
+test('#149: the team’s notes and its squad’s come in when they are asked for', async () => {
+  const { src, team } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&memory=1');
+  const dst = boot();
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { memory: true } });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.shared.team.added, 1);
+  assert.equal(dst.api.memory.notes('team').length, 1);
+  assert.match(dst.api.memory.notes('team')[0].text, /dark mode/);
+  assert.equal(res.shared.squads[team.id].added, 1, 'the notes of the squad come in');
+  assert.equal(dst.api.memory.notes(`squad:${team.id}`).length, 1);
+  // The team of the person's own is made again, so the bot keeps its place in it.
+  const bot = dst.api.store.find('full-scout');
+  assert.equal(bot.team, team.id);
+  assert.ok(dst.api.settings.get().teams[team.id], 'the team is here again');
+  assert.equal(dst.api.settings.get().teams[team.id].name, 'My team');
+});
+
+test('#149: the first import files a project’s notes, once the project itself is here', async () => {
+  const { src, project } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&projects=1&needs=1&tickets=1&memory=1');
+  const dst = boot();
+  assert.equal(dst.api.projects.get(project.id), undefined, 'the project is not here yet');
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { projects: true, needs: true, tickets: true, memory: true } });
+  assert.equal(res.ok, true, res.reason);
+  assert.ok(dst.api.projects.get(project.id), 'the project came in');
+  assert.equal(res.shared.projects[project.id].added, 1, 'its notes are filed on the first import');
+  assert.equal(dst.api.memory.notes(project.id).length, 1);
+  assert.match(dst.api.memory.notes(project.id)[0].text, /March/);
+});
+
+test('#149: a kind that is not asked for does not touch what is here', async () => {
+  const { src } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&projects=1&needs=1&tickets=1&memory=1');
+  const dst = boot();
+  // The target has a project and a team note of its own.
+  const local = (await dst.api.request('POST', '/__dsh_bots/projects/save', { project: { name: 'Local work', key: 'LCL' } })).project;
+  dst.api.memory.put('team', { text: 'The local team knows this.', kind: 'fact' });
+  const before = dst.api.projects.list().length;
+
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { needs: true } });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(dst.api.projects.list().length, before, 'no project came in');
+  assert.equal(dst.api.projects.get(local.id).name, 'Local work', 'the local project is left as it is');
+  assert.equal(dst.api.memory.notes('team').length, 1, 'the team’s notes are left as they are');
+  assert.match(dst.api.memory.notes('team')[0].text, /local team knows/);
+  // The card came in, but it points at no project: the project did not travel.
+  const card = dst.api.needs.list().find((n) => n.title === 'Competitor pricing');
+  assert.ok(card, 'the card came in');
+  assert.equal(card.projectId, undefined, 'it points at no project rather than one that is not here');
+});
+
+test('#149: a row that is already here is left alone and named, never overwritten', async () => {
+  const { src } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&projects=1&needs=1&tickets=1');
+  const dst = boot();
+  const first = await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { projects: true, needs: true, tickets: true } });
+  assert.equal(first.ok, true, first.reason);
+  assert.equal(first.board.projects.added, 1);
+  const project = dst.api.projects.list()[0];
+  dst.api.projects.update(project.id, { brief: 'Changed here.' });
+
+  const again = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge', data: { projects: true, needs: true, tickets: true } });
+  assert.equal(again.ok, true, again.reason);
+  assert.equal(again.board.projects.added, 0);
+  assert.equal(again.board.projects.skipped, 1, 'the row that is here is counted as left alone');
+  assert.ok(again.board.conflicts.length >= 1, 'and it is named');
+  assert.equal(dst.api.projects.get(project.id).brief, 'Changed here.', 'the local project is left as it is');
+});
+
+test('#149: with overwrite the package’s row wins, with merge the local row is filled in', async () => {
+  const { src } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&projects=1&needs=1&tickets=1');
+  const dst = boot();
+  await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { projects: true, needs: true, tickets: true } });
+  const project = dst.api.projects.list()[0];
+  dst.api.projects.update(project.id, { brief: '' });
+
+  const merged = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge', conflict: 'merge', data: { projects: true, needs: true, tickets: true } });
+  assert.equal(merged.ok, true, merged.reason);
+  assert.equal(merged.board.projects.merged, 1, 'the row that is here was filled in, not written twice');
+  assert.equal(dst.api.projects.get(project.id).brief, 'Ship weekly.', 'what it lacked is filled in');
+  assert.equal(dst.api.projects.get(project.id).name, 'One-person company', 'what it had stays');
+
+  dst.api.projects.update(project.id, { brief: 'Changed here.' });
+  const overwritten = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge', conflict: 'overwrite', data: { projects: true, needs: true, tickets: true } });
+  assert.equal(overwritten.ok, true, overwritten.reason);
+  assert.equal(overwritten.board.projects.merged, 1);
+  assert.equal(dst.api.projects.get(project.id).brief, 'Ship weekly.', 'the package wins');
+});
+
+test('#149: a note that is here is left alone, taken over or filled in, as the person chose', async () => {
+  const { src } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&memory=1');
+  const dst = boot();
+  dst.api.memory.put('team', { text: 'The user prefers dark mode.', kind: 'preference' });
+  const skipped = await dst.api.request('POST', '/__dsh_bots/import', { pkg, data: { memory: true } });
+  assert.equal(skipped.ok, true, skipped.reason);
+  assert.equal(skipped.shared.team.added, 0, 'the same note is not written twice');
+  assert.equal(skipped.shared.team.skipped, 1);
+  assert.equal(dst.api.memory.notes('team').length, 1);
+
+  const overwritten = await dst.api.request('POST', '/__dsh_bots/import', { pkg, strategy: 'merge', conflict: 'overwrite', data: { memory: true } });
+  assert.equal(overwritten.ok, true, overwritten.reason);
+  assert.equal(overwritten.shared.team.merged, 1, 'the note was taken over');
+  assert.equal(dst.api.memory.notes('team').length, 1);
+});
+
+test('#149: a bot whose team is not here says so instead of joining a team that is not', async () => {
+  const { src, team } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout');
+  const dst = boot();
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg });
+  assert.equal(res.ok, true, res.reason);
+  assert.ok(res.warnings?.some((w) => w.includes(team.id)), 'the team that did not travel is named');
+  assert.equal(dst.api.store.find('full-scout').team, undefined, 'the bot joined no team');
+});
+
+test('#149: an import of a package without the shared data leaves the shared data here alone', async () => {
+  const { src } = await fullSource();
+  const pkg = await src.api.request('GET', '/__dsh_bots/export?handle=full-scout&connectors=1&memory=1');
+  const dst = boot();
+  const res = await dst.api.request('POST', '/__dsh_bots/import', { pkg });
+  assert.equal(res.ok, true, res.reason);
+  assert.equal(res.shared, undefined, 'the shared data was not even looked at');
+  assert.equal(dst.api.library.list().length, 0, 'no connector came in');
+  assert.deepEqual(dst.api.memory.notes('team'), [], 'no team note came in');
+});
