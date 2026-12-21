@@ -4582,7 +4582,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       if (!sessions || typeof sessions.retain !== 'function') return fail('unavailable');
       let reference;
       try {
-        reference = sessions.retain(sessionId, { source });
+        // DSH 0.3 assembles a Session's conversation only while some reference retains the
+        // `conversation` facet (ui-conversation assembly.ts: a binding follows its event source
+        // only then, and publishes an empty result otherwise). Without it the embedded view shows
+        // the live status line and 「加载更早」 over an empty transcript. Older hosts ignore the
+        // option, so passing it keeps the same hold there.
+        reference = sessions.retain(sessionId, { source, facets: { conversation: true } });
       } catch (error) {
         return fail('retain-failed', String((error && error.message) || error || ''));
       }

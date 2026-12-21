@@ -4591,14 +4591,19 @@ test('tasks: the detail shows the project, the person\'s additions in the timeli
 function fakeSessionController({ retainThrows = null } = {}) {
   const calls = [];
   const counts = new Map();
+  /** sessionId → facet name → how many references retain it (DSH 0.3's retainInfo.retainedFacets). */
+  const facets = new Map();
   return {
     calls,
     retain(sessionId, options) {
-      calls.push({ kind: 'retain', sessionId, source: options?.source });
+      calls.push({ kind: 'retain', sessionId, source: options?.source, facets: options?.facets });
       if (retainThrows) throw retainThrows;
       const by = counts.get(sessionId) ?? {};
       by[options.source] = (by[options.source] ?? 0) + 1;
       counts.set(sessionId, by);
+      const held = facets.get(sessionId) ?? {};
+      for (const [name, on] of Object.entries(options?.facets ?? {})) if (on === true) held[name] = (held[name] ?? 0) + 1;
+      facets.set(sessionId, held);
       return {
         sessionId,
         release() {
@@ -4607,6 +4612,13 @@ function fakeSessionController({ retainThrows = null } = {}) {
           own[options.source] = Math.max(0, (own[options.source] ?? 0) - 1);
           if (own[options.source] === 0) delete own[options.source];
           counts.set(sessionId, own);
+          const still = facets.get(sessionId) ?? {};
+          for (const [name, on] of Object.entries(options?.facets ?? {})) {
+            if (on !== true) continue;
+            still[name] = Math.max(0, (still[name] ?? 0) - 1);
+            if (still[name] === 0) delete still[name];
+          }
+          facets.set(sessionId, still);
         },
       };
     },
@@ -4614,7 +4626,12 @@ function fakeSessionController({ retainThrows = null } = {}) {
       return {
         getSnapshot() {
           const by = { ...(counts.get(sessionId) ?? {}) };
-          return { referenceCount: Object.values(by).reduce((n, x) => n + x, 0), retainedBy: by };
+          const held = { ...(facets.get(sessionId) ?? {}) };
+          return {
+            referenceCount: Object.values(by).reduce((n, x) => n + x, 0),
+            retainedBy: by,
+            ...(Object.keys(held).length ? { retainedFacets: held } : {}),
+          };
         },
       };
     },
@@ -4688,8 +4705,10 @@ test('tasks: 展开过程 embeds the task\'s own conversation with the native co
   await rerender();
   const [embed] = findAll(tree, (n) => n.props['data-dsh-bots-embed'] === 'ticket-tworking1');
   assert.ok(embed, 'the conversation is embedded');
-  // The hold is its own reference source, beside the views that already hold the Session.
-  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView' }]);
+  // The hold is its own reference source, beside the views that already hold the Session, and it
+  // retains the `conversation` facet: DSH 0.3 assembles the Session's rows only while that is held
+  // (issue #155 — without it the native view showed an empty transcript and just 「深度求索中」).
+  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView', facets: { conversation: true } }]);
   // The host seat was used: the provider got the retained reference, and the slot it renders is ours.
   assert.equal(calls.providers.at(-1).sessionId, 'ticket-tworking1');
   assert.deepEqual([...new Set(calls.slots)], ['bots.ticket.embed']);
@@ -4756,7 +4775,7 @@ test('tasks: 展开过程 can fill the current window and restore, keeping the c
   assert.equal(fillBtn().props['aria-pressed'], true);
   // Filling changed only the layout: the Session hold was kept, so the conversation never remounted
   // and keeps its scroll position (no second retain, no release).
-  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView' }], 'no remount while filling');
+  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView', facets: { conversation: true } }], 'no remount while filling');
   // Exit: back to the pre-fill layout, the conversation still mounted.
   fillBtn().props.onClick();
   await rerender();
@@ -4765,7 +4784,7 @@ test('tasks: 展开过程 can fill the current window and restore, keeping the c
   assert.equal(live.props.style.position, undefined, 'no longer pinned');
   [embed] = findAll(tree, (n) => n.props['data-dsh-bots-embed'] === 'ticket-tworking1');
   assert.equal(embed.props['data-fill'], undefined);
-  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView' }], 'still the one hold');
+  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'ticket-tworking1', source: 'botsTaskView', facets: { conversation: true } }], 'still the one hold');
   // Folding the process after filling also drops the fill state, so nothing lingers fullscreen.
   fillBtn().props.onClick();
   await rerender();
@@ -4773,6 +4792,41 @@ test('tasks: 展开过程 can fill the current window and restore, keeping the c
   await rerender();
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-ticket-live'] === 'tworking1' && n.props['data-dsh-bots-live-fill']).length, 0, 'folding clears the fill');
   hooks.runCleanups();
+  assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
+});
+
+test('tasks: 展开过程 holds the Session\'s conversation facet so the embedded view has rows (#155)', async () => {
+  // DSH 0.3's ui-conversation follows a Session's feed only while some reference retains the
+  // `conversation` facet; otherwise it publishes an empty transcript, which on screen is a huge
+  // blank area under 「深度求索中」. The embed must therefore retain that facet, and give it back.
+  const sessions = fakeSessionController();
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext({ services: { sessions } });
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const { props: seats } = embedSeats(seen);
+  let tree = await renderSettled(panel, seats, hooks);
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      tree = panel(seats);
+      await flush();
+    }
+    hooks.rewind();
+    tree = panel(seats);
+    return tree;
+  };
+  click(tree, 'data-dsh-bots-tasks-entry');
+  await rerender();
+  click(tree, 'data-dsh-bots-task', 'tworking1');
+  await rerender();
+  click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+  await rerender();
+  const held = () => sessions.retainInfo('ticket-tworking1').getSnapshot().retainedFacets?.conversation ?? 0;
+  assert.equal(held(), 1, 'the unfold retains the conversation facet');
+  hooks.runCleanups();
+  assert.equal(held(), 0, 'folding gives the facet back');
   assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
 });
 
@@ -7496,8 +7550,13 @@ test('chat: unfolded with the session seats, the run is the native Conversation 
     const [body] = findAll(tree, (n) => n.props['data-dsh-bots-run'] === 'bot-a');
     assert.ok(body, 'the run unfolded');
     assert.equal(findAll(body, (n) => n.props['data-dsh-bots-process']).length, 0, 'no step timeline beside the conversation');
-    // The chat's own Session is the one retained, under the task page's own source.
-    assert.deepEqual(sessions.calls.map((c) => [c.kind, c.sessionId, c.source]), [['retain', 'sess-a', 'botsTaskView']]);
+    // The chat's own Session is the one retained, under the task page's own source, and with the
+    // `conversation` facet the embedded view is built from (issue #155; the chat's unfold broke the
+    // same way as the task page's).
+    assert.deepEqual(
+      sessions.calls.map((c) => [c.kind, c.sessionId, c.source, c.facets]),
+      [['retain', 'sess-a', 'botsTaskView', { conversation: true }]],
+    );
     // Leaving the view gives the hold back: being on the chat does not keep the Session alive.
     hooks.runCleanups();
     assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
