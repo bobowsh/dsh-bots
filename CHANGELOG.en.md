@@ -5,7 +5,9 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
-## Unreleased
+## 0.27.4 — 2026-12-21
+
+- **Aligned with upstream 0.27.4.** That release only fixed Windows bots that could still use PowerShell after **Run commands & code** was turned off (`pwsh` now belongs to that ability). We had already carried that fix over in an earlier commit, so this change only aligns the version and the changelog; behaviour is unchanged. Existing bots' deny lists are not rewritten: a Windows bot that had the ability off before upgrading must turn it off again under **Profile → Abilities**, or deny `pwsh` under Advanced.
 
 - **Export bot / Import bot can carry its projects, requests and tasks along.** A package used to hold only the
   bot's config, notes and journal: `tickets` and `needs` were reference data an import never restored, and projects
