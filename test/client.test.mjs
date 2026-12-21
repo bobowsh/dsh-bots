@@ -2649,11 +2649,17 @@ test('skills: sources are badged, Harness skills are not editable, and "let the 
   }
 });
 
-test('profile abilities: only available ones show, and toggling rewrites the deny list', async () => {
+test('#153: profile abilities list every toolkit, a tool-less one marked unavailable, and toggling rewrites the deny list', async () => {
   const v = await openTab('profile', 'bot-a'); // Ada denies bash
   const rows = findAll(v.tree, (n) => n.props['data-dsh-bots-ability']).map((n) => [n.props['data-dsh-bots-ability'], n.props['data-on']]);
-  assert.deepEqual(rows, [['web', true], ['code', false], ['plugins', true]]); // images has no tools here
+  assert.deepEqual(rows, [['web', true], ['code', false], ['images', false], ['plugins', true]]); // images has no tools here, and still shows
   assert.match(collect(v.tree).join(' '), /Use with care/);
+  // The tool-less toolkit says why it is there and cannot be switched.
+  const images = findAll(v.tree, (n) => n.props['data-dsh-bots-ability'] === 'images')[0];
+  assert.equal(images.props['data-dsh-bots-ability-unavailable'], true);
+  assert.equal(findAll(images, (n) => n.props['data-dsh-bots-ability-none'] === 'images').length, 1);
+  assert.equal(findAll(images, (n) => n.props['data-dsh-bots-ability-switch'] === 'images')[0].props.disabled, true);
+  assert.match(collect(images).join(' '), /Not installed/);
   findAll(v.tree, (n) => n.props['data-dsh-bots-ability-switch'] === 'web')[0].props.onClick({});
   await v.rerender(1);
   findAll(v.tree, (n) => n.props['data-dsh-bots-ability-switch'] === 'code')[0].props.onClick({});
@@ -5778,7 +5784,8 @@ test('router mode: abilities a router goes without are marked, and each comes ba
     await withTaskState({ bots: [{ tools: { deny: [] } }] }, async () => {
       const v = await openTab('profile', 'bot-a');
       const rows = () => findAll(v.tree, (n) => n.props['data-dsh-bots-ability']).map((n) => [n.props['data-dsh-bots-ability'], n.props['data-on']]);
-      assert.deepEqual(rows(), [['web', true], ['code', false], ['plugins', true], ['files', true]]);
+      // `images` has no tools in this Harness: it is listed as unavailable (#153), the rest as before.
+      assert.deepEqual(rows(), [['web', true], ['code', false], ['images', false], ['plugins', true], ['files', true]]);
       assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-router-off']).map((n) => [n.props['data-dsh-bots-router-off'], collect(n).join('')]), [['code', 'Off for dispatching'], ['files', 'Partly off for dispatching']]);
       assert.match(collect(v.tree).join(' '), /As the Product Manager it does not search the web, run commands/);
       assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-router-tool'] === 'bash').length, 1, 'the per-tool list marks it too');
@@ -5787,7 +5794,7 @@ test('router mode: abilities a router goes without are marked, and each comes ba
       await v.rerender(1);
       click(v.tree, 'data-dsh-bots-router-allow', 'files');
       await v.rerender(1);
-      assert.deepEqual(rows(), [['web', true], ['code', true], ['plugins', true], ['files', true]]);
+      assert.deepEqual(rows(), [['web', true], ['code', true], ['images', false], ['plugins', true], ['files', true]]);
       assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-router-allowed']).map((n) => n.props['data-dsh-bots-router-allowed']), ['code', 'files']);
       click(v.tree, 'data-dsh-bots-save');
       await v.rerender();
@@ -5808,7 +5815,7 @@ test('router mode: abilities a router goes without are marked, and each comes ba
     // Every other bot sees the abilities as before.
     const b = await openTab('profile', 'bot-b');
     assert.equal(findAll(b.tree, (n) => n.props['data-dsh-bots-router-off'] || n.props['data-dsh-bots-router-allowed']).length, 0);
-    assert.deepEqual(findAll(b.tree, (n) => n.props['data-dsh-bots-ability']).map((n) => n.props['data-on']), [true, true, true, true]);
+    assert.deepEqual(findAll(b.tree, (n) => n.props['data-dsh-bots-ability']).map((n) => n.props['data-on']), [true, true, false, true, true]);
     b.hooks.runCleanups();
     // The Host's own list wins when the catalog has one.
     CATALOG.routerDeny = ['bash'];
