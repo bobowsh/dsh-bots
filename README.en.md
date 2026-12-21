@@ -22,7 +22,7 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   one from To do to In progress and work starts.
 - **A chat that reads like a chat app.** Reply to any message to open a thread, where the bot sees that message and
   what came before it. Send pictures and reference any file on your computer; the files a bot hands you show as
-  cards and preview beside the chat.
+  cards and preview beside the chat. The panel shows an unread count for each bot’s main chat and a divider at the first unread reply.
 - **Memory that builds up.** Four layers of notes (a bot's own, global, squad, project), written after each piece of
   work and tidied every night, all yours to read and edit in the panel.
 - **Each bot on its own model.** The models Harness already has, any OpenAI-, Anthropic- or Gemini-compatible
@@ -90,8 +90,9 @@ language you write in.
 
 ## The board
 
-Every request is a card, and its tasks decide which column it is in: To do, In progress, Waiting for you, Done. Open a card
-to see your own words, the questions waiting for you, what was delivered and the history of the whole request.
+Every request is a card. **Waiting for you** holds questions, approvals and work that needs your intervention.
+When the team finishes a request, the card goes to **To review**. The sidebar counts the results you haven’t opened.
+Open a card to see the result and it moves to **Done**. Cards you mark done yourself go straight to **Done**.
 
 ![Board](https://raw.githubusercontent.com/kadaliao/dsh-bots/main/docs/en-board.png)
 

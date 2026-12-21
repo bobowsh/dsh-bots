@@ -8,6 +8,28 @@ import { chatMessageRef, createDiscussions, forkPoint, IDLE_ARCHIVE_MS, messageR
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'bots-discussions-'));
 
+test('main chats keep independent read positions in log order, including across a restart', () => {
+  const dir = tmp();
+  try {
+    const d = createDiscussions(dir);
+    d.initMain(new Map([['a', ['old']]]));
+    const ids = ['old', 'z', 'b', 'a'];
+    assert.deepEqual(d.mainUnread('a', ids), ['z', 'b', 'a']);
+    assert.deepEqual(d.mainUnread('b', ['other']), ['other']);
+    d.markMainSeen('a', 'b', ids);
+    d.markMainSeen('a', 'z', ids);
+    d.markMainSeen('a', 'missing', ids);
+    d.flush();
+    const again = createDiscussions(dir);
+    again.initMain(new Map([['a', ids]]));
+    assert.deepEqual(again.mainUnread('a', ids), ['a']);
+    assert.deepEqual(again.mainUnread('a', ['a', 'new']), ['a', 'new'], 'the cursor aged out of the log');
+    assert.deepEqual(again.mainUnread('b', ['other']), ['other']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a discussion is found by its key, its Session and its root, and survives a reload', () => {
   const dir = tmp();
   try {

@@ -115,6 +115,11 @@ order they were said. Send as many messages as you like, whenever you like. To g
 the way a chat app quotes a reply: the reply shows at the end of the chat with that message quoted on top, and the
 bot answers in that message's **thread**.
 
+The sidebar counts unread replies in each bot’s **main chat**. A divider marks the first unread reply. When the panel
+is in the foreground, it marks the chat read through the last reply visible on screen. New replies off screen stay unread
+while you scroll up or switch away. Your own messages, messages between bots and replies in threads are excluded.
+Reading a report in chat leaves the card on the board for you to review.
+
 On wide screens, drag the edge of the Bots navigation, thread or file preview to resize it. You can also Tab to the
 divider and use the left and right arrow keys, or press Home or End for the smallest or largest width. The chat itself
 is 880 pixels wide and centred; on a big screen you can widen it: move the pointer into the space beside the chat until
@@ -251,13 +256,17 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   saying what you get rather than who does it ("Q3 competitor pricing table (North America + Europe)", not "@scout
   researches North American pricing"). Tasks for the same request count toward it, and what you add later joins it.
   When the dispatcher did not restate one, the title is your own words, and the page says so.
-- **Its column comes from its tasks**: **To do** (filed for later, nobody took it yet), **In progress** (with how many
-  tasks are done and the latest word), **Waiting for you** (a task asks you something, waits for you to allow a tool, or cannot go on, or the work did not get done)
-  and **Done**. Dropped cards fold away below. A follow-up reopens the task, and the card is in progress again. The
-  first three columns show the latest change on top; Done, the dropped cards (and **Archived**) show the card finished
-  last on top, and its tasks archived or a new title after that do not move it. You
-  don't move cards between columns by hand, except for two moves: drag a card from **To do** to **In progress** to
-  start it, or onto **Done** to mark it done (its tasks still under way are closed, after you confirm).
+- Cards filed for later start in **To do**. Follow the work in **In progress**. **Waiting for you** holds questions,
+  tool approvals and work that stalled or failed. Dropped cards fold away below.
+- **To review** holds results you haven’t opened yet, including cards the dispatcher marked done. The sidebar shows
+  the count beside **Requests**. Choose **Only show results to review** to find them across pages. When you open a
+  card and its details load, it moves to **Done**. A reopened card returns to **To review** when it finishes again.
+  Cards you mark done yourself and cards already done before the upgrade count as read. Archived cards are excluded.
+  Work that depends on a card can start as soon as it finishes, even before you review it.
+- **Order and dragging.** The first three columns show the latest change on top. To review, Done, dropped cards and
+  **Archived** show the last to finish first. Viewing a result, archiving a task or renaming a card keeps its finish time.
+  Drag a card from **To do** to **In progress** to start it, or onto **Done** to mark it done (its tasks still under way
+  are closed after you confirm).
 - **File a card yourself**: **New card** takes a title, a description, a project and who takes it. Given to the
   dispatcher (the default), the card arrives in its chat as your message, marked as the card, and the tasks it opens
   for it count toward the card. Given to one teammate, it goes straight to that bot as a task, opened on the

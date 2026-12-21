@@ -1489,6 +1489,54 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }, deps);
     }
 
+    /** A successful fetch alone is not a read. Check again on return, on scroll and while a
+     * panel stays mounted behind another view. Send only the receipt for what is on screen. */
+    function useReceipt(ref, key, request) {
+      const sent = useRef('');
+      useEffect(() => {
+        if (!key) return;
+        const box = ref.current;
+        if (!box) return;
+        const check = () => {
+          if (!visible() || document.hasFocus?.() === false || !box.clientHeight) return;
+          const bounds = box.getBoundingClientRect();
+          const onScreen = (el) => {
+            const rect = el.getBoundingClientRect();
+            const top = Math.max(bounds.top, rect.top, 0);
+            const bottom = Math.min(bounds.bottom, rect.bottom, window.innerHeight);
+            // A thread can cover the main chat completely, and Harness may have hidden the panel.
+            return bottom - top >= Math.min(16, rect.bottom - rect.top) && el.contains(document.elementFromPoint((rect.left + rect.right) / 2, (top + bottom) / 2));
+          };
+          const next = request(box, onScreen);
+          if (!next || sent.current === next.id) return;
+          sent.current = next.id;
+          void postJson(next.path, next.body).then((r) => {
+            if (r?.ok) {
+              void refreshState();
+              next.onSeen?.();
+            } else if (sent.current === next.id) sent.current = '';
+          });
+        };
+        let timer;
+        const later = () => {
+          clearTimeout(timer);
+          timer = setTimeout(check, 100);
+        };
+        later();
+        const retry = setInterval(check, CHAT_POLL_MS);
+        box.addEventListener('scroll', later);
+        window.addEventListener('focus', later);
+        document.addEventListener('visibilitychange', later);
+        return () => {
+          clearTimeout(timer);
+          clearInterval(retry);
+          box.removeEventListener('scroll', later);
+          window.removeEventListener('focus', later);
+          document.removeEventListener('visibilitychange', later);
+        };
+      }, [key]);
+    }
+
     // --- the panel: left rail ----------------------------------------------------------
 
     /**
@@ -1521,9 +1569,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** The tag of a team's lead (Bots 0.15): the dispatcher hands the team's work to it. */
     const LeadTag = ({ t, attr }) =>
       h('span', { 'data-dsh-bots-lead-tag': attr ?? true, title: t('teamLeadHint'), style: { flex: 'none', fontSize: 10.5, fontWeight: 600, lineHeight: '16px', padding: '0 5px', borderRadius: 4, background: C.layer2, color: C.muted } }, t('teamLead'));
-    /** A red count of what needs you (tasks, or a bot's questions). */
-    const NeedsBadge = ({ n, label, attr }) =>
-      h('span', { [attr]: n, 'aria-label': label, title: label, style: { minWidth: 20, height: 20, padding: '0 6px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: C.error, color: '#fff', fontSize: TINY, fontWeight: 700, fontVariantNumeric: 'tabular-nums', flex: 'none' } }, n > 99 ? '99+' : String(n));
+    /** Red for action needed, the panel accent for unread replies and results. */
+    const NeedsBadge = ({ n, label, attr, unread = false }) =>
+      h('span', { [attr]: n, 'aria-label': label, title: label, style: { minWidth: 20, height: 20, padding: '0 6px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: unread ? C.label : C.error, color: unread ? C.onLabel : '#fff', fontSize: TINY, fontWeight: 700, fontVariantNumeric: 'tabular-nums', flex: 'none' } }, n > 99 ? '99+' : String(n));
     function ResizablePane({ kind, t, children, style, ...props }) {
       const { min, compact, initial, label } = paneSizes[kind];
       const key = `dsh-bots:width:${kind}`;
@@ -1841,6 +1889,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 )
               : h('span', { style: { fontSize: TINY, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 1 } }, b.bio || t('noBio')),
           ),
+          b.unread > 0 ? h(NeedsBadge, { n: b.unread, label: t('chatUnread', { n: b.unread }), attr: 'data-dsh-bots-row-unread', unread: true }) : null,
           // Questions its own conversation waits to have answered (a task's show on Tasks).
           Number(b.asking) > 0 ? h(NeedsBadge, { n: Number(b.asking), label: t('askingBadge', { n: Number(b.asking) }), attr: 'data-dsh-bots-row-asking' }) : null,
         );
@@ -1896,6 +1945,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   const rows = isFolded ? g.bots.filter((b) => view === 'bot' && b.id === selected) : g.bots;
                   // Questions of the bots folded out of sight show on the header.
                   const asking = g.bots.filter((b) => !rows.includes(b)).reduce((n, b) => n + (Number(b.asking) || 0), 0);
+                  const unread = g.bots.filter((b) => !rows.includes(b)).reduce((n, b) => n + (Number(b.unread) || 0), 0);
                   const busy = isFolded ? g.bots.filter((b) => liveOf(b).status === 'running').length : 0;
                   const label = [
                     foldable ? h('span', { key: 'c', style: { display: 'inline-flex', flex: 'none', transform: isFolded ? 'rotate(-90deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)) : null,
@@ -1914,6 +1964,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                         )
                       : null,
                     busy > 0 ? h('span', { key: 'b', 'data-dsh-bots-group-busy': busy, title: t('groupBusy', { n: busy }), style: { display: 'inline-flex', alignItems: 'center', gap: 3, flex: 'none', fontWeight: 500, color: C.muted } }, h(StatusDot, { status: 'running', size: 6 }), busy) : null,
+                    unread > 0 ? h(NeedsBadge, { key: 'u', n: unread, label: t('chatUnread', { n: unread }), attr: 'data-dsh-bots-group-unread', unread: true }) : null,
                     asking > 0 ? h(NeedsBadge, { key: 'a', n: asking, label: t('askingBadge', { n: asking }), attr: 'data-dsh-bots-group-asking' }) : null,
                   ];
                   const headStyle = { display: 'flex', alignItems: 'center', gap: 6, width: '100%', padding: '8px 10px 3px', fontSize: TINY, fontWeight: 700, color: C.faint, letterSpacing: '.02em', minHeight: 26 };
@@ -2136,7 +2187,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // A reply in a thread quotes the message it answers, unless that is the thread's message just above.
         const quote = quoteOf ? quoteOf(m, prev) : null;
         // Answers to two chats of one turn keep their own headers (where each went), and so do two tasks; a quoted reply starts a run.
-        const grouped = !quote && !prevBar && prev && !isTraffic(prev) && prev.from === m.from && prev.to === m.to && prev.kind === m.kind && prev.via === m.via && prev.thread === m.thread && messageTicket(prev) === messageTicket(m) && at - toMs(prev.at) < 5 * 60_000;
+        const boundary = fold?.divider === m.id;
+        if (boundary) {
+          const line = () => h('span', { style: { flex: 1, height: 1, background: tint(C.label, 35) } });
+          rows.push(h('div', { key: `unread-${m.id}`, 'data-dsh-bots-unread-start': m.id, style: { display: 'flex', alignItems: 'center', gap: 10, margin: '12px 0 0', color: C.label, fontSize: TINY, fontWeight: 600 } }, line(), t('unreadStart'), line()));
+        }
+        const grouped = !boundary && !quote && !prevBar && prev && !isTraffic(prev) && prev.from === m.from && prev.to === m.to && prev.kind === m.kind && prev.via === m.via && prev.thread === m.thread && messageTicket(prev) === messageTicket(m) && at - toMs(prev.at) < 5 * 60_000;
         rows.push(h(MessageRow, { key: m.id ?? i, t, m, botId, grouped, names, onReply, onRetry, onPreview, onArtifact, moved: movedIn ? movedIn(m) : false, quote, onQuote }));
         if (fold && threadBarShows(fold, m.id)) rows.push(h(ThreadBar, { key: `tb${m.id}`, t, m, fold }));
       });
@@ -2504,7 +2560,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // A bot speaking to you reads like the main conversation: no box, full-strength text.
       return h(
         'div',
-        { 'data-dsh-bots-msg': m.kind || 'reply', 'data-dsh-bots-msg-id': m.id, 'data-dsh-bots-worker': worker ? m.from : undefined, className: 'dshb-msg dshb-fade', style: { display: 'flex', gap: 10, alignItems: 'flex-start', marginTop: grouped ? 4 : 12 } },
+        { 'data-dsh-bots-msg': m.kind || 'reply', 'data-dsh-bots-msg-id': m.id, 'data-dsh-bots-unread': m.unread || undefined, 'data-dsh-bots-worker': worker ? m.from : undefined, className: 'dshb-msg dshb-fade', style: { display: 'flex', gap: 10, alignItems: 'flex-start', marginTop: grouped ? 4 : 12 } },
         h('div', { style: { width: 30, flex: 'none' } }, grouped ? null : h(PartyAvatar, { p: from, size: 30 })),
         h(
           'div',
@@ -3113,6 +3169,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     function useMessages(botId, active = true, topic = '') {
       const path = `messages?limit=${topic ? 500 : 200}${botId ? `&bot=${encodeURIComponent(botId)}` : ''}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`;
+      // Keep an unusually long unread window open as its first replies are read (Bots 0.28).
+      const includeFrom = useRef('unread');
       const hit = cachedResponse(path);
       // A remount past the TTL has no fresh hit: fall back to the last answer so the first frame is
       // never blank. The usePoll below still fires a background GET because `hit` is null.
@@ -3136,8 +3194,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }, [botId, topic]);
       const load = () => {
         const mine = nextRequest(path);
+        // The unread window's start moves as the person reads (Bots 0.28), so it is read here, not once.
+        const url = !topic && botId ? `${path}&includeFrom=${encodeURIComponent(includeFrom.current)}` : path;
         return Promise.resolve()
-          .then(() => getJson(path))
+          .then(() => getJson(url))
           .then((r) => {
             if (!isLatest(path, mine)) return;
             if (r && Array.isArray(r.items) && shown.current === path) rememberResponse(path, r);
@@ -3145,7 +3205,17 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             if (r && Array.isArray(r.items)) {
               setFailed(false);
               const next = messagesData(r);
-              setData((prev) => (prev && prev.sig === next.sig ? prev : next));
+              // Read the unread window's start once the person reads into it (Bots 0.28).
+              if (botId && !topic) includeFrom.current = r.items.length > 200 && r.firstUnread ? r.items[0].id : 'unread';
+              // The unread boundary is part of what is shown: a new one re-renders, the same one does not.
+              const sig = `${r.firstUnread ?? ''}|${next.sig}`;
+              setData((prev) => {
+                if (prev && prev.sig === sig) return prev;
+                // Keep the original boundary in place as the person reads down the page.
+                const newBatch = r.firstUnread && !prev?.items.some((m) => m.unread && m.id === r.firstUnread);
+                const divider = newBatch ? r.firstUnread : prev?.divider;
+                return { ...next, sig, firstUnread: r.firstUnread, divider };
+              });
             } else setFailed(true);
           })
           .catch(() => {
@@ -3153,7 +3223,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           });
       };
       usePoll(() => (active ? load() : undefined), CHAT_POLL_MS, [botId, active, topic], !hit || changed);
-      return { items: data ? data.items : null, threads: data ? data.threads : {}, failed, reload: load };
+      return { items: data ? data.items : null, threads: data ? data.threads : {}, firstUnread: data?.firstUnread, divider: data?.divider, failed, reload: load };
     }
 
     // --- threads (PLAN-0.10): a reply to a message, talked over beside the chat --------------------
@@ -3305,7 +3375,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * something already shown grows later (a link card or picture loading, the "working" line appearing).
      * Scrolled up to read, the reader is left alone; `stick()` brings them back (after they send).
      */
-    function useStickToBottom(lastKey) {
+    function useStickToBottom(lastKey, divider) {
+      const placed = useRef('');
       const box = useRef(null);
       const content = useRef(null);
       const pinned = useRef(true);
@@ -3318,8 +3389,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         }
       };
       useEffect(() => {
-        if (pinned.current) toBottom();
-      }, [lastKey]);
+        const el = box.current;
+        const start = divider && placed.current !== divider && el?.querySelector('[data-dsh-bots-unread-start]');
+        if (start) {
+          placed.current = divider;
+          if (!pinned.current) return;
+          el.scrollTop += start.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
+          lastTop.current = el.scrollTop;
+          pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+        } else if (pinned.current) toBottom();
+      }, [lastKey, divider]);
       useEffect(() => {
         if (typeof ResizeObserver !== 'function' || !content.current) return undefined;
         const ro = new ResizeObserver(() => {
@@ -3750,7 +3829,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
 
     function ChatTab({ t, bot, env, toast, renderHeader }) {
-      const { items: listed, threads, failed, reload } = useMessages(bot.id);
+      const { items: listed, threads, firstUnread, divider, failed, reload } = useMessages(bot.id);
       const draftRef = useRef(null);
       // Messages sent from here: shown at once (queued), then the Host's own copy; a failed one stays to be sent again.
       const [local, setLocal] = useState([]);
@@ -3788,7 +3867,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       if (working) lastRun.current = { botId: bot.id, ticket: ownWork ? messageTicket(ownWorkMsg) : '' };
       const showRun = working || (lastRun.current && lastRun.current.botId === bot.id);
       const lastMain = index.main[index.main.length - 1];
-      const thread = useStickToBottom(`${index.main.length}:${lastMain?.id ?? ''}:${running}:${answering}:${Boolean(ownWork)}`);
+      const thread = useStickToBottom(`${index.main.length}:${lastMain?.id ?? ''}:${running}:${answering}:${Boolean(ownWork)}`, divider);
+      useReceipt(thread.box, firstUnread && `${firstUnread}:${lastMain?.id}`, (box, onScreen) => {
+        const row = [...box.querySelectorAll('[data-dsh-bots-unread]')].findLast(onScreen);
+        const id = row?.getAttribute('data-dsh-bots-msg-id');
+        return id && { id, path: 'messages/seen', body: { bot: bot.id, id }, onSeen: reload };
+      });
       const [topicBusy, setTopicBusy] = useState(false);
       // The chat the panel shows comes back to it when Harness closes the panel over a new topic.
       store.lastChat = bot.id;
@@ -3876,7 +3960,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         thread.stick();
         void sendText(body, to, '', '', imgs, files).then(() => thread.stick());
       };
-      const fold = { index, onOpen: openThread };
+      const fold = { index, divider, onOpen: openThread };
       const actions = h(React.Fragment, null,
         outputs.button(t),
         h(Btn, { icon: Icon.plus(14), title: t('newTopicHint'), 'aria-label': t('newTopic'), disabled: running || topicBusy || !bot.sessionId,
@@ -5057,8 +5141,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // --- needs: what the person asked for, one level above the tasks (Bots 0.11) ------------------
 
     const NEED_COLOR = { waiting: C.warn, working: C.ok, failed: C.error, done: C.label, stopped: C.muted, canceled: C.muted, paused: C.muted, todo: C.muted };
-    /** The board's column of a card (Bots 0.12): To do, In progress, what waits for you (a question, or it did not get done), Done; dropped, canceled and paused ones fold away. A card whose PR awaits your 通过审核 (待审核, issue #125) waits for you too. */
-    const needGroupOf = (r) => (r?.pendingReview ? 'needs' : r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? 'done' : r?.status === 'stopped' || r?.status === 'canceled' || r?.status === 'paused' ? 'stopped' : 'working');
+    /** The board's column of a card (Bots 0.12): To do, In progress, what waits for you (a question, or it did not get done), what is done but not yet read (待审核, Bots 0.28), Done; dropped, canceled and paused ones fold away. A card whose PR awaits your 通过审核 (待审核, issue #125) waits for you too. */
+    const needGroupOf = (r) => (r?.pendingReview ? 'needs' : r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? (r.review ? 'review' : 'done') : r?.status === 'stopped' || r?.status === 'canceled' || r?.status === 'paused' ? 'stopped' : 'working');
     const needIcon = (status) => (status === 'waiting' ? Icon.question(14) : status === 'failed' ? Icon.alert(14) : status === 'done' ? Icon.check(14) : status === 'paused' ? Icon.pause(12) : status === 'stopped' || status === 'canceled' ? Icon.stop(12) : status === 'todo' ? Icon.clock(14) : Icon.target(14));
     const needRows = (data) => (Array.isArray(data?.items) ? data.items : []).filter((r) => r && typeof r.id === 'string' && typeof r.status === 'string');
     /** The project key and number of a card reference (`OPC-12`), or null for a need not filed under a project. */
@@ -5182,7 +5266,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return { from: 0, to: 0 };
     }
     /** What the board was last filtered by. Kept while the page is open, so coming back from a card finds the same list. */
-    let boardFilters = { project: '', period: '', from: '', to: '', q: '', status: '', archived: false };
+    let boardFilters = { project: '', period: '', from: '', to: '', q: '', status: '', archived: false, review: false };
     /** One card on the board: its reference and title, how far it got, who works on it, the latest word. It can be dragged to another column. */
     function BoardCard({ t, row, onOpen, onDrag, onAction = null, action = null }) {
       const latest = row.latest && typeof row.latest === 'object' && str(row.latest.preview).trim() ? row.latest : null;
@@ -5893,7 +5977,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     /**
      * The board (Bots 0.12): every request of the person's as a card, in columns (To do, In progress,
-     * Waiting for you, Done; dropped ones folded), filtered by project, by when a card was filed and by
+     * Waiting for you, To review, Done; dropped ones folded), filtered by project, by when a card was filed and by
      * words in it. File a card here or ask in the chat; drag one to In progress to start it, or to Done
      * to mark it done. Cards the person archived are listed apart (Archived), and restored from there.
      */
@@ -5908,12 +5992,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The words in the box; `view.q` is what is searched for (an input method's unfinished text is not).
       const [typed, setTyped] = useState(view.q);
       const range = periodRange(view.period, view);
-      const filtering = Boolean(range.from || range.to || view.q || view.status);
+      const filtering = Boolean(range.from || range.to || view.q || view.status || view.review);
       // The host filters, so a match is found however old it is; the project is picked among what came back.
       // A status narrows to one group of card statuses; the host does it before the page is cut, so the
       // number shown is the number that really matches, however many cards there are.
       const statusQuery = NEED_STATUSES_OF_FILTER[view.status] ? `&status=${NEED_STATUSES_OF_FILTER[view.status]}` : '';
-      const path = `needs?limit=300${range.from ? `&from=${range.from}` : ''}${range.to ? `&to=${range.to}` : ''}${view.q ? `&q=${encodeURIComponent(view.q)}` : ''}${statusQuery}${view.archived ? '&archived=1' : ''}`;
+      const path = `needs?limit=300${range.from ? `&from=${range.from}` : ''}${range.to ? `&to=${range.to}` : ''}${view.q ? `&q=${encodeURIComponent(view.q)}` : ''}${statusQuery}${view.archived ? '&archived=1' : ''}${view.review ? '&review=1' : ''}`;
       const { data, failed, reload: reloadFirst } = useJson(path, STATE_POLL_MS);
       const { data: pdata, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       // The pages after the first, loaded when asked for; they go when the list is another one, or is read again.
@@ -5950,12 +6034,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { id: 'todo', status: 'todo', title: t('boardTodo'), empty: t('boardTodoEmpty') },
         { id: 'working', status: 'working', title: t('needsWorking'), empty: t('needsWorkingEmpty') },
         { id: 'needs', status: 'waiting', title: t('needsYou'), empty: t('needsYouEmpty') },
+        { id: 'review', status: 'done', title: t('needsReview'), empty: t('needsReviewEmpty') },
         { id: 'done', status: 'done', title: t('needsDone'), empty: t('needsDoneEmpty') },
       ].map((g) => ({ ...g, rows: items.filter((r) => needGroupOf(r) === g.id).sort(byCardNumber) }));
       // A status filter hides the other columns; the folded group stays hidden unless that is the one asked for.
       const columns = allColumns.filter((g) => !view.status || g.id === view.status);
       const stopped = view.status && view.status !== 'stopped' ? [] : items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
-      const done = allColumns[3];
+      const done = allColumns.find((g) => g.id === 'done');
       const doneCount = done.rows.length;
       done.rows = done.rows.slice(0, doneShown);
       // This week, as the person counts it: what they asked for since, and where it stands.
@@ -6018,8 +6103,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           onCompositionEnd: (e) => search(e.target?.value),
           style: { flex: '1 1 180px', maxWidth: 280, width: 'auto', height: 26, fontSize: SMALL },
         }),
+        !view.archived && (view.review || store.state?.needs?.review > 0)
+          ? h('button', { type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-review': true, 'data-active': view.review, 'aria-pressed': view.review, onClick: () => look({ review: !view.review }) }, t('boardReviewOnly'))
+          : null,
         filtering || filter
-          ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '' })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
+          ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '', review: false })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
           : null,
       );
       const more = next !== null ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: SMALL, color: C.muted } }, t('boardShowing', { n: all.length }), h(Btn, { size: 'sm', onClick: () => void loadMore(), 'data-dsh-bots-board-more': next }, t('boardLoadMore'))) : null;
@@ -6063,7 +6151,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 h(
                   'div',
                   { key: 'board', 'data-dsh-bots-board': true, style: { display: 'flex', gap: 12, alignItems: 'flex-start', overflowX: 'auto', paddingBottom: 6 } },
-                  columns.map((g) =>
+                  columns.filter((g) => view.review ? g.id === 'review' : g.id !== 'review' || g.rows.length).map((g) =>
                     h(
                       BoardColumn,
                       { key: g.id, t, col: g, rows: g.rows, count: g.id === 'done' ? doneCount : undefined, dragging, over, onOver: setOver, onDropCard: runAction, onOpen, onDrag: setDragging, onAction: runAction },
@@ -6096,7 +6184,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
             onTasks ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.tasks(13), onClick: onTasks, 'data-dsh-bots-needs-tasks': true }, t('needsAllTasks')) : null,
             // The cards put away, and back to the board from there.
-            h(Btn, { size: 'sm', kind: 'ghost', icon: view.archived ? Icon.back(12) : Icon.layers(13), onClick: () => look({ archived: !view.archived }), 'data-dsh-bots-board-archived': view.archived ? 'on' : 'off' }, view.archived ? t('boardBack') : t('boardArchived')),
+            h(Btn, { size: 'sm', kind: 'ghost', icon: view.archived ? Icon.back(12) : Icon.layers(13), onClick: () => look({ archived: !view.archived, review: false }), 'data-dsh-bots-board-archived': view.archived ? 'on' : 'off' }, view.archived ? t('boardBack') : t('boardArchived')),
             h(Btn, { size: 'sm', icon: Icon.folder(13), onClick: () => setManaging(true), 'data-dsh-bots-board-projects': true }, t('projects')),
             h(Btn, { size: 'sm', kind: 'primary', icon: Icon.plus(12), onClick: () => setCreating(true), 'data-dsh-bots-board-new': true }, t('newCard')),
           ),
@@ -6145,6 +6233,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // A card's own `start_with` is who a To do card goes to unless the person picks another; a fresh card resets the pick.
       useEffect(() => setWho(null), [id]);
       const v = data && typeof data === 'object' && typeof data.id === 'string' ? data : null;
+      const detail = useRef(null);
+      useReceipt(detail, !failed && v?.review && v.completion, (box, onScreen) => onScreen(box) && {
+        id: v.completion, path: `needs/${encodeURIComponent(v.id)}/viewed`, body: { completion: v.completion },
+      });
       const back = h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-needs-back': true, onClick: onBack, style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: SMALL } }, Icon.back(12), t('allNeeds'));
       if (!v) {
         return h(
@@ -6237,7 +6329,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       };
       return h(
         'div',
-        { 'data-dsh-bots-need-detail': v.id, 'data-status': v.status, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
+        { ref: detail, 'data-dsh-bots-need-detail': v.id, 'data-status': v.status, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'header',
           { style: { padding: '14px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 8 } },
@@ -15159,6 +15251,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsYouEmpty: 'Nothing waits for you.',
         needsWorking: 'In progress',
         needsWorkingEmpty: 'Nothing is in progress.',
+        needsReview: 'To review',
+        needsReviewHint: '{n} to review',
+        needsReviewEmpty: 'No results to review.',
+        boardReviewOnly: 'Only show results to review',
+        chatUnread: '{n} unread',
+        unreadStart: 'Unread messages',
         needsDone: 'Done',
         needsDoneEmpty: 'Nothing delivered yet.',
         needsShowStopped: 'Show paused, canceled and dropped ({n})',
@@ -16720,6 +16818,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsYouEmpty: '没有要你处理的事。',
         needsWorking: '进行中',
         needsWorkingEmpty: '没有进行中的事。',
+        needsReview: '待查看',
+        needsReviewHint: '{n} 个待查看',
+        needsReviewEmpty: '没有待查看的结果。',
+        boardReviewOnly: '只看未读结果',
+        chatUnread: '{n} 条未读消息',
+        unreadStart: '以下是未读消息',
         needsDone: '已完成',
         needsDoneEmpty: '还没有交付的事。',
         needsShowStopped: '显示已暂停或已取消的（{n}）',

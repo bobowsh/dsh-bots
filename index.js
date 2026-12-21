@@ -445,6 +445,7 @@ export function apply(ctx, config, deps = {}) {
   const needs = createNeeds(dir, { now: nowMs });
   // Replies to one message talked over in a forked Session of their own (Bots 0.10).
   const discussions = createDiscussions(dir, { now: nowMs });
+  discussions.initMain(store.mainReplies());
   // Images in messages (Bots 0.17): references into Harness's attachment store, by id.
   const images = createImages(dir);
   // A tasks file that is there but cannot be read stops the plugin now, before anything writes over it.
@@ -3286,6 +3287,11 @@ export function apply(ctx, config, deps = {}) {
     // And the cards the message names (Bots 0.13).
     return [openNeedsLine(bot), cardsNamedLine(body)].filter(Boolean).map((text) => ({ type: 'text', text }));
   };
+  /**
+   * A result the person has not read yet (Bots 0.28): done, on the board, and its completion is not
+   * the one they last looked at.
+   */
+  const awaitingReview = (n, status) => status === 'done' && !n.archivedAt && Boolean(n.completion) && n.completion !== n.viewed;
   /** The project key and number of a card reference (`OPC-12`), or null for a need not filed under a project. */
   const cardNumber = (row) => {
     const m = CARD_REF_RE.exec(String(row?.ref ?? '').toUpperCase());
@@ -3333,6 +3339,7 @@ export function apply(ctx, config, deps = {}) {
       ...(n.startWith ? { startWith: n.startWith } : {}),
       ...(n.links?.length ? { links: n.links } : {}),
       status: s.status,
+      ...(awaitingReview(n, s.status) ? { review: true, completion: n.completion } : {}),
       done: s.done,
       total: s.total,
       ...(s.failed ? { failed: s.failed } : {}),
@@ -7461,6 +7468,7 @@ export function apply(ctx, config, deps = {}) {
     const today = todayByBot(ledger.calls(), tzMinutes());
     const live = tickets.list({ archived: false });
     const waiting = pendingAsks();
+    const replies = store.mainReplies();
     const counts = new Map();
     for (const t of live) {
       const stage = stageOf(t);
@@ -7495,6 +7503,7 @@ export function apply(ctx, config, deps = {}) {
         tickets: counts.get(b.id) ?? { working: 0, question: 0, stalled: 0, queued: 0 },
         // Questions its own conversation waits to have answered (`asks`); a task's count under `attention`.
         asking: waiting.filter((a) => a.botId === b.id && !a.ticketId).length,
+        unread: discussions.mainUnread(b.id, replies.get(b.id) ?? []).length,
         ...liveOf(b),
       };
     });
@@ -9125,6 +9134,15 @@ export function apply(ctx, config, deps = {}) {
       },
     },
     'memory/dream': { post: async () => ({ ok: true, result: await dream({ reason: 'manual' }) }) },
+    'messages/seen': {
+      post: (body) => {
+        const bot = String(body.bot ?? '');
+        const ids = store.mainReplies().get(bot) ?? [];
+        if (!store.get(bot) || !ids.includes(body.id)) return { ok: false, reason: 'no such reply in this chat' };
+        discussions.markMainSeen(bot, body.id, ids);
+        return { ok: true, unread: discussions.mainUnread(bot, ids).length };
+      },
+    },
     'threads/seen': {
       post: (body) => {
         const root = String(body.root ?? '');
@@ -9176,13 +9194,17 @@ export function apply(ctx, config, deps = {}) {
       const sum = threadSummary(topic, replies.get(topic) ?? [], items.find((m) => m.id === topic) ?? store.message(topic));
       return { items, threads: sum ? { [topic]: sum } : {} };
     }
-    const rows = store.messages({ bot, limit, roots: false });
+    const unread = bot ? discussions.mainUnread(bot, store.mainReplies().get(bot) ?? []) : [];
+    const unreadIds = new Set(unread);
+    const from = bot && url.searchParams.get('includeFrom');
+    const rows = store.messages({ bot, limit, roots: false, includeFrom: from === 'unread' ? unread[0] : from });
     const byId = new Map(rows.map((m) => [m.id, m]));
     const roots = new Set(rows.map(rootIdOf).filter(Boolean));
     const replies = store.replies(bot, roots);
     const lookup = (id) => byId.get(id) ?? store.message(id);
     const items = rows.map((m) => {
       const v = messageView(m);
+      if (unreadIds.has(m.id)) v.unread = true;
       const q = quoteOf(m, replies, lookup);
       return q ? { ...v, quote: q } : v;
     });
@@ -9192,7 +9214,7 @@ export function apply(ctx, config, deps = {}) {
       const sum = threadSummary(m.id, replies.get(m.id) ?? [], m);
       if (sum) threads[m.id] = sum;
     }
-    return { items, threads };
+    return { items, threads, ...(bot ? { unread: unread.length, firstUnread: unread[0] } : {}) };
   }
   /**
    * The thread under a panel message as the chat lists it (PLAN-0.10 §7.2): its key, how many
@@ -9267,6 +9289,7 @@ export function apply(ctx, config, deps = {}) {
   async function needList(url) {
     const want = (url.searchParams.get('status') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
     const pendingReview = await pendingReviewNeedIds();
+    const review = url.searchParams.get('review') === '1';
     const limit = Math.min(300, Math.max(1, Math.floor(Number(url.searchParams.get('limit')) || 100)));
     const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0));
     const project = (url.searchParams.get('project') ?? '').trim();
@@ -9292,18 +9315,18 @@ export function apply(ctx, config, deps = {}) {
       .list()
       .filter((n) => shelved(n) && inProject(n) && filed(n) && says(n))
       .map((n) => ({ ...needRow(n), ...(pendingReview.has(n.id) ? { pendingReview: true } : {}) }))
-      .filter(wanted)
+      .filter((r) => wanted(r) && (!review || r.review))
       .sort(byCardNumber);
     return { items: rows.slice(offset, offset + limit), next_offset: offset + limit < rows.length ? offset + limit : null };
   }
   /**
    * The rail's numbers for the person's requests: how many are in To do (filed, no task yet), how
    * many are being worked on, how many wait for them (a question, or not done: the board's first
-   * group), and — whatever their column — how many cards are on the board at all (`total`, every
-   * need not archived, To do cards included).
+   * group), how many are done but not yet read (待审核, Bots 0.28), and — whatever their column — how
+   * many cards are on the board at all (`total`, every need not archived, To do cards included).
    */
   function needCounts(pendingReview) {
-    const out = { waiting: 0, working: 0, todo: 0, total: 0 };
+    const out = { waiting: 0, working: 0, todo: 0, total: 0, review: 0 };
     const pending = pendingReview instanceof Set ? pendingReview : null;
     try {
       for (const n of needs.list()) {
@@ -9314,6 +9337,7 @@ export function apply(ctx, config, deps = {}) {
         if (pending?.has(n.id) || st === 'waiting' || st === 'failed') out.waiting += 1;
         else if (st === 'working') out.working += 1;
         else if (st === 'todo') out.todo += 1;
+        else if (awaitingReview(n, st)) out.review += 1;
       }
     } catch {
       // The rail does without.
@@ -9345,6 +9369,11 @@ export function apply(ctx, config, deps = {}) {
             const next = needs.rename(n.id, body.title);
             if (!next) throw new Error('a need needs a title');
             return { ok: true, ...needView(next) };
+          }
+          case 'viewed': {
+            const { status } = needStatusOf(n);
+            if (awaitingReview(n, status)) needs.markViewed(id, body.completion);
+            return { ok: true, review: awaitingReview(n, status) };
           }
           case 'drop':
             return { ok: true, ...needView(dropNeed(n, 'user')) };

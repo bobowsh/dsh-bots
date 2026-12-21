@@ -5737,6 +5737,45 @@ test('board archive: Archived lists the cards put away, page by page, searched l
   v.hooks.runCleanups();
 });
 
+test('board: unread results have their own column and filter, and wait for a visible detail', async (t) => {
+  await withTaskState({ state: { needs: { waiting: 1, review: 2 } } }, async () => {
+    const screen = receiptScreen(t);
+    const old = { ...needView('ndone0001'), review: true, completion: 2, finishedAt: 100, updatedAt: 300 };
+    const recent = { ...old, id: 'nrecent01', finishedAt: 200, updatedAt: 200 };
+    let detail = { ok: false };
+    const { v, asked } = await openBoard((url) => {
+      if (url.pathname === '/__dsh_bots/needs') return { items: [old, recent] };
+      if (url.pathname === `/__dsh_bots/needs/${old.id}`) return detail;
+    });
+    assert.deepEqual(attrs(v.tree, 'data-dsh-bots-needs-badge'), [1]);
+    click(v.tree, 'data-dsh-bots-board-review');
+    await v.rerender();
+    assert.equal(asked().review, '1');
+    const [column] = findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'review');
+    // The board keeps the card-number order the person asked for (issue #67), not finish time.
+    assert.deepEqual(attrs(column, 'data-dsh-bots-need'), [old.id, recent.id]);
+    click(v.tree, 'data-dsh-bots-need', old.id);
+    await v.rerender();
+    assert.deepEqual(v.posts, [], 'the board and a failed detail load leave it unread');
+    detail = { ...old, review: false };
+    screen.poll(5000);
+    await v.rerender();
+    const [page] = findAll((v.tree), (n) => n.props['data-dsh-bots-need-detail'] === old.id);
+    screen.attach(page);
+    detail = old;
+    screen.poll(5000);
+    await v.rerender();
+    screen.hidden(true);
+    screen.poll(3000);
+    assert.deepEqual(v.posts, []);
+    screen.hidden(false);
+    screen.poll(3000);
+    screen.poll(3000);
+    assert.deepEqual(v.posts, [{ path: `/__dsh_bots/needs/${old.id}/viewed`, body: { completion: 2 } }]);
+    v.hooks.runCleanups();
+  });
+});
+
 test('board order: every column and Archived list cards by number, then by when they were filed', async () => {
   const ago = (min) => Date.now() - min * MIN;
   const card = (id, status, number, over = {}) => ({
@@ -6761,6 +6800,7 @@ async function threadsChat({ items = mainItems(), replies = { pbeijing1: beijing
       const r = send ? send(body) : { ok: true, sessionId: 'sess-a', message };
       return { ok: true, json: async () => r };
     }
+    if (init?.method === 'POST' && path.endsWith('/messages/seen')) return base(url, init);
     if (init?.method === 'POST' && path.endsWith('/threads/seen')) {
       const body = JSON.parse(init.body);
       posts.push({ path, body });
@@ -6773,7 +6813,7 @@ async function threadsChat({ items = mainItems(), replies = { pbeijing1: beijing
       const topic = new URL(path, 'http://x').searchParams.get('topic');
       const list = topic ? [...host.items.filter((m) => m.id === topic), ...(host.replies[topic] ?? []).map(({ quote, ...m }) => m)] : host.items;
       const threads = topic ? (host.threads[topic] ? { [topic]: host.threads[topic] } : {}) : host.threads;
-      return { ok: true, json: async () => ({ items: list, threads }) };
+      return { ok: true, json: async () => ({ items: list, threads, firstUnread: list.find((m) => m.unread)?.id }) };
     }
     return base(url, init);
   };
@@ -7404,6 +7444,58 @@ test('chat: work a bot hands itself is not shown as a message to itself; while i
   const [working] = findAll(main, (n) => n.props['data-dsh-bots-working'] === 'bot-a');
   assert.ok(working, 'Ada at work');
   assert.match(collect(working).join(' '), /Shanghai hukou 2026/);
+  v.hooks.runCleanups();
+});
+
+/** Give a mounted page a viewport, and run the panel's polling callbacks on demand. */
+function receiptScreen(t) {
+  const timers = [];
+  t.mock.method(globalThis, 'setInterval', (fn, ms) => timers.push({ fn, ms }));
+  t.mock.method(globalThis, 'clearInterval', () => {});
+  const events = { addEventListener() {}, removeEventListener() {} };
+  const doc = { ...events, visibilityState: 'visible', elementFromPoint: () => doc.target };
+  const rect = (top, bottom) => ({ top, bottom, left: 0, right: 100 });
+  const box = { ...events, clientHeight: 100, getBoundingClientRect: () => rect(0, 100), contains: (el) => el === box, querySelector: () => null };
+  t.after(() => { delete globalThis.document; });
+  return {
+    attach(node, rows = []) {
+      Object.assign(window, events, { innerHeight: 100 });
+      globalThis.document = doc;
+      doc.target = box;
+      box.querySelectorAll = () => rows.map(([id, top]) => ({ getAttribute: () => id, getBoundingClientRect: () => rect(top, top + 30), contains: (el) => el === box }));
+      node.props.ref.current = box;
+    },
+    hidden(hide) { doc.visibilityState = hide ? 'hidden' : 'visible'; },
+    covered(cover) { doc.target = cover ? null : box; },
+    poll(ms) { timers.filter((x) => x.ms === ms).forEach((x) => x.fn()); },
+  };
+}
+
+test('main chat: a hidden or covered panel keeps new replies unread, then reads only through the visible one', async (t) => {
+  const screen = receiptScreen(t);
+  const state = { bots: BOTS.map((b) => ({ ...b, unread: b.id === 'bot-a' ? 2 : 0 })) };
+  const v = await threadsChat({ state });
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-row-unread'), [2]);
+  const rows = [['first', 20], ['second', 110]];
+  screen.attach(mainOf(v.tree), rows);
+  v.host.items = [...v.host.items, ...rows.map(([id]) => ({ ...mainItems()[2], id, unread: true }))];
+  screen.poll(3000);
+  screen.hidden(true);
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-unread-start'), ['first']);
+  screen.poll(3000);
+  assert.deepEqual(v.posts, []);
+  screen.hidden(false);
+  screen.covered(true);
+  screen.poll(3000);
+  assert.deepEqual(v.posts, []);
+  screen.covered(false);
+  screen.poll(3000);
+  screen.poll(3000);
+  assert.deepEqual(v.posts, [{ path: '/__dsh_bots/messages/seen', body: { bot: 'bot-a', id: 'first' } }]);
+  rows[1][1] = 60;
+  screen.poll(3000);
+  assert.equal(v.posts.at(-1).body.id, 'second');
   v.hooks.runCleanups();
 });
 
