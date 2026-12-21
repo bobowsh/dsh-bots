@@ -81,7 +81,7 @@ function fakeReact() {
   return { React: { createElement, useState: hooks.useState, useRef: hooks.useRef, useEffect: hooks.useEffect }, hooks };
 }
 
-async function loadClient({ primitives } = {}) {
+async function loadClient({ primitives, reactDom, doc } = {}) {
   const { React, hooks } = fakeReact();
   let factory;
   globalThis.window = {
@@ -92,9 +92,12 @@ async function loadClient({ primitives } = {}) {
       },
     },
   };
+  // A host with react-dom (and a document to portal into): the panel mounts overlays at body level.
+  if (doc !== undefined) globalThis.document = doc;
   new Function('source', `${source}\n//# sourceURL=client.js`)(source);
   const exports = factory((name) => {
     if (name === 'react') return React;
+    if (name === 'react-dom' && reactDom) return reactDom;
     if (name === '@deepseek-ai/dsh-client-ui-primitives' && primitives) return primitives;
     throw new Error(`unexpected require ${name}`);
   });
@@ -4833,6 +4836,87 @@ test('tasks: a host without the session seats keeps the step timeline (no embed,
   assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-embed-fallback']).length, 0, 'no fallback note when the host simply has no seats');
   assert.ok(findAll(tree, (n) => n.props['data-dsh-bots-process'] === 'tworking1').length === 1);
   assert.deepEqual(sessions.calls, [], 'nothing is retained on such a host');
+});
+
+test('tasks: 充满窗口 mounts the card at body level, so it covers the whole app window and not just the chat column (#157)', async () => {
+  const sessions = fakeSessionController();
+  // The host's overlay mount point: the panel portals into the document body, like the dialogs do.
+  const body = { nodeName: 'BODY' };
+  const doc = { body };
+  const portals = [];
+  const reactDom = {
+    createPortal(node, container) {
+      portals.push({ node, container });
+      return { type: 'portal', props: { 'data-portal-to': container === body ? 'body' : 'elsewhere' }, children: [node] };
+    },
+  };
+  const savedDoc = globalThis.document;
+  const { exports, hooks } = await loadClient({ reactDom, doc });
+  try {
+    const { ctx, seen } = fakeContext({ services: { sessions } });
+    exports.apply(ctx);
+    mockFetch();
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    const { props: seats } = embedSeats(seen);
+    let tree = await renderSettled(panel, seats, hooks);
+    const rerender = async (n = 3) => {
+      for (let i = 0; i < n; i += 1) {
+        hooks.rewind();
+        tree = panel(seats);
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel(seats);
+      return tree;
+    };
+    click(tree, 'data-dsh-bots-tasks-entry');
+    await rerender();
+    click(tree, 'data-dsh-bots-task', 'tworking1');
+    await rerender();
+    click(tree, 'data-dsh-bots-process-toggle', 'tworking1');
+    await rerender();
+    // Unfolded but not filled: the card stays in the task page, nothing is portalled.
+    assert.equal(portals.length, 0, 'no portal before filling');
+    const fillBtn = () => findAll(tree, (n) => n.props['data-dsh-bots-process-fill'] === 'tworking1')[0];
+    fillBtn().props.onClick();
+    await rerender();
+    // Filled: the very same card is mounted at the document body — the panel's content column is a CSS
+    // container (layout containment), so a fixed card left in it would only reach the chat column.
+    assert.ok(portals.length >= 1, 'the filled card is portalled');
+    const { node: mounted, container } = portals.at(-1);
+    assert.equal(container, body, 'mounted on the document body, not inside the panel');
+    const portalledWhileFilled = portals.length;
+    assert.equal(mounted.props['data-dsh-bots-ticket-live'], 'tworking1', 'it is the same live card');
+    assert.equal(mounted.props['data-dsh-bots-live-fill'], 'true');
+    // It carries the panel's own scope, since it leaves the panel's styled subtree.
+    assert.ok(mounted.props.className.split(' ').includes('dshb'), 'the portalled card keeps the panel typography');
+    assert.ok(mounted.props.className.split(' ').includes('dshb-live-fill'), 'and is marked as the fill overlay');
+    // Pinned to the viewport: all four edges of the application window (inset 0 on a fixed element at
+    // the body is the window itself), above the shell's own layers.
+    assert.equal(mounted.props.style.position, 'fixed');
+    assert.equal(mounted.props.style.inset, 0);
+    assert.equal(mounted.props.style.height, 'auto', 'no height left over from the inline card');
+    assert.equal(mounted.props.style.zIndex, 1000);
+    assert.equal(mounted.props.style.margin, 0);
+    assert.equal(mounted.props.style.maxWidth, 'none');
+    // The portalled node is the one the tree renders (found under the portal), so the embedded
+    // conversation and the 退出充满窗口 entry travel with it.
+    assert.equal(findAll(tree, (n) => n.props['data-portal-to'] === 'body').length, 1);
+    assert.equal(findAll(mounted, (n) => n.props['data-dsh-bots-process-fill'] === 'tworking1').length, 1, 'the exit entry is inside the overlay');
+    assert.equal(findAll(mounted, (n) => n.props['data-dsh-bots-embed'] === 'ticket-tworking1').length, 1, 'the conversation fills the overlay');
+    // Exit: back in the task page, nothing left portalled.
+    fillBtn().props.onClick();
+    await rerender();
+    const [live] = findAll(tree, (n) => n.props['data-dsh-bots-ticket-live'] === 'tworking1');
+    assert.equal(live.props['data-dsh-bots-live-fill'], undefined, 'restored to the unfolded layout');
+    assert.equal(portals.length, portalledWhileFilled, 'no further portal is opened after exiting');
+    assert.equal(findAll(tree, (n) => n.props['data-portal-to']).length, 0, 'nothing stays mounted at the body afterwards');
+    hooks.runCleanups();
+    assert.deepEqual(sessions.calls.map((c) => c.kind), ['retain', 'release']);
+  } finally {
+    if (savedDoc === undefined) delete globalThis.document;
+    else globalThis.document = savedDoc;
+  }
 });
 
 test('the embedded conversation shim: a blank Session reads as hero, an opening one as settling', async () => {

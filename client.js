@@ -4766,11 +4766,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         env?.canOpen?.() && v.sessionId ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-process-open': id, onClick: () => { if (env.openSession?.(v.sessionId) !== true) toast?.(t('openFailed'), 'error'); }, style: { fontSize: TINY, alignSelf: 'flex-start' } }, t('openConversation')) : null,
       );
       const fillStyle = fill
-        ? { position: 'fixed', inset: 0, zIndex: 1000, margin: 0, maxWidth: 'none', height: '100vh', display: 'flex', flexDirection: 'column', boxSizing: 'border-box', padding: '12px 16px 16px', borderRadius: 0, borderColor: C.border1, background: C.base, overflow: 'hidden' }
+        ? { position: 'fixed', inset: 0, zIndex: 1000, margin: 0, maxWidth: 'none', height: 'auto', display: 'flex', flexDirection: 'column', boxSizing: 'border-box', padding: '12px 16px 16px', borderRadius: 0, borderColor: C.border1, background: C.base, overflow: 'hidden' }
         : { padding: '4px 12px 8px', borderColor: tint(C.ok, 35) };
-      return h(
+      const card = h(
         'div',
-        { className: `dshb-card${fill ? ' dshb-live-fill' : ''}`, 'data-dsh-bots-ticket-live': id, 'data-dsh-bots-live-fill': fill ? 'true' : undefined, style: fillStyle },
+        { className: `dshb-card${fill ? ' dshb dshb-live-fill' : ''}`, 'data-dsh-bots-ticket-live': id, 'data-dsh-bots-live-fill': fill ? 'true' : undefined, style: fillStyle },
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
@@ -4792,6 +4792,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ),
         open ? h('div', { 'data-dsh-bots-live-body': fill ? 'fill' : undefined, style: fill ? { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'auto' } : null }, canEmbed ? h(TicketEmbed, { t, sessionId: v.sessionId, embed, onGiveUp: giveUp, fill }) : steps) : null,
       );
+      // Issue #157: 充满窗口 is the whole application window — the bot rail and the shell's top bar give
+      // way too. The card cannot stay where it is: the panel's content column declares
+      // `container: dshb-content / inline-size` (layout containment), which makes that column the
+      // containing block for fixed-position descendants, so `position: fixed; inset: 0` only reaches
+      // the chat column. Mounted at document.body — the portal the image lightbox and the dialogs
+      // already use — the card covers the viewport. It carries `dshb` itself because it leaves the
+      // panel's styled subtree; the stylesheet it relies on is already on the page.
+      return fill ? portal(card) : card;
     }
 
     /** Whether a task's own conversation opens from here: it has one, and Harness can open conversations. */
