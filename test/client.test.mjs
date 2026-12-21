@@ -4840,6 +4840,9 @@ test('tasks: a host without the session seats keeps the step timeline (no embed,
 
 test('tasks: 充满窗口 mounts the card at body level, so it covers the whole app window and not just the chat column (#157)', async () => {
   const sessions = fakeSessionController();
+  // Caveat: this fake renderer re-runs components instead of reconciling fibers, so it cannot show
+  // the real DOM consequence of moving the card — in the browser the portal remounts it, and the
+  // embedded conversation starts its scroll over. That part is checked on the real UI (tester).
   // The host's overlay mount point: the panel portals into the document body, like the dialogs do.
   const body = { nodeName: 'BODY' };
   const doc = { body };

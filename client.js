@@ -4701,9 +4701,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      */
     function LiveActivity({ t, v, id, live, env, toast }) {
       const [open, setOpen] = useState(false);
-      // Issue #144: the expanded process view can fill the current window. It is the same card, so
-      // its embedded conversation keeps its hold (and scroll position) while it grows; only the
-      // layout changes, never a remount.
+      // Issue #144: the expanded process view can fill the current window. Issue #157: filling mounts
+      // the card at body level, so the card is remounted when it moves between the task page and the
+      // overlay — its embedded conversation re-acquires the Session hold (same Session, its scroll
+      // position starts over).
       const [fill, setFill] = useState(false);
       const [proc, setProc] = useState(null);
       const [failed, setFailed] = useState(false);
@@ -4785,7 +4786,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 open ? t('taskProcessHide') : t('taskProcessShow'),
               ),
           // Issue #144: unfolded, the process can fill the current window (and back again). The entry
-          // sits beside 展开过程; the state is the same card, so the conversation keeps its place.
+          // sits beside 展开过程; #157 mounts the filled card at body level (see below).
           open
             ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon[fill ? 'collapse' : 'expand'](13), onClick: () => setFill((x) => !x), 'data-dsh-bots-process-fill': id, 'aria-pressed': fill, title: fill ? t('taskProcessExitFill') : t('taskProcessFill') }, fill ? t('taskProcessExitFill') : t('taskProcessFill'))
             : null,
