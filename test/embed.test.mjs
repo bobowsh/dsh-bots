@@ -15,7 +15,7 @@ function fakeSessions({ retainThrows = null } = {}) {
   return {
     calls,
     retain(sessionId, options) {
-      calls.push({ kind: 'retain', sessionId, source: options?.source });
+      calls.push({ kind: 'retain', sessionId, source: options?.source, facets: options?.facets });
       if (retainThrows) throw retainThrows;
       const by = counts.get(sessionId) ?? {};
       by[options.source] = (by[options.source] ?? 0) + 1;
@@ -51,7 +51,8 @@ test('embed: a hold retains the Session under its own source and releases it onc
   assert.equal(hold.ok, true);
   assert.equal(hold.reason, '');
   assert.ok(hold.reference);
-  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'session-a', source: EMBED_SOURCE }]);
+  // The hold also keeps the `conversation` facet: DSH 0.3 renders no rows without it (issue #155).
+  assert.deepEqual(sessions.calls, [{ kind: 'retain', sessionId: 'session-a', source: EMBED_SOURCE, facets: { conversation: true } }]);
   assert.equal(EMBED_SOURCE, 'botsTaskView');
   // The hold sits beside the views that already hold the Session; it does not replace them.
   assert.deepEqual(hold.describe(), { count: 1, by: { botsTaskView: 1 } });
@@ -120,6 +121,7 @@ test('embed: the client carries the same rules as lib/embed.mjs', () => {
   const hold = clientEmbed.embedSession(sessions, 'session-a');
   assert.equal(clientEmbed.EMBED_SOURCE, EMBED_SOURCE);
   assert.equal(hold.ok, true);
+  assert.deepEqual(sessions.calls.at(-1).facets, { conversation: true }, 'the client copy keeps the conversation facet too');
   assert.deepEqual(hold.describe(), { count: 1, by: { [EMBED_SOURCE]: 1 } });
   assert.equal(hold.release(), true);
   assert.equal(hold.release(), false);
