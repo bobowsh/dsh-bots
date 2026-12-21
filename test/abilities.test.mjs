@@ -21,3 +21,12 @@ test('an upgraded bot keeps the tool names it saved; the Windows pwsh fix is not
   assert.deepEqual(saved.tools.deny, legacyDeny);
   assert.equal(saved.tools.deny.includes('pwsh'), false);
 });
+
+test('#153: the office ability covers the Harness 0.3 document_* tools and still finds the older office_* ones', () => {
+  const office = ABILITIES.find((ability) => ability.id === 'office');
+  for (const name of ['document_render', 'document_convert', 'document_recalculate', 'office_render', 'office_convert', 'office_recalculate']) {
+    assert.ok(office.tools.includes(name), name);
+  }
+  assert.ok(denyFor(['office']).includes('document_render'));
+  assert.ok(disabledAbilities(denyFor(['office'])).includes('office'));
+});

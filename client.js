@@ -8660,7 +8660,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         set({ deny: [...next].sort() });
       };
       const lang = langOf(t);
-      const abilities = (Array.isArray(catalog?.abilities) ? catalog.abilities : []).filter((ab) => Array.isArray(ab.available) && ab.available.length > 0);
+      // Every toolkit is listed, also one this Harness has no tools for: it says so instead of disappearing (#153).
+      const abilities = Array.isArray(catalog?.abilities) ? catalog.abilities.map((ab) => ({ ...ab, available: Array.isArray(ab.available) ? ab.available : [] })) : [];
       const chosen = draft.model ? models.find((m) => modelKey(m) === modelKey(draft.model)) : null;
       const knownModel = !draft.model || Boolean(chosen);
       const efforts = Array.isArray(chosen?.efforts) ? chosen.efforts : [];
@@ -8791,15 +8792,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                     'div',
                     { 'data-dsh-bots-abilities': true, style: { display: 'flex', flexDirection: 'column', border: `1px solid ${C.border1}`, borderRadius: 12, overflow: 'hidden', background: C.layer1 } },
                     abilities.map((ab, i) => {
+                      // None of its tools is here: the row stays, marked unavailable, and its switch does nothing.
+                      const none = ab.available.length === 0;
                       const teamOff = ab.available.length > 0 && ab.available.every((x) => teamDeny.has(x));
-                      const on = !teamOff && abilityOn(ab, inEffect);
+                      const on = !none && !teamOff && abilityOn(ab, inEffect);
                       const warn = ab.risky && on;
                       const gated = teamOff ? [] : ab.available.filter((x) => routerDeny.has(x));
                       const blocked = routerBlocked(gated);
                       const whole = gated.length > 0 && gated.length === ab.available.length;
+                      const noneHint = t('abilityNoneHint', { tools: (ab.tools ?? []).join(', ') });
                       return h(
                         'div',
-                        { key: ab.id, 'data-dsh-bots-ability': ab.id, 'data-on': on, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderTop: i ? `1px solid ${C.border1}` : 'none', background: warn ? tint(C.warn, 8) : 'transparent' } },
+                        { key: ab.id, 'data-dsh-bots-ability': ab.id, 'data-on': on, ...(none ? { 'data-dsh-bots-ability-unavailable': true } : {}), style: { display: 'flex', alignItems: 'center', gap: 12, padding: '10px 14px', borderTop: i ? `1px solid ${C.border1}` : 'none', background: warn ? tint(C.warn, 8) : 'transparent', ...(none ? { opacity: 0.7 } : {}) } },
                         h('span', { style: { width: 30, height: 30, borderRadius: 9, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flex: 'none', background: on ? tint(ab.risky ? C.warn : C.label, 14) : C.layer2, color: on ? (ab.risky ? '#b45309' : C.label) : C.faint } }, ABILITY_ICON[ab.id]?.() ?? Icon.sparkle(14)),
                         h(
                           'div',
@@ -8808,6 +8812,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                             'span',
                             { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
                             h('span', { style: { fontWeight: 600, color: on ? C.primary : C.muted } }, pick(ab.name, lang)),
+                            none ? h(Badge, { color: C.muted, title: noneHint, 'data-dsh-bots-ability-none': ab.id }, t('abilityNone')) : null,
                             ab.risky ? h(Badge, { color: '#d97706' }, Icon.alert(10), t('risky')) : null,
                             teamOff ? h(Badge, { color: C.muted, title: t('teamOffHint'), 'data-dsh-bots-team-off': ab.id }, t('teamOff')) : null,
                             gated.length
@@ -8821,8 +8826,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                           ),
                           h('span', { style: { fontSize: TINY, color: C.muted } }, pick(ab.description, lang)),
                         ),
-                        h('span', { className: 'dshb-mono', title: ab.available.join(', '), style: { fontSize: 11, color: C.faint, flex: 'none' } }, t('nTools', { n: ab.available.length })),
-                        h(Switch, { on, disabled: teamOff, title: teamOff ? t('teamOffHint') : pick(ab.name, lang), onChange: (v) => set(gated.length ? toggleRouterAbility(draft, ab, v, routerDeny) : { deny: toggleAbility(draft.deny, ab, v) }), 'data-dsh-bots-ability-switch': ab.id }),
+                        h('span', { className: 'dshb-mono', title: none ? noneHint : ab.available.join(', '), style: { fontSize: 11, color: C.faint, flex: 'none' } }, t('nTools', { n: ab.available.length })),
+                        h(Switch, { on, disabled: teamOff || none, title: none ? noneHint : teamOff ? t('teamOffHint') : pick(ab.name, lang), onChange: (v) => set(gated.length ? toggleRouterAbility(draft, ab, v, routerDeny) : { deny: toggleAbility(draft.deny, ab, v) }), 'data-dsh-bots-ability-switch': ab.id }),
                       );
                     }),
                   ),
@@ -14948,6 +14953,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         abilitiesHint: "What {name} can do with the Harness’s built-in tools. Turning one off hides its tools from this bot only.",
         risky: "Use with care",
         nTools: "{n} tools",
+        abilityNone: "Not installed",
+        abilityNoneHint: "This Harness has none of these tools: {tools}",
         advancedTools: "Advanced: per tool ({allowed} of {total} allowed)",
         harnessPickerTitle: "Add skills from this Harness",
         harnessPickerNote: "Linked by name, never copied: they stay up to date.",
@@ -16507,6 +16514,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         abilitiesHint: "{name} 能用 Harness 内置工具做哪些事。关掉某项能力，只对这个 Bot 隐藏相关工具。",
         risky: "谨慎开启",
         nTools: "{n} 个工具",
+        abilityNone: "此环境没有",
+        abilityNoneHint: "这个 Harness 没有这些工具：{tools}",
         advancedTools: "高级：按工具设置（允许 {total} 个中的 {allowed} 个）",
         harnessPickerTitle: "从 Harness 添加技能",
         harnessPickerNote: "按名称引用，不复制内容，始终保持最新。",
