@@ -17,12 +17,13 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   lead, and one dispatcher serves them all.
 - **Several things at once.** Each piece of work handed out is a task in a conversation of its own, four at a time by
   default, so a bot's own chat stays free for you. A watchdog checks every 5 minutes: it retries passing errors,
-  asks a quiet task for a report and flags the ones that stall.
+  asks a quiet task for a report and flags the ones that stall. Work still goes out when a model fills in a report
+  status it does not need.
 - **A board.** Every request is a card, numbered within its project (`OPC-12`), and a card can wait for others; drag
   one from To do to In progress and work starts.
 - **A chat that reads like a chat app.** Reply to any message to open a thread, where the bot sees that message and
   what came before it. Send pictures and reference any file on your computer; the files a bot hands you show as
-  cards and preview beside the chat.
+  cards and preview beside the chat. The panel shows an unread count for each bot’s main chat and a divider at the first unread reply.
 - **Memory that builds up.** Four layers of notes (a bot's own, global, squad, project), written after each piece of
   work and tidied every night, all yours to read and edit in the panel.
 - **Each bot on its own model.** The models Harness already has, any OpenAI-, Anthropic- or Gemini-compatible
@@ -90,8 +91,9 @@ language you write in.
 
 ## The board
 
-Every request is a card, and its tasks decide which column it is in: To do, In progress, Waiting for you, Done. Open a card
-to see your own words, the questions waiting for you, what was delivered and the history of the whole request.
+Every request is a card. **Waiting for you** holds questions, approvals and work that needs your intervention.
+When the team finishes a request, the card goes to **To review**. The sidebar counts the results you haven’t opened.
+Open a card to see the result and it moves to **Done**. Cards you mark done yourself go straight to **Done**.
 
 ![Board](https://raw.githubusercontent.com/kadaliao/dsh-bots/main/docs/en-board.png)
 
@@ -99,7 +101,8 @@ to see your own words, the questions waiting for you, what was delivered and the
 
 Add **Feishu / Lark**, **Telegram**, **Slack** or **Discord** under **Apps** and connect it to the dispatcher: what
 you send the chat bot goes to the team as if you typed it in the panel, and the result comes back to the chat you
-asked in. Harness connects out to each of them, so the computer needs no public address, and only the people you
+asked in; when a bot needs you to choose, it asks there too, and you reply with a number, away from the computer.
+Harness connects out to each of them, so the computer needs no public address, and only the people you
 paired can talk to it. The setup steps for each app (Feishu scopes, the Slack manifest) are in the
 [guide](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#message-your-team-from-feishu-telegram-slack-or-discord).
 

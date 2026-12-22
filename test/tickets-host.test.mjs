@@ -284,10 +284,10 @@ test('progress is only recorded: it does not wake the router', async () => {
   assert.equal(agentOf(atlasSid).deliveries.length, before);
   assert.equal(api.tickets.get(t2.id).reports.length, 1);
   assert.equal(api.state().bots.find((b) => b.id === forge().id).tickets.working, 2);
-  // A report needs a status; `status` outside a task conversation is refused.
+  // A report needs a status; outside a task conversation there is nothing to report on.
   await assert.rejects(call('bot_send_message', { text: 'no status' }, t2.sessionId), /needs a status/);
   await assert.rejects(call('bot_send_message', { to: '@atlas', text: 'naming the requester is a report too' }, t2.sessionId), /needs a status/);
-  await assert.rejects(call('bot_send_message', { to: '@forge', status: 'done', text: 'x' }, atlasSid), /only for reports/);
+  await assert.rejects(call('bot_send_message', { status: 'done', text: 'x' }, atlasSid), /only for reports/);
 });
 
 test('a done report is shown to the person as it is, ends the ticket and frees its slot; the router is told without waking (0.9)', async () => {
@@ -673,6 +673,99 @@ test('live status: a home and a task Session say what they do now, with secrets 
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 2 } } });
 });
 
+test('a status on a message to another bot is ignored, and said so: models that fill in every parameter can still delegate', async () => {
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 10 } } });
+  // Every parameter filled in, as such a model sends it.
+  const filled = { ticket: '', status: 'progress', title: 'Check the release', thread: '', report_to: 'thread', need: '', project: '', images: [] };
+  agentOf(atlasSid).inbox.nextStep.push({ id: 'bots:panel:pfilled01', role: 'user', content: [{ type: 'text', text: '[Panel]\n' }, { type: 'text', text: 'Is the latest release healthy?' }], source: { kind: 'user' } });
+  const [r] = await h.step(atlasSid, { calls: [{ name: 'bot_send_message', args: { ...filled, thread: 'panel', need: 'Is the latest release healthy?', to: '@forge', text: 'Check the latest release.' } }] });
+  assert.match(r.text, /^Opened task/);
+  assert.match(r.text, /`status` was ignored: it is only for reports from a task conversation\.$/);
+  assert.equal(r.statusIgnored, true);
+  const metaOf = (v) => h.tools.get('bot_send_message').output.presentationMeta({}, v);
+  assert.equal(metaOf(r).statusIgnored, true, 'the client is told, so it shows no report');
+  const t = api.tickets.get(r.ticket.id);
+  assert.equal(t.title, 'Check the release');
+  assert.equal(t.reports.length, 0, 'nothing was reported');
+  // Adding to that task.
+  const added = await call('bot_send_message', { ...filled, to: '', ticket: t.id, text: 'Staging too.' }, atlasSid);
+  assert.match(added.text, /^Added to task .*`status` was ignored/);
+  // From a task conversation: a sub-task for a teammate, and no report on its own task.
+  const sub = await call('bot_send_message', { ...filled, to: '@scout', text: 'Look up the release date.' }, t.sessionId);
+  assert.match(sub.text, new RegExp(`^Opened task .*it is only for reports to whoever asked for task ${t.id} \\(leave out "to" and "ticket"\\)`));
+  assert.equal(api.tickets.get(sub.ticket.id).parentId, t.id);
+  assert.equal(api.tickets.get(t.id).reports.length, 0);
+  // A result, a blocker or a question sent to a teammate may be a report gone the wrong way: nothing is sent.
+  const count = api.tickets.list().length;
+  for (const status of ['done', 'blocked', 'question']) {
+    await assert.rejects(call('bot_send_message', { ...filled, status, to: '@scout', text: 'Fixed.' }, t.sessionId), /nothing was sent: .*To report, leave out `to` and `ticket`; to message @scout, leave out `status`/);
+  }
+  const before = agentOf(api.tickets.get(sub.ticket.id).sessionId).deliveries.length;
+  await assert.rejects(call('bot_send_message', { ...filled, status: 'blocked', to: '', ticket: sub.ticket.id, text: 'Stuck.' }, t.sessionId), /nothing was sent/);
+  assert.equal(agentOf(api.tickets.get(sub.ticket.id).sessionId).deliveries.length, before, 'nor is it added to the sub-task');
+  assert.equal(api.tickets.list().length, count);
+  assert.equal(api.tickets.get(t.id).ended, undefined);
+  assert.equal(api.tickets.get(t.id).reports.length, 0);
+  // Filled in the same way, a report is still one.
+  const report = await call('bot_send_message', { ...filled, to: '', text: 'Half way.' }, t.sessionId);
+  assert.match(report.text, /^Recorded on task/);
+  assert.equal(report.statusIgnored, undefined);
+  assert.equal('statusIgnored' in metaOf(report), false);
+  assert.equal(api.tickets.get(t.id).reports.length, 1);
+  // A task that cannot start says it too.
+  const controller = h.ctx.get('sessionController');
+  const { create } = controller;
+  controller.create = async () => { throw new Error('no room'); };
+  try {
+    const failed = await call('bot_send_message', { ...filled, to: '@forge', text: 'One more.' }, atlasSid);
+    assert.equal(failed.stage, 'failed');
+    assert.match(failed.text, /could not start: .*`status` was ignored/);
+  } finally {
+    controller.create = create;
+  }
+  // Without a status nothing is said about it.
+  const plain = await call('bot_send_message', { to: '@forge', text: 'Another thing.' }, atlasSid);
+  assert.doesNotMatch(plain.text, /status/);
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 2 } } });
+  // Housekeeping: this test opens several tasks and the worker slots they hold are freed by the route
+  // that ends a task, not by the store the other tests end theirs with — so hand them back here, and
+  // put the limit back, before the tests that start tasks in a worktree run.
+  for (const x of api.tickets.list()) {
+    if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  }
+  await api.pump();
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
+});
+
+for (const status of ['done', 'blocked', 'question']) {
+  test(`from a bot's home, "${status}" on a message to another bot is ignored too: it opens a task and reports nothing`, async () => {
+    const before = api.tickets.list().map((t) => ({ id: t.id, reports: t.reports.length, ended: t.ended?.outcome }));
+    const r = await call('bot_send_message', { to: '@scout', status, text: `Look into it (${status}).` }, atlasSid);
+    assert.match(r.text, /^Opened task .*`status` was ignored: it is only for reports from a task conversation\.$/);
+    assert.equal(r.statusIgnored, true);
+    const t = api.tickets.get(r.ticket.id);
+    assert.equal(t.botId, scout().id);
+    assert.equal(t.reports.length, 0);
+    assert.equal(t.ended, undefined);
+    // One new task, and no other one reported on or ended.
+    const after = api.tickets.list().filter((x) => x.id !== t.id).map((x) => ({ id: x.id, reports: x.reports.length, ended: x.ended?.outcome }));
+    const byId = (a, b) => a.id.localeCompare(b.id);
+    assert.deepEqual(after.sort(byId), before.sort(byId));
+  });
+}
+
+test('a status on a message that opens no task is ignored too: to the dispatcher, and from a conversation of no bot', async () => {
+  const count = api.tickets.list().length;
+  await call('bot_send_message', { to: '@forge', text: 'Hello.' }, 'session-of-no-bot'); // gives Forge a home
+  const toRouter = await call('bot_send_message', { to: '@atlas', status: 'progress', text: 'The docs moved.' }, forge().sessionId);
+  assert.match(toRouter.text, /^Delivered to @atlas, the dispatcher.*`status` was ignored/);
+  assert.equal(toRouter.statusIgnored, true);
+  const outside = await call('bot_send_message', { to: '@forge', status: 'progress', text: 'Hello again.' }, 'session-of-no-bot');
+  assert.match(outside.text, /^Delivered to @forge\..*`status` was ignored/);
+  assert.equal(outside.statusIgnored, true);
+  assert.equal(api.tickets.list().length, count, 'neither opens a task');
+});
+
 test('after a restart: working tickets keep their slots, queued ones start, a pending assignment is not sent twice', async () => {
   const home = mkdtempSync(join(tmpdir(), 'bots-restart-'));
   const dir = join(home, 'cache', 'bots');
@@ -919,7 +1012,10 @@ test('a project task runs isolated in a git worktree; its page shows path, branc
   const project = api.routes['projects/save'].post({ project: { name: 'Isolated', key: 'ISO', dir: repo } }).project;
 
   // Clear what still waits so this task holds a slot at once, in a worktree of its own.
-  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  // Ending a task through its route, not the store: only that path frees the worker slot it holds,
+  // and this test must not leave the limit short of the tasks that follow.
+  for (const x of api.tickets.list()) if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  await api.pump();
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
   const made = api.tickets.create({ title: 'Isolated task #38', text: 'Ship it.', botId: forge().id, projectId: project.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id } });
   await api.pump();
@@ -962,7 +1058,10 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
   git(['commit', '-q', '-m', 'init']);
   const project = api.routes['projects/save'].post({ project: { name: 'Again', key: 'AGN', dir: repo } }).project;
 
-  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  // Ending a task through its route, not the store: only that path frees the worker slot it holds,
+  // and this test must not leave the limit short of the tasks that follow.
+  for (const x of api.tickets.list()) if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  await api.pump();
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
   const made = api.tickets.create({ title: 'Comes back', text: 'Do it.', botId: forge().id, projectId: project.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id } });
   await api.pump();
@@ -1016,7 +1115,10 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
 test('a project whose folder is not a git repository is not isolated; its page says so', async () => {
   const plain = mkdtempSync(join(tmpdir(), 'bots-plain-'));
   const project = api.routes['projects/save'].post({ project: { name: 'Plain', key: 'PLN', dir: plain } }).project;
-  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  // Ending a task through its route, not the store: only that path frees the worker slot it holds,
+  // and this test must not leave the limit short of the tasks that follow.
+  for (const x of api.tickets.list()) if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  await api.pump();
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
   const made = api.tickets.create({ title: 'Unisolated task', text: 'Do it.', botId: forge().id, projectId: project.id, requester: { kind: 'user' } });
   await api.pump();
@@ -1045,7 +1147,10 @@ test('the watchdog does not switch the project folder under a task that runs in 
   run(['checkout', '-q', '-b', 'parked']);
   const project = api.routes['projects/save'].post({ project: { name: 'Busy', key: 'BSY', dir: repo } }).project;
 
-  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  // Ending a task through its route, not the store: only that path frees the worker slot it holds,
+  // and this test must not leave the limit short of the tasks that follow.
+  for (const x of api.tickets.list()) if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  await api.pump();
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
   const made = api.tickets.create({ title: 'In folder', text: 'Go.', botId: forge().id, projectId: project.id });
   await api.pump();

@@ -115,6 +115,11 @@ order they were said. Send as many messages as you like, whenever you like. To g
 the way a chat app quotes a reply: the reply shows at the end of the chat with that message quoted on top, and the
 bot answers in that message's **thread**.
 
+The sidebar counts unread replies in each bot’s **main chat**. A divider marks the first unread reply. When the panel
+is in the foreground, it marks the chat read through the last reply visible on screen. New replies off screen stay unread
+while you scroll up or switch away. Your own messages, messages between bots and replies in threads are excluded.
+Reading a report in chat leaves the card on the board for you to review.
+
 On wide screens, drag the edge of the Bots navigation, thread or file preview to resize it. You can also Tab to the
 divider and use the left and right arrow keys, or press Home or End for the smallest or largest width. The chat itself
 is 880 pixels wide and centred; on a big screen you can widen it: move the pointer into the space beside the chat until
@@ -251,13 +256,17 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   saying what you get rather than who does it ("Q3 competitor pricing table (North America + Europe)", not "@scout
   researches North American pricing"). Tasks for the same request count toward it, and what you add later joins it.
   When the dispatcher did not restate one, the title is your own words, and the page says so.
-- **Its column comes from its tasks**: **To do** (filed for later, nobody took it yet), **In progress** (with how many
-  tasks are done and the latest word), **Waiting for you** (a task asks you something, waits for you to allow a tool, or cannot go on, or the work did not get done)
-  and **Done**. Dropped cards fold away below. A follow-up reopens the task, and the card is in progress again. The
-  first three columns show the latest change on top; Done, the dropped cards (and **Archived**) show the card finished
-  last on top, and its tasks archived or a new title after that do not move it. You
-  don't move cards between columns by hand, except for two moves: drag a card from **To do** to **In progress** to
-  start it, or onto **Done** to mark it done (its tasks still under way are closed, after you confirm).
+- Cards filed for later start in **To do**. Follow the work in **In progress**. **Waiting for you** holds questions,
+  tool approvals and work that stalled or failed. Dropped cards fold away below.
+- **To review** holds results you haven’t opened yet, including cards the dispatcher marked done. The sidebar shows
+  the count beside **Requests**. Choose **Only show results to review** to find them across pages. When you open a
+  card and its details load, it moves to **Done**. A reopened card returns to **To review** when it finishes again.
+  Cards you mark done yourself and cards already done before the upgrade count as read. Archived cards are excluded.
+  Work that depends on a card can start as soon as it finishes, even before you review it.
+- **Order and dragging.** The first three columns show the latest change on top. To review, Done, dropped cards and
+  **Archived** show the last to finish first. Viewing a result, archiving a task or renaming a card keeps its finish time.
+  Drag a card from **To do** to **In progress** to start it, or onto **Done** to mark it done (its tasks still under way
+  are closed after you confirm).
 - **File a card yourself**: **New card** takes a title, a description, a project and who takes it. Given to the
   dispatcher (the default), the card arrives in its chat as your message, marked as the card, and the tasks it opens
   for it count toward the card. Given to one teammate, it goes straight to that bot as a task, opened on the
@@ -454,9 +463,22 @@ Every 5 minutes Bots checks the tasks in progress by fixed rules; no model judge
 A bot can stop and ask you a multiple-choice question (Harness's `ask_user_question`). The question shows as a card
 above the message box, in the bot's Chat and on the task's page, and the bot or task is marked as needing you. Pick an
 option or type your own answer; answering in the Harness conversation works too, and whichever answer comes first
-counts. If the work came from a chat app, the bot also posts there that it is waiting for your answer in DeepSeek
-Harness. The answer itself is given in Harness, not in the chat. Plan reviews are answered in the conversation; the
-card links to it. A waiting question does not survive a restart of Harness.
+counts. Plan reviews are answered in the conversation; the card links to it. A waiting question does not survive a
+restart of Harness.
+
+If the work came from a chat app (Feishu, Telegram, Slack, Discord, a GitHub issue), the question is posted in that
+chat with its options numbered, and **you answer it right there, without going back to the computer**:
+
+- Reply with a number (`2`), an option's words, or your own answer. Where several may be picked, reply `1, 3`. The bot
+  says which answer it took.
+- Several questions asked at once come one at a time: answer one and the next follows.
+- In a group, reply to the question (or @mention the bot) with your answer.
+- To talk about something else first, start with a @handle, such as `@atlas`. Once you have said something else in that
+  chat, answer with a number, an option's words, or a reply to the question; any other words go to the dispatcher as
+  usual.
+- When several questions wait in one chat, reply to (quote) the one you mean; for a number alone, the bot asks which.
+
+Only people you paired can answer.
 
 ### When a tool waits for your approval
 
@@ -466,8 +488,10 @@ page, with what the tool wants to do, **Allow once** and **Reject**; deciding in
 and the first decision counts. The task is marked **Needs your approval** in the task list and in the chat line of the
 bot that handed it out, and the watchdog leaves it alone while it waits. When the bot that asked for the task checks on
 it or adds to it, it is told that the task waits for your approval, so it sends you there instead of messaging the task
-again. If the work came from a chat app, the bot posts there once that it waits for your approval in DeepSeek Harness;
-a reply in the chat does not decide it.
+again. If the work came from a **private chat** in a chat app, the bot asks you there: reply "allow" and it does this
+once, "reject" and it does not. Only those words count (允许 and 拒绝 too); a number, "yes" or anything else does not,
+and goes to the dispatcher as usual. Work from a **group** is decided in Harness: the group hears once that it waits,
+since anyone there could reply.
 
 For work that has to finish while nobody is around, such as scheduled tasks or a batch of tasks, turn on
 **Approvals → Approve tools automatically** on the bot's **Profile** page (off by default). Once saved, every tool call
@@ -774,11 +798,13 @@ the replies come back to the chat, including the dispatcher's report once its te
 Feishu uses its long connection: the Harness connects out to Feishu, so your computer needs no public
 address. The same steps work for Lark; the panel finds out which one your app belongs to.
 
-1. Open the developer console at https://open.feishu.cn/app (Lark: https://open.larksuite.com/app) and
-   create an app of the **Agent** type (智能体). The bot, the scopes it needs and the long connection for
-   messages come set up, so there are no scopes to add, events to subscribe or versions to publish.
-2. Copy the **App ID** and **App Secret** from **Credentials & Basic Info**, add **Feishu / Lark** under
-   **Apps** with them, connect it to the dispatcher and save. The long connection comes up.
+1. Open the developer console at https://open.feishu.cn/app (Lark: https://open.larksuite.com/app). In the
+   banner for creating an agent app (创建飞书智能体应用) click **Create now** (立即创建), give it a name and a
+   picture, and click **Create now** again. The bot, the scopes it needs and the long connection for messages
+   come set up, so there are no scopes to add, events to subscribe or versions to publish.
+2. The next page shows the **App ID** and **App Secret** (later they are under the app's **Credentials & Basic
+   Info**); copy them. Add **Feishu / Lark** under **Apps** (Team & office; not **Feishu Open Platform**) with
+   them, connect it to the dispatcher and save. The long connection comes up.
 3. In Feishu, open a chat with the bot (search for the app, or use **Open in Feishu** in the panel) and
    send the pairing code. For a group, add the bot to the group and @ it.
 
@@ -790,7 +816,8 @@ A custom app still works; you set it up yourself:
 1. **Add Features** → **Bot**.
 2. **Permissions & Scopes** (**Batch import/export scopes** accepts the JSON below):
    - required: `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message:send_as_bot`
-   - optional: `contact:contact.base:readonly` + `contact:user.base:readonly` (sender names),
+   - optional: `contact:user.basic_profile:readonly` (sender names; without it, `contact:contact.base:readonly` +
+     `contact:user.base:readonly` with a contact range that covers these people),
      `im:message.reactions:write_only` (a "Typing" reaction while the team works), `im:chat:readonly` (group names),
      `im:message:readonly` (the images and files you send, and the chat context below: the message you reply to, chat history you forward, with their pictures and files),
      `im:resource` (sending you the pictures and files the bots hand over),
@@ -805,7 +832,7 @@ A custom app still works; you set it up yourself:
    use it, and publish (an admin may need to approve).
 
 ```json
-{"scopes":{"tenant":["im:message.p2p_msg:readonly","im:message.group_at_msg:readonly","im:message:send_as_bot","im:message.reactions:write_only","contact:contact.base:readonly","contact:user.base:readonly","im:chat:readonly","im:message:readonly","im:resource"],"user":[]}}
+{"scopes":{"tenant":["im:message.p2p_msg:readonly","im:message.group_at_msg:readonly","im:message:send_as_bot","im:message.reactions:write_only","contact:user.basic_profile:readonly","im:chat:readonly","im:message:readonly","im:resource"],"user":[]}}
 ```
 
 </details>
@@ -932,8 +959,12 @@ and the team takes it:
 - **No public address**: Harness asks GitHub every minute for labelled issues and new comments (with an ETag, so an
   unchanged answer costs no rate limit). Issues labelled while Harness was closed are caught up when it starts. On its
   first start it looks from then on: label an older issue again to hand it out.
-- The token's account is the one that comments; a bot account of its own reads best. Its own comments (and anything
-  marked `<!-- dsh-bots -->`) are never read back as messages.
+- **The token's account is the one that comments.** Your own works: the team takes the issues you open, and reads what
+  you comment in a repository you own or on an issue you opened or labelled. A bot account of its own makes it clearer
+  who said what. Comments Bots posts carry `<!-- dsh-bots -->` and are never read back as messages; one a bot posts as
+  you with another tool (`gh`, say) has no mark, and is taken for yours.
+- **Nobody else is mentioned**: a comment that names one of your bots writes `@forge` as code, so whoever has that name
+  on GitHub is not notified.
 - **GitHub Enterprise**: write the repositories as their addresses (`https://github.example.com/owner/repo`), and make
   the token on that server. The app then talks to the server's API (`/api/v3`, or `api.<name>.ghe.com` on GHE.com). One
   app watches one server; add it once more for another. A project's **GitHub repository** takes the same address.
@@ -957,7 +988,9 @@ and the team takes it:
   dispatcher's prompt lists the projects. Edits apply at once; a change to an app or a connection applies the next
   time the conversation starts.
 - `bot_send_message` from a bot's own conversation opens a task and returns at once; from a task's
-  conversation it reports to whoever asked (with a status) or opens a sub-task. A message to the dispatcher
+  conversation it reports to whoever asked (with a status) or opens a sub-task. A status on
+  handed-out work is ignored and the work goes out; only from a task's conversation are `done`, `blocked` and
+  `question` to another bot refused, as they may be a report sent to the wrong one. A message to the dispatcher
   opens no task: it goes into the dispatcher's own conversation (one sent from a task names it, and the
   dispatcher's answer is added to that task). The dispatcher names the request a task serves with `need`
   ([The board](#the-board-every-request-as-a-card-filed-under-projects)). Two bots may exchange at most 16 messages in 10
@@ -1066,7 +1099,9 @@ Connections tab turns it back on.
   address and token per run. Bots itself keeps only the session id of each conversation, in `cli-sessions.json`.
 - Nothing leaves your machine except through the bots' own conversations (your configured model), the
   memory passes (a run's or a task's transcript and the bot's notes, to the bot's model or the memory model), the
-  LiteLLM price list (downloaded from GitHub weekly), the apps you connect, the image model when you generate an avatar, GitHub when you import skills, and the
+  LiteLLM price list (downloaded from GitHub weekly), the apps you connect, the image model when you generate an avatar, GitHub when you import skills, npm when
+  Bots checks for its own new version, the pages behind links that appear in a chat, for their previews (YouTube links ask YouTube, X links go through the third-party
+  `api.fxtwitter.com`; each sees the link), and the
   Feishu / Lark, Telegram, Slack or Discord API when you connect a chat app (the bots' replies to paired
   people, typing indicators, and the one-line note to strangers; Feishu is also asked for the messages a paired
   person's message replies to, the topic it is in, or the chat history they forwarded to the bot; those may be other

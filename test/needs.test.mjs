@@ -114,6 +114,48 @@ test('the person\'s words are capped, the request itself kept; snapshots write o
   assert.deepEqual(needs.list().map((x) => x.id).sort(), [n.id, old[2]].sort());
 });
 
+test('a result is reviewed once per completion, even at the same time, without moving the card', () => {
+  const dir = dirOf();
+  let now = T0;
+  const needs = createNeeds(dir, { now: () => now });
+  const n = needs.create({ title: 'Weekly report' });
+  const done = { status: 'done', done: 1, total: 1, failed: 0, stalled: 0 };
+  needs.snapshot(n.id, done);
+  const first = n.completion;
+  assert.ok(first);
+  needs.snapshot(n.id, { ...done, total: 2 });
+  assert.equal(n.completion, first);
+  needs.snapshot(n.id, { ...done, status: 'working' });
+  needs.snapshot(n.id, done);
+  assert.notEqual(n.completion, first);
+  now += 1000;
+  needs.markViewed(n.id, first);
+  assert.notEqual(n.viewed, n.completion, 'a late receipt cannot clear the next result');
+  needs.markViewed(n.id, n.completion);
+  const saved = createNeeds(dir).get(n.id);
+  assert.equal(saved.viewed, n.completion);
+  assert.equal(saved.updatedAt, T0);
+  assert.equal(saved.snapshot.at, T0);
+  const manual = needs.create({ title: 'Manual' });
+  needs.close(manual.id, { by: 'user', outcome: 'done' });
+  assert.ok(manual.completion);
+  assert.equal(manual.viewed, manual.completion);
+  needs.snapshot(manual.id, done);
+  assert.equal(manual.viewed, manual.completion);
+});
+
+test('existing results stay read on upgrade, including after a snapshot refresh', () => {
+  const dir = dirOf();
+  const old = { id: 'nold00001', title: 'Old', snapshot: { status: 'done', at: T0 } };
+  writeFileSync(join(dir, 'needs.json'), JSON.stringify({ version: 1, needs: [old] }));
+  const needs = createNeeds(dir);
+  const n = needs.snapshot(old.id, { status: 'done', done: 1, total: 1, failed: 0, stalled: 0 });
+  assert.equal(n.completion, n.viewed);
+  needs.snapshot(n.id, { status: 'working' });
+  needs.snapshot(n.id, { status: 'done' });
+  assert.notEqual(n.completion, n.viewed);
+});
+
 test('an unreadable needs file is set aside, not written over', () => {
   const dir = dirOf();
   writeFileSync(join(dir, 'needs.json'), '{nope');

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { MARKER, TOKEN_REJECTED, VOUCHED, apiBaseOf, cleanRepo, createConnector, kind, repoUrl, reposOf } from '../lib/channels/github.mjs';
+import { MARKER, TOKEN_REJECTED, VOUCHED, apiBaseOf, cleanRepo, createConnector, kind, quietMentions, repoUrl, reposOf } from '../lib/channels/github.mjs';
 
 const T0 = Date.parse('2026-11-19T10:00:00Z');
 const iso = (ms) => new Date(ms).toISOString();
@@ -210,7 +210,7 @@ test('comments on issues that arrived come through, never the bot\'s own; edited
   await c.pollNow();
   api.state.comments['acme/site'] = [
     comment(201, 12),
-    comment(202, 12, { user: { login: 'acme-bots' } }),
+    comment(202, 12, { user: { login: 'acme-bots' }, author_association: 'MEMBER' }),
     comment(203, 12, { user: { login: 'someone' }, body: `Done.\n\n${MARKER}` }),
     comment(204, 99),
     comment(205, 12, { user: { login: 'passer' }, author_association: 'NONE' }),
@@ -254,4 +254,63 @@ test('send posts a comment on the issue with the marker; without an issue it ref
   assert.deepEqual(await c.send('acme/site', 'Fixed in #14.', { threadId: '12' }), { ids: ['5001'] });
   assert.deepEqual(api.state.posted, [{ repo: 'acme/site', number: 12, body: `Fixed in #14.\n\n${MARKER}` }]);
   await assert.rejects(c.send('acme/site', 'hello'), /a GitHub reply goes to an issue/);
+});
+
+test('a person\'s own token: the issues they open and what they comment count; the bots\' comments do not come back', async () => {
+  const api = fakeGitHub({ user: { id: 1, login: 'Kada', name: 'Kada' } });
+  const { c, seen } = connector(api);
+  await c.start();
+  const stranger = { user: { login: 'stranger' }, author_association: 'NONE' };
+  api.state.issues['acme/site'] = [issue(12), issue(13, { body: `Filed by a bot.\n\n${MARKER}` }), issue(14, stranger)];
+  api.state.events['acme/site#14'] = [{ event: 'labeled', label: { name: 'bots' }, actor: { login: 'kada' } }];
+  await c.pollNow();
+  assert.deepEqual(seen.messages.map((m) => [m.threadId, m.userId, m.trusted]), [['12', 'kada', true], ['14', 'kada', true]]);
+  assert.deepEqual(seen.memo.repos['acme/site'].own, [12, 14]);
+  const sent = await c.send('acme/site', 'On it.', { threadId: '12' });
+  api.state.comments['acme/site'] = [
+    comment(4001, 12, { author_association: 'MEMBER' }),
+    comment(4002, 14, { author_association: 'COLLABORATOR' }),
+    comment(4003, 12, { body: `Marked.\n\n${MARKER}` }),
+    // One the bots posted whose mark somebody edited away: known by its id.
+    comment(Number(sent.ids[0]), 12, { body: 'On it.' }),
+  ];
+  await c.pollNow();
+  assert.deepEqual(seen.messages.slice(2).map((m) => [m.messageId, m.threadId, m.trusted]), [['c4001', '12', true], ['c4002', '14', true]]);
+});
+
+test('a bot account\'s unmarked comments stay out on others\' issues; a repository owner\'s own count on any issue', async () => {
+  const api = fakeGitHub();
+  const { c, seen } = connector(api);
+  await c.start();
+  api.state.issues['acme/site'] = [issue(12)];
+  await c.pollNow();
+  const own = { user: { login: 'acme-bots' } };
+  api.state.comments['acme/site'] = [comment(301, 12, { ...own, author_association: 'MEMBER' }), comment(302, 12, { ...own, author_association: 'COLLABORATOR' }), comment(303, 12, own)];
+  await c.pollNow();
+  assert.deepEqual(seen.messages.slice(1).map((m) => m.messageId), ['c303']);
+  assert.equal(seen.memo.repos['acme/site'].own, undefined);
+});
+
+test('a comment never mentions the GitHub users who share a bot\'s handle', async () => {
+  const names = ['forge', 'forge-2', 'compass'];
+  const cases = {
+    '@compass is on it, with @Forge.': '`@compass` is on it, with `@Forge`.',
+    '交给@forge-2，抄送 @alice': '交给`@forge-2`，抄送 @alice',
+    "**@forge**'s fix, (@forge)": "**`@forge`**'s fix, (`@forge`)",
+    'see \\@forge, a\\@forge': 'see `@forge`, a\\@forge',
+    'npm i @forge/cli, me@forge.com, @forge.dev, @forger, @forge_x, @forge-3, https://x.test/@forge': 'npm i @forge/cli, me@forge.com, @forge.dev, @forger, @forge_x, @forge-3, https://x.test/@forge',
+    'run `ask @forge` or ``a ` @forge``, then @forge': 'run `ask @forge` or ``a ` @forge``, then `@forge`',
+    '```\n@forge\n```\n@forge\n~~~\n@forge': '```\n@forge\n```\n`@forge`\n~~~\n@forge',
+    'a stray ` here\n\n@forge and `x`': 'a stray ` here\n\n`@forge` and `x`',
+  };
+  for (const [text, want] of Object.entries(cases)) {
+    assert.equal(quietMentions(text, names), want);
+    assert.equal(quietMentions(want, names), want, `again: ${want}`);
+  }
+  assert.equal(quietMentions('@forge', []), '@forge');
+  const api = fakeGitHub();
+  const { c } = connector(api, { handles: () => names });
+  await c.start();
+  await c.send('acme/site', '【Compass】\n@forge fixed it, @kada.', { threadId: '12' });
+  assert.equal(api.state.posted[0].body, `【Compass】\n\`@forge\` fixed it, @kada.\n\n${MARKER}`);
 });

@@ -71,6 +71,7 @@ State = {
     memoryNotes: number,
     tickets: { working, question, stalled, queued },   // counts of unarchived tasks
     asking: number,                             // questions waiting in its home
+    unread: number,                             // unread replies in this bot's main chat
   })[],
   primaryId: string,                            // the dispatcher
   sessionMap: { [sessionId]: botId },           // homes and unarchived task Sessions
@@ -85,7 +86,7 @@ State = {
   dispatcher: 'router',
   routerActive: boolean,                        // router mode in effect now (the dispatcher has a teammate)
   routerNoticePending: boolean,
-  needs: { waiting: number, working: number },  // requests waiting for the person (failed included) and under way
+  needs: { waiting: number, working: number, review: number },  // waiting (including failed), under way, done and awaiting review
   oldLeads: { id, name, handle, team }[],       // see Teams: changes made at start
   leadOffers: LeadOffer[],
   teams: TeamView[],                            // hired template teams, then your own
@@ -602,10 +603,18 @@ replied message, so it sees that message and what came before, and nothing the m
 | Method | Path | Body / query | Answer |
 |---|---|---|---|
 | POST | `send` | `{ to, text, replyTo?, images?, files? }` | `{ ok, sessionId, message }`: `message` is the logged message (`topic`: the root id when it went into a thread; `pending`); none for `/new` alone. `replyTo`: a main-chat message opens (or joins) its thread; a message in a thread keeps it in that thread, quoted. Refused: `/new` in a thread (`a thread has no new topic: send /new in the main chat`), a message of another bot's chat (`that message is not in this chat`). With `images` or `files` ([File references](#file-references)), `text` may be empty |
-| GET | `messages` | `?bot=<id>&limit=200` | `{ items: Message[], threads: { [rootId]: ThreadSummary } }`: the chat as it was said, oldest first (messages whose `chat` is the bot, and those without `chat` from or to it), the messages of threads among the rest with their `quote` (the window as it is: a root older than it is not brought along); `threads` for each item that has a thread |
+| GET | `messages` | `?bot=<id>&limit=200&includeFrom=unread` | `{ items: Message[], threads: { [rootId]: ThreadSummary }, unread: number, firstUnread?: string }`: the chat as it was said, oldest first (messages whose `chat` is the bot, and those without `chat` from or to it), the messages of threads among the rest with their `quote` (the window as it is: a root older than it is not brought along); `threads` for each item that has a thread |
 | GET | `messages` | `?bot=<id>&topic=<rootId>&limit=500` | `{ items: [root, ...replies], threads }` for one thread |
 | GET | `messages` | `?limit=200` | every message, oldest first |
+| POST | `messages/seen` | `{ bot, id }` | `{ ok, unread }` after reading through this main-chat reply in log order. An earlier receipt has no effect. An unknown reply or one from another chat returns `{ ok: false, reason }` |
 | POST | `threads/seen` | `{ bot, root }` | `{ ok, unread: 0 }`: the thread's replies up to now count as read (kept in `discussions.json`, so the same on every device) |
+
+A bot's main chat counts replies addressed to the person (`reply`, `dm` or `report` to `user`) in the retained log.
+A worker answering in the dispatcher's chat counts there. Hidden messages and thread replies are excluded.
+`firstUnread` is the first such unread message id. Optional `includeFrom=unread` extends the window back to that
+reply if it precedes the requested limit. The panel can keep that window open with `includeFrom=<message id>`.
+On upgrade existing messages count as read. The panel sends `messages/seen` through the last visible reply while
+focused. Fetching messages alone advances neither the main chat nor a thread.
 
 ```ts
 ThreadSummary = {
@@ -706,6 +715,7 @@ Message = {
   sid?: string,                     // the Session it was said in
   movedTo?: string, failed?: true, hidden?: true,
   // in `GET messages` only:
+  unread?: true,                    // unread main-chat reply in a bot's timeline
   quote?: { id, from, text /* ≤ 140 */, who?, via? },   // inside a thread: the person's message it replies to (else the root); a bot's: the person's latest of the thread before it
   pending?: true,                   // a panel message no model has taken yet (or waiting for a task to start or a worker slot)
   card?: { id, title, ref? },       // the card a message started
@@ -1045,6 +1055,7 @@ Need = {
   createdAt, updatedAt,
   closed?: { at, by: 'user' | 'dispatcher', outcome?: 'done' },   // outcome 'done': marked done; else dropped
   archivedAt?: number,           // the person put it away: off the board, never pruned; none: on the board
+  completion?: number, viewed?: number,  // completion number and last number viewed for this card
   mergedInto?: string,           // merged away: the need that took it
   snapshot?: { status, done, total, failed, stalled, at },   // its last status, for when its tasks are pruned
 }
@@ -1056,6 +1067,7 @@ NeedRow = {
   latest?: { status, at, botId, ticket, preview },   // a question waiting for the person first, else the latest report
   after?: { id, title, status, ref? }[], afterStuck?: true, afterError?: string, startWith?,   // a card in To do only
   createdAt, updatedAt, endedAt?, closed?, archivedAt?,
+  review?: true, completion?: number,   // present together while the result awaits review
   finishedAt?: number,   // `done` or `stopped`: `closed.at`, else when its last task ended, else `updatedAt`
 }
 NeedView = NeedRow & { asks, description?, images?: Image[] /* those whose reference is still known */, files?: FileRef[], tickets: TicketRow[], reports: { at, botId, ticket, status, text /* ≤ 4000 */, files?: Delivered[] }[], results: { at, botId, ticket, text, files?: Delivered[] }[] /* done reports */ }
@@ -1068,10 +1080,15 @@ NeedHistoryItem =
 Status (first match): closed → `done` with `outcome: 'done'`, else `stopped`; `todo` with no task → `todo`; a task in
 `question`, or open with an unanswered `blocked` → `waiting`; a task open → `working`; all ended with one `done` →
 `done`; one `failed` → `failed`; else `stopped`. Work handed out (a task counted toward it, a start, or a merge into
-it) takes a card out of To do and makes a closed one live again. `state.needs` counts `waiting` (with `failed`) and
-`working`.
+it) takes a card out of To do and makes a closed one live again. `state.needs` counts `waiting` (with `failed`),
+`working` and `review` separately.
 
-**Order on the board**: Done, the dropped cards and Archived by `finishedAt`, newest first (a change after a card
+**To review** holds unarchived `done` cards with a new result. Completion by tasks or the dispatcher counts once
+per round. A reopened card can produce a new reminder. Cards marked done by the person and existing completions
+on upgrade count as viewed. Opening a loaded card in the foreground acknowledges that completion independently of
+chat receipts, without changing `status`, `updatedAt`, `finishedAt` or the start of dependent cards.
+
+**Order on the board**: To review, Done, the dropped cards and Archived by `finishedAt`, newest first (a change after a card
 finished, such as its tasks archived or a new title, moves `updatedAt` but not it); the other columns by `updatedAt`.
 
 **Archive**: the person may put away a card that is `done` or `stopped` (`archivedAt`). It leaves `GET needs` unless
@@ -1097,11 +1114,12 @@ a chat message's source line.
 
 | Method | Path | Body / query | Answer |
 |---|---|---|---|
-| GET | `needs` | `?status=&project=<id>\|none&q=&from=&to=&archived=1\|all&limit=&offset=` (`limit` ≤ 300, default 100). `q`: words (≤ 10, any case) that must all be in the card's reference, title or description. `from`, `to`: ms; cards with `from` ≤ `createdAt` < `to`, either may be left out (the panel sends the first day and the day after the last one, at midnight of the person's calendar). `archived`: `1` the archived cards only, `all` those too; left out, only the cards on the board | `{ items: NeedRow[], next_offset }`, newest change first. Every filter applies before the page is cut |
+| GET | `needs` | `?status=&review=1&project=<id>\|none&q=&from=&to=&archived=1\|all&limit=&offset=` (`limit` ≤ 300, default 100). `review=1` selects only results awaiting review. `q`: words (≤ 10, any case) that must all be in the card's reference, title or description. `from`, `to`: ms; cards with `from` ≤ `createdAt` < `to`, either may be left out (the panel sends the first day and the day after the last one, at midnight of the person's calendar). `archived`: `1` the archived cards only, `all` those too; left out, only the cards on the board | `{ items: NeedRow[], next_offset }`, newest change first. Every filter applies before the page is cut |
 | GET | `needs/<ref>` | `ref`: an id or a card (`OPC-12`, any case) | `NeedView`; a merged id answers with the need that took it |
 | GET | `needs/<ref>/history` | – | `{ id, items: NeedHistoryItem[] }`: everything said about the card, oldest first (ties: words, then tasks, then reports), the last 300 |
 | POST | `needs/create` | `{ title, description?, projectId? (id or key), assignee? (a bot), start? (default true), after?: (id \| ref)[], images?: string[], files?: string[] }` | `{ ok, ...NeedView, startError? }`: a card that could not be handed out is kept, in To do, and `startError` says why. With `after`: kept in To do, waiting, `assignee` as `startWith`. `images` (attachment ids from `POST images`) and `files` (paths in the card's folder, see [Starting a card](#starting-a-card), or full paths) are checked as a message's are, before anything is filed |
 | POST | `needs/<ref>/start` | `{ assignee? }` | `{ ok, ...NeedView }`; only a card in `todo` or `stopped` (`this card is under way already: …`); starts a waiting card at once. A file of the card that is gone keeps it as it was: `a file of this card was moved or deleted (<name>): put it back, or remove it from the card` |
+| POST | `needs/<id>/viewed` | `{ completion }` from the loaded `NeedView` | `{ ok, review }` with the remaining review flag. Only the matching card id and completion count. A stale receipt cannot acknowledge a later result or a merge target |
 | POST | `needs/<ref>/done` | `{}` | `{ ok, ...NeedView }`: open tasks ended `done` by the user, the card closed with `outcome: 'done'` |
 | POST | `needs/<ref>/rename` | `{ title }` | `{ ok, ...NeedView }` |
 | POST | `needs/<ref>/drop` | `{}` | `{ ok, ...NeedView }`: open tasks stopped by the user |
@@ -1298,7 +1316,10 @@ handle, avatar, role }`).
 | a bot's home or a task Session | `to` the dispatcher | a DM into the dispatcher's home, which takes no tasks; one from a task names it, so an answer goes to that task | `{ ok, text, to, from }` |
 | a conversation of no bot | `to`, `text` | into the other bot's home | `{ ok, text, to, from }` |
 
-- `title` defaults to the first line of `text`; `status` is refused outside a report.
+- `title` defaults to the first line of `text`; `status` belongs to a report. On a message to another bot it is
+  ignored, `text` says so and the result has `statusIgnored: true` (some models fill in every parameter); but from a task
+  Session `done`, `blocked` and `question` are refused there, as they may be a report sent to the wrong bot. Outside a
+  task Session a `status` with neither `to` nor `ticket` is refused.
 - `thread`: only when the turn has several places ([Where replies go](#where-replies-go)): one of the turn's Threads (a
   key, a panel thread's `p…` id) or `panel`; refused with the choices when left out then. A sub-task takes no Thread.
 - `report_to: 'me'` has the task's reports come to the asking bot instead of the person (`Ticket.relay`).
@@ -1956,7 +1977,7 @@ JSON in its shape is set aside as `<name>.corrupt-<ms>` and starts empty; a `tic
 | `tickets.json` | `{ version: 1, tickets: Ticket[], threads: Thread[] }`: the newest 500 archived tasks are kept; Threads no task is subscribed to are dropped |
 | `needs.json` | `{ version: 1, needs: Need[] }`: the newest 500 settled needs (done, failed or stopped), every open one and every archived one |
 | `projects.json` | `{ version: 1, projects: Project[] }`, at most 100 |
-| `discussions.json` | `{ items: { [threadKey]: Discussion }, anchors: { [ref]: { sessionId, seq, at } } /* ref: msg:<id>, chat:<appKey>:<chatId>:<messageId> or a Thread key; newest 4000 */, seen: { [rootId]: number }, told: { [botId]: number } }`; discussions past 2000 lose the oldest archived ones. A new discussion is written at once, the rest within 200 ms |
+| `discussions.json` | `{ items: { [threadKey]: Discussion }, anchors: { [ref]: { sessionId, seq, at } } /* ref: msg:<id>, chat:<appKey>:<chatId>:<messageId> or a Thread key; newest 4000 */, seen: { [rootId]: number }, main: { [botId]: messageId }, told: { [botId]: number } }`; discussions past 2000 lose the oldest archived ones. A new discussion is written at once, the rest within 200 ms |
 | `channels.json` | per channel: pairings, pairing codes, the replay guard's highest message ids, `scheduleReplies`, a connector's cursors (`memo`) |
 | `images.json` | attachment id → `ImageAttachmentRef`, the newest 5000 |
 | `settings.json` | [Settings](#settings) |

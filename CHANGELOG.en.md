@@ -5,6 +5,59 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.31.1 — 2026-12-22
+
+- **Fixed: models that fill in every tool parameter could not hand work out because of a filled-in `status`.** Some models fill in every parameter and `status` has no empty value, so every delegation went out with `status: "progress"`, was refused, and was retried in a loop without ever opening a task. Now a filled-in `status` on work handed out, added to a task, or sent to another bot is ignored and the message goes out as usual, showing its task card in chat rather than a progress report. From a task conversation, only `progress` is ignored when messaging another bot or task — `done`, `blocked` and `question` are still refused before anything is sent, since they may be a report sent the wrong way; real reports are unchanged.
+
+## 0.31.0 — 2026-12-22
+
+- **Hand work out from GitHub issues with a token of your own.** With your own account's token, the issues you opened
+  and the comments you wrote used to be skipped, so working alone you could hand nothing out. Now an issue you open
+  goes to the team once it has the label, and your comments are read in a repository you own, or on an issue you opened
+  or labelled. Comments Bots posts are still never read back. One a bot posts as you with another tool (`gh`, say)
+  cannot be told apart, and is taken for yours. See
+  [Hand work out from GitHub issues](docs/guide.en.md#hand-work-out-from-github-issues).
+- **Fixed: bots naming each other in a GitHub comment mentioned the real account of that name.** One of your bots'
+  `@forge` is now written as code, which GitHub mentions nobody for; people are mentioned as before.
+
+## 0.30.1 — 2026-12-22
+
+- **Fixed: no Update prompt on Harness 0.3.0-rc.4.** rc.4 changed the call that lists plugins, so Bots' check was
+  refused every time and a new version went unmentioned. If you are already on rc.4, update once by hand from Harness's
+  Plugins page; later versions are offered as before.
+- The guide's section on storage and what leaves your machine now lists two more things: the npm check for a new
+  version, and the previews of links in a chat.
+
+## 0.30.0 — 2026-12-22
+
+- **Approve a tool from a private chat.** When work you sent from a private chat on Feishu, Telegram, Slack or Discord
+  needs your approval for a tool (a file write outside the workspace, say), reply "allow" and the bot does it this
+  once, or "reject" and it does not. Only those words count (允许 and 拒绝 too); a number, "yes" or anything else does
+  not, so an unrelated message never lets a tool run. Work from a group is still approved in Harness, since anyone in
+  the group could reply. See [When a tool waits for your approval](docs/guide.en.md#when-a-tool-waits-for-your-approval).
+- A question posted in a chat no longer repeats its header when the header is a question of its own.
+
+## 0.29.0 — 2026-12-22
+
+- **Answer a bot's question right in the chat.** When work you sent from Feishu, Telegram, Slack, Discord or a GitHub
+  issue makes a bot ask you to choose, the question is posted in that chat with its options numbered. Reply with a
+  number, an option's words or your own answer, and the bot goes on; no need to go back to the computer and open
+  Harness. Several questions at once come one at a time; when questions from several tasks wait, reply to (quote) the
+  one you mean. Tool approvals are still decided in Harness or the mobile app (from 0.30 also in a private chat). See
+  [When a bot asks you a question](docs/guide.en.md#when-a-bot-asks-you-a-question).
+- **Feishu knows your name.** Without the contact permissions, a task's source and your messages showed a code such as
+  "user bcb1ef". Bots now asks for the name alone first, which the app's contact range does not limit, and a lookup
+  that fails for a moment no longer replaces a name it already knows.
+- **A task's From line is in your language**: the Chinese panel says 飞书 rather than Feishu.
+- The Feishu steps in the guide and in the app's settings follow the developer console as it is now.
+
+## 0.28.0 — 2026-12-22
+
+- **The board’s new To review column shows completed requests whose results you haven’t opened yet.** The sidebar counts **To review** and **Waiting for you** separately. Click **Only show results to review** to filter across all pages.
+  Open a card and it moves to **Done** once its details load. If you reopen a request, you’ll get another reminder when the team finishes it. Cards you mark done yourself and cards completed before the upgrade count as reviewed.
+- **The sidebar shows a separate unread count for each main chat.** When you return to a chat, a divider marks the first unread reply. New replies stay unread while the panel is in the background or you’ve scrolled up far enough to hide them.
+  Reading a report in chat leaves the reminder on the board until you open the card.
+
 ## 0.27.4 — 2026-12-21
 
 - **Aligned with upstream 0.27.4.** That release only fixed Windows bots that could still use PowerShell after **Run commands & code** was turned off (`pwsh` now belongs to that ability). We had already carried that fix over in an earlier commit, so this change only aligns the version and the changelog; behaviour is unchanged. Existing bots' deny lists are not rewritten: a Windows bot that had the ability off before upgrading must turn it off again under **Profile → Abilities**, or deny `pwsh` under Advanced.

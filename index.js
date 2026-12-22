@@ -51,7 +51,7 @@ import { apiBaseOf, repoParts, reposOf } from './lib/channels/github.mjs';
 import { createPrSource, sameIssue } from './lib/prs.mjs';
 import { createPrApprovals } from './lib/pr-approvals.mjs';
 import { isLogoName, withLogo } from './lib/logos.mjs';
-import { SECRET_MASK, askNoticeText, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
+import { SECRET_MASK, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
 import { clipLine, createActivity, scrub, summarizeCall } from './lib/activity.mjs';
 import { describeTiming, dmBody, dmHeader, isNoReply, NO_REPLY, noWaitReason, personaText, cleanOptimizedPersona, personaOptimizePrompt, reportsGoDirect, ROUTER_DENY, textOf, timingFrom, timingOfEntry } from './lib/prompt.mjs';
 import { MAX_TEAMS, createSettings, normalizeTeamMeta } from './lib/settings.mjs';
@@ -62,7 +62,7 @@ import { clampNeedTitle, createNeeds, MAX_AFTER, MAX_DESCRIPTION, NEED_ID_RE, ne
 import { CARD_REF_RE, createProjects, PROJECT_ID_RE } from './lib/projects.mjs';
 import { assignmentText, clip, discussionNoteText, failedNoticeText, followUpNoticeText, nameMentions, NEWS_MESSAGES, nudgeText, openTasksText, panelHeaderText, PREVIEW_CHARS, readResource, recoveryNoteText, reminderText, reportRelayText, retryText, shownNoticeText, stalledNoticeText, threadNewsText, ticketScope } from './lib/cards.mjs';
 import { checkTickets, isEmptyResponse, isTransient, requesterReminders, retryDelay } from './lib/watchdog.mjs';
-import { isLiveSubscriber, isPanelThread, isTopicThread, panelThreadKey, panelTopicOf, parseThreadKey, threadLabel, toThreadKey } from './lib/threads.mjs';
+import { addressedBot, isLiveSubscriber, isPanelThread, isTopicThread, panelThreadKey, panelTopicOf, parseThreadKey, threadLabel, toThreadKey } from './lib/threads.mjs';
 import { cleanDay, createMemory, dreamBotPrompt, dreamSquadPrompt, dreamTeamPrompt, isProjectScope, KINDS as MEMORY_KINDS, languageOf, looksSecret, parseJsonReply, reflectionPrompt, searchTickets, squadOf, squadScope } from './lib/memory.mjs';
 import { createTopics, rotationReason } from './lib/topics.mjs';
 import { createMobileGateway } from './lib/mobile.mjs';
@@ -71,6 +71,7 @@ import { askNote, createPush, idleSeconds, messageNote, notifiesOf, taskNote } f
 import { createImages, IMAGE_TYPES, idList, imageId, imageNoteText, imageView, MAX_MESSAGE_IMAGES, refsInContent } from './lib/images.mjs';
 import { fileNoteText, fileRefs, MAX_MESSAGE_FILES, pickerFiles, resolveFile, resolveFiles } from './lib/files.mjs';
 import { attachmentHeader, deliveredKey, deliveredOf, deliveredRefs, deliveredView, pickDelivered } from './lib/delivered.mjs';
+import { answeredText, approvalWord, askNoticeText, decidedText, notAnsweredText, pickOptions, whichAskText, zhBot } from './lib/asks.mjs';
 import { chatMessageRef, createDiscussions, forkPoint, messageRef, seqByTime } from './lib/discussions.mjs';
 import { CLI_AGENTS, cliAgent, createCliAdapter, createCliSessions } from './lib/cli-agents.mjs';
 import { createToolBridge } from './lib/cli-bridge.mjs';
@@ -445,6 +446,7 @@ export function apply(ctx, config, deps = {}) {
   const needs = createNeeds(dir, { now: nowMs });
   // Replies to one message talked over in a forked Session of their own (Bots 0.10).
   const discussions = createDiscussions(dir, { now: nowMs });
+  discussions.initMain(store.mainReplies());
   // Images in messages (Bots 0.17): references into Harness's attachment store, by id.
   const images = createImages(dir);
   // A tasks file that is there but cannot be read stops the plugin now, before anything writes over it.
@@ -656,6 +658,12 @@ export function apply(ctx, config, deps = {}) {
   /** Whether a Session waits for the person to allow a tool (Bots 0.17.2). */
   const approvalIn = (sessionId) => Boolean(sessionId) && [...asks.values()].some((a) => a.sessionId === sessionId && a.approval);
   /** What a task's conversation waits for from the person, for the bot that asked for it, or '' (Bots 0.17.2). */
+  /** Where the person answers what a task waits for, for the bot that tells them. */
+  function answerThere(t) {
+    const a = t?.sessionId && !t.ended ? [...asks.values()].find((x) => x.sessionId === t.sessionId) : undefined;
+    if (a?.approval) return a.chats?.some((c) => c.direct) ? 'it was posted in the private chat the task came from: tell the person to reply "allow" or "reject" there, or to decide in Harness (the Bots panel shows it on the task too)' : 'tell the person to answer it there (the Bots panel shows it on the task)';
+    return a?.chats?.length ? 'it was posted in the chat the task came from: tell the person to reply to it there, with the number of an option or their own words (the Bots panel shows it on the task too)' : 'tell the person to answer it there (the Bots panel shows it on the task)';
+  }
   function waitingFor(t) {
     const a = t?.sessionId && !t.ended ? [...asks.values()].find((x) => x.sessionId === t.sessionId) : undefined;
     if (!a) return '';
@@ -2360,7 +2368,7 @@ export function apply(ctx, config, deps = {}) {
     const filed = issue ? `${n.origin?.who ? `@${n.origin.who}` : 'Someone'} asked for this in GitHub issue ${issue.ref}; it is on the board` : 'The user filed this on the board';
     const head = after.length
       ? `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}, to start once other cards were done; it starts now.`
-      : `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}${issue ? '. Answers in this thread are comments on the issue, which everyone who can see the repository reads' : ' and handed it to you'}.`;
+      : `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}${issue ? '. Answers in this thread are comments on the issue, which everyone who can see the repository reads; Bots posts them, so do not comment there with another tool' : ' and handed it to you'}.`;
     const how = router
       ? `${head} The tasks you open for it count toward it (pass need ${n.id}${p ? `; they work in the project's folder` : ''}). When you answer it yourself without handing anything out, mark it done with bot_need (action done).`
       : `${head}${p?.dir ? ` The project's folder is ${p.dir}.` : ''} When it is done, mark it done with bot_need (need ${n.id}, action done).`;
@@ -3286,6 +3294,11 @@ export function apply(ctx, config, deps = {}) {
     // And the cards the message names (Bots 0.13).
     return [openNeedsLine(bot), cardsNamedLine(body)].filter(Boolean).map((text) => ({ type: 'text', text }));
   };
+  /**
+   * A result the person has not read yet (Bots 0.28): done, on the board, and its completion is not
+   * the one they last looked at.
+   */
+  const awaitingReview = (n, status) => status === 'done' && !n.archivedAt && Boolean(n.completion) && n.completion !== n.viewed;
   /** The project key and number of a card reference (`OPC-12`), or null for a need not filed under a project. */
   const cardNumber = (row) => {
     const m = CARD_REF_RE.exec(String(row?.ref ?? '').toUpperCase());
@@ -3333,6 +3346,7 @@ export function apply(ctx, config, deps = {}) {
       ...(n.startWith ? { startWith: n.startWith } : {}),
       ...(n.links?.length ? { links: n.links } : {}),
       status: s.status,
+      ...(awaitingReview(n, s.status) ? { review: true, completion: n.completion } : {}),
       done: s.done,
       total: s.total,
       ...(s.failed ? { failed: s.failed } : {}),
@@ -4599,7 +4613,15 @@ export function apply(ctx, config, deps = {}) {
     running: (sessionId) => agents()?.get?.(sessionId)?.status === 'running',
     newTopic: (bot) => newTopic(bot, 'manual'),
     homeKey: (sessionId) => discussions.bySession(sessionId)?.key,
+    // A message in a chat where a bot's question waits may be its answer (Bots 0.29).
+    takeAnswer: (owner, msg) => chatAnswer(owner, msg),
     onSent: ({ tag, appKey, chatId, ids }) => {
+      // The message a question was posted as: a reply to it is the answer.
+      if (tag?.ask) {
+        const ask = asks.get(tag.ask);
+        if (ask) ask.posts = new Set([...(ask.posts ?? []), ...ids.map((id) => chatMessageRef(appKey, chatId, id))]);
+        return;
+      }
       for (const id of ids) discussions.anchor(chatMessageRef(appKey, chatId, id), tag);
     },
     ...(deps.loadConnector ? { loadConnector: deps.loadConnector } : {}),
@@ -5079,7 +5101,7 @@ export function apply(ctx, config, deps = {}) {
     }
   });
 
-  // --- questions a bot asks (Harness's ask_user_question), answered from the panel too --------------
+  // --- questions a bot asks (Harness's ask_user_question), answered from the panel or its chat too ---
   /** The code of a user-questions error (`UserQuestionError`, or one a Client sent back as plain data). */
   const codeOf = (error) => (error && typeof error === 'object' && typeof error.code === 'string' ? error.code : '');
   /** One question as the panel shows it; an approval or a plan review only by its text (the conversation answers it). */
@@ -5100,17 +5122,115 @@ export function apply(ctx, config, deps = {}) {
   }
   /** A waiting question in state (`asks`). */
   const askView = (a) => ({ id: a.id, botId: a.botId, sessionId: a.sessionId, ...(a.ticketId ? { ticketId: a.ticketId } : {}), at: a.at, ...(a.native ? { native: true } : {}), ...(a.approval ? { approval: a.approval } : {}), ...(a.continued ? { continued: true } : {}), questions: a.questions });
-  /** The chats the asking turn came from (a home's), or the chat its task came from, hear once that it waits for an answer in Harness. */
+  /** The bot whose chat app a chat target belongs to (its key is `botId/appId`). */
+  const frontOf = (target) => store.get(String(target?.key ?? target?.appKey ?? '').split('/')[0]);
+  /** Whether a chat target is a private chat (an origin from before `direct` was kept: no thread, reply or title). */
+  const isDirectTarget = (target) => target?.direct === true || !(target?.rootId || target?.replyTo || target?.chatTitle);
+  /** What a chat hears of a waiting question: the one of its questions that is next there. */
+  const askTextFor = (ask, bot, target) =>
+    askNoticeText(bot, ask.questions, { approval: ask.approval, native: ask.native, at: ask.said?.length ?? 0, direct: isDirectTarget(target), front: frontOf(target)?.handle ?? '' });
+  /** Whether a chat may answer it: a question, or a tool approval (in a private chat); a plan review is answered in Harness. */
+  const chatAnswers = (ask) => !ask.native || Boolean(ask.approval);
+  /**
+   * The chats the asking turn came from (a home's), or the chat its task came from, hear once that it
+   * waits for them. A question is answered there too (`chatAnswer`), and a tool approval in a private
+   * chat: the ask keeps where it was posted (`chats`) and, as the chat app tells them, the ids of those
+   * messages (`posts`).
+   */
   function askNotice(ask, bot) {
     const targets = ask.ticketId ? [channels.resolveReply(ask.sessionId, { ticket: ask.ticketId })] : channels.current(ask.sessionId);
     for (const target of targets) {
       if (!target || target.kind === 'panel' || !target.chatId) continue;
       try {
-        channels.replyTo(ask.sessionId, target, askNoticeText(bot, ask.questions, { approval: ask.approval }));
+        channels.replyTo(ask.sessionId, target, askTextFor(ask, bot, target), chatAnswers(ask) ? { ask: ask.id } : undefined);
+        if (chatAnswers(ask)) noteAskChat(ask, target);
       } catch (error) {
         ctx.logger?.info?.(`bots: question notice: ${error?.message ?? error}`);
       }
     }
+  }
+  function noteAskChat(ask, target) {
+    const { key, appKey, chatId, threadKey } = target;
+    ask.chats ??= [];
+    const app = String(key ?? appKey ?? '');
+    if (!ask.chats.some((c) => c.app === app && c.chatId === String(chatId) && c.threadKey === threadKey)) ask.chats.push({ app, chatId: String(chatId), threadKey, ...(isDirectTarget(target) ? { direct: true } : {}) });
+  }
+  /**
+   * A person's message in a chat where a question waits: taken as its answer, or null for the usual
+   * routing (Bots 0.29). It answers when it replies to the question itself, or names one of its options
+   * (its words or its number) on its Thread or in a new message of a group. Other words are the
+   * person's own answer only while one question waits on that Thread and nothing else was said there
+   * since it was asked (`moved`), so an unrelated request is not swallowed; `@handle` first is always a request, unless it names the bot that asks
+   * and one of the options. With several waiting, a number alone does not say which: the chat is asked.
+   * Several questions of one call are asked one after another. Whoever the chat app paired may answer,
+   * as they may write to the task. A tool approval is decided only in a private chat, and only by a clear
+   * word (`approvalWord`: "allow", "reject"); a reply that quotes a question goes to the question. Plan
+   * reviews are never answered from a chat (Bots 0.30).
+   * @param {object} owner - the bot the chat belongs to
+   * @param {{text: string, plain: boolean, place: object, refs: string[]}} msg - `plain`: words alone, no command,
+   *   card reference or file; `place`: the chat target to answer; `refs`: ids of the messages it replies to
+   * @returns {Promise<{sessionId: string, text: string, tag?: object, working?: boolean} | null>} what to say there
+   */
+  async function chatAnswer(owner, { text: said, plain, place, refs = [] }) {
+    const chatId = String(place.chatId);
+    const asked = (a) => a.questions[a.said?.length ?? 0];
+    const near = (a) => a.chats.some((c) => c.threadKey === place.threadKey);
+    const waiting = pendingAsks().filter((a) => a.chats?.some((c) => c.app === place.key && c.chatId === chatId));
+    const here = waiting.filter((a) => !a.native && asked(a));
+    // A tool waiting for approval: only the person's private chat decides it.
+    const approvals = place.direct === true ? waiting.filter((a) => a.approval && a.settle) : [];
+    if (!here.length && !approvals.length) return null;
+    const pass = () => {
+      for (const a of here) if (near(a)) a.moved = true;
+      return null;
+    };
+    if (!plain) return pass();
+    const named = addressedBot(said, store.list());
+    const words = String(named ? named.text : said).trim();
+    const quotes = (a) => refs.some((id) => a.posts?.has(chatMessageRef(place.key, chatId, id)));
+    const quoted = here.find(quotes);
+    const outcome = !quoted && approvals.length ? approvalWord(words) : null;
+    if (outcome) {
+      const which = (approvals.some(quotes) ? approvals.filter(quotes) : approvals).filter((a) => !named || a.botId === named.bot.id);
+      const asker = (a) => store.get(a.botId) ?? owner;
+      const what = (a) => (zhBot(asker(a)) ? a.approval.display?.zh : null) ?? a.approval.display?.en ?? a.questions[0]?.question ?? '';
+      if (which.length > 1) return { sessionId: '', text: whichAskText(owner, which.map((a) => ({ bot: asker(a), question: what(a) }))) };
+      if (which.length === 1) {
+        const [a] = which;
+        const r = await answerAsk(a.id, { outcome }, { via: place.kind, who: place.who, thread: place.threadKey });
+        return { sessionId: a.sessionId, text: r.ok ? decidedText(asker(a), outcome) : notAnsweredText(asker(a), r.reason), working: r.ok };
+      }
+    }
+    if (!here.length) return null;
+    // What is said in another thread of the chat belongs there; a message that opens one of its own may name an option.
+    const opens = Boolean(place.rootId) && place.rootId === place.replyTo;
+    const pool = (quoted ? [quoted] : here.filter((a) => opens || near(a))).filter((a) => !named || a.botId === named.bot.id);
+    if (!pool.length || !words) return pass();
+    let ask = null;
+    let picked = null;
+    if (pool.length === 1) {
+      [ask] = pool;
+      picked = pickOptions(asked(ask), words);
+      if (!picked && !(quoted || (!named && near(ask) && !ask.moved))) return pass();
+    } else {
+      const hits = pool.map((a) => ({ a, p: pickOptions(asked(a), words) })).filter((x) => x.p);
+      const byWords = hits.filter((x) => x.p.by === 'label');
+      if (byWords.length === 1) [{ a: ask, p: picked }] = byWords;
+      else if (hits.length) return { sessionId: '', text: whichAskText(owner, pool.map((a) => ({ bot: store.get(a.botId) ?? owner, question: asked(a).question }))) };
+      else return pass();
+    }
+    const bot = store.get(ask.botId) ?? owner;
+    ask.said = [...(ask.said ?? []), { id: asked(ask).id, selected: picked?.selected ?? [], ...(picked ? {} : { custom: words }) }];
+    noteAskChat(ask, place);
+    ask.moved = false;
+    if (asked(ask)) return { sessionId: ask.sessionId, text: askTextFor(ask, bot, place), tag: { ask: ask.id } };
+    const answers = ask.said;
+    const r = await answerAsk(ask.id, { answers }, { via: place.kind, who: place.who, thread: place.threadKey });
+    if (!r.ok) {
+      ask.said = [];
+      return { sessionId: ask.sessionId, text: notAnsweredText(bot, r.reason) };
+    }
+    return { sessionId: ask.sessionId, text: answeredText(bot, ask.questions, answers), working: true };
   }
   /**
    * One `user-questions/request` (the Agent-scoped waterfall `ctx.userQuestions.ask` runs). A request
@@ -5281,9 +5401,10 @@ export function apply(ctx, config, deps = {}) {
   }
   /**
    * POST /asks/:id/answer `{answers}`: the panel answers a waiting question; the timeline shows what was
-   * answered. An approval takes `{outcome}`: 'allowed-once' or 'rejected' (Bots 0.17.2).
+   * answered. An approval takes `{outcome}`: 'allowed-once' or 'rejected' (Bots 0.17.2). `chat`: the chat it
+   * was answered from (`{via, who, thread}`, see `chatAnswer`), for the timeline.
    */
-  async function answerAsk(id, body) {
+  async function answerAsk(id, body, chat = null) {
     const ask = asks.get(String(id ?? ''));
     if (!ask) return { ok: false, reason: 'no such question: it was answered already or is no longer waiting' };
     if (ask.approval) {
@@ -5291,6 +5412,7 @@ export function apply(ctx, config, deps = {}) {
       if (outcome !== 'allowed-once' && outcome !== 'rejected') return { ok: false, reason: 'answer an approval with outcome "allowed-once" or "rejected"' };
       if (!ask.settle) return { ok: false, reason: 'the approval is no longer waiting' };
       ask.settle(outcome);
+      if (chat) ctx.logger?.info?.(`bots: ${outcome === 'rejected' ? 'rejected' : 'allowed once'} ${ask.approval.tool || 'a tool'} for @${store.get(ask.botId)?.handle ?? ask.botId} from ${chat.via}${chat.who ? ` (${chat.who})` : ''}`);
       return { ok: true };
     }
     if (ask.native) return { ok: false, reason: 'this one is answered in the conversation' };
@@ -5314,7 +5436,7 @@ export function apply(ctx, config, deps = {}) {
       const a = items.find((x) => x.id === q.id);
       return `${q.question}\n→ ${[...a.selected, ...(a.custom ? [a.custom] : [])].join(', ')}`;
     };
-    store.log({ from: 'user', to: ask.botId, text: ask.questions.map(said).join('\n\n'), kind: 'user', ...(ask.ticketId ? { ticket: ask.ticketId } : { thread: panelThreadKey(ask.sessionId) }) });
+    store.log({ from: 'user', to: ask.botId, text: ask.questions.map(said).join('\n\n'), kind: 'user', ...(chat ? { via: chat.via, ...(chat.who ? { who: chat.who } : {}), thread: chat.thread } : {}), ...(ask.ticketId ? { ticket: ask.ticketId } : chat ? {} : { thread: panelThreadKey(ask.sessionId) }) });
     return { ok: true };
   }
 
@@ -6213,7 +6335,7 @@ export function apply(ctx, config, deps = {}) {
         to: { type: 'string', description: '@handle (or id / name) of the bot. Leave it out to report on your own task.' },
         text: { type: 'string', required: true, description: 'The whole message or report.' },
         ticket: { type: 'string', description: 'Id of an open task to add this message to.' },
-        status: { type: 'string', enum: REPORT_STATUSES, description: 'Required when reporting from a task conversation: progress (an update worth keeping), done (with the result), blocked, question.' },
+        status: { type: 'string', enum: REPORT_STATUSES, description: 'Only for a report from a task conversation, where it is required: progress (an update worth keeping), done (with the result), blocked, question. Leave it out of a message to another bot: progress is ignored there, and from a task conversation the others are refused.' },
         title: { type: 'string', description: 'A short title for a new task; taken from the first line of text when left out.' },
         thread: { type: 'string', description: 'Only when this turn involves several topics or chats (the panel and a chat count as two): the thread (as the message header "(thread …)" shows it, or `panel` for the panel itself) the new task, or the message added to a task, is for. A new task then answers there, and follow-ups there reach it. Left out then, a new task is refused with the choices.' },
         report_to: { type: 'string', enum: ['thread', 'me'], description: 'For a new task: "thread" (default) — its bot answers the person in the topic or chat the request came from; "me" — its reports come back to you.' },
@@ -6221,7 +6343,7 @@ export function apply(ctx, config, deps = {}) {
         project: { type: 'string', description: 'Dispatcher only: the key of the project a new request belongs to (as "## Projects" lists them, e.g. OPC). Its tasks then work in the project\'s folder. Leave it out when no project clearly fits.' },
         images: { type: 'array', items: { type: 'string' }, description: 'Ids of images you were sent (as the line after them names them) that the other bot should see. Left out: the images of this turn go along by themselves. [] sends none. Not for reports.' },
       },
-      output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ to: v.to, from: v.from, ...(v.ticket ? { ticket: v.ticket } : {}) }) },
+      output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ to: v.to, from: v.from, ...(v.ticket ? { ticket: v.ticket } : {}), ...(v.statusIgnored ? { statusIgnored: true } : {}) }) },
       isConcurrencySafe: () => true,
       execute: async (args, exec) => {
         const { sessionId, bot: sender } = actor(exec);
@@ -6252,7 +6374,14 @@ export function apply(ctx, config, deps = {}) {
             return { ok: true, text: said, ticket: row(ticket), to: face(to), from: face(sender) };
           }
         }
-        if (status) throw new Error(mine ? `\`status\` is for reports to whoever asked for task ${mine.id} (leave out "to"); to ask @${named?.handle ?? 'a bot'} for help, leave out \`status\`` : '`status` is only for reports from a task conversation; leave it out here');
+        // Not a report. Some models fill in every parameter, and `status` has no empty value to pick, so refusing
+        // it here made them send the same call again and again: the message goes out, and the result says so.
+        if (status && !named && !wantTicket) throw new Error('`status` is only for reports from a task conversation, and this is none; to message a bot, say which with `to`');
+        // In a task conversation another bot's name with a result, a question or a blocker may be a report sent the wrong
+        // way: as a message it would start work there and leave this task open. Only `progress` is taken as filled in.
+        if (status && mine && status !== 'progress') throw new Error(`nothing was sent: \`status\` "${status}" is for reports to whoever asked for task ${mine.id}. To report, leave out \`to\` and \`ticket\`; to message ${named ? `@${named.handle}` : 'another bot'}, leave out \`status\` (or pass "progress", which is ignored there)`);
+        const ignored = status ? ` \`status\` was ignored: it is only for reports${mine ? ` to whoever asked for task ${mine.id} (leave out "to" and "ticket")` : ' from a task conversation'}.` : '';
+        const unreported = status ? { statusIgnored: true } : {};
 
         const chosen = typeof args.thread === 'string' && args.thread.trim() !== '' ? threadRef(args.thread, sessionId) : '';
         // The images it carries (Bots 0.17): those named, else the ones that came with this turn (or with this task).
@@ -6326,8 +6455,8 @@ export function apply(ctx, config, deps = {}) {
           const after = reportsGoDirect(next) ? `${handleOf(next.botId)} answers the person ${isPanelThread(next.showIn ?? next.origin?.threadKey) ? 'in the panel' : 'in the chat'} itself` : `${handleOf(next.botId)}'s report will arrive here by itself`;
           const need = routing ? needOf(next) : undefined;
           // A task held up by the person (Bots 0.17.2): adding more does not move it; they have to answer.
-          const held = waitingFor(next) ? ` It waits for ${waitingFor(next)}: tell the person to answer it there; your message reaches it after that.` : '';
-          return { ok: true, text: `Added to task ${next.id} (${stageOf(next)}${waits}).${carries(added, addedFiles)}${held} ${after}; do not wait for it.${needText(need)}`, ticket: row(next), ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(target), from: face(sender) };
+          const held = waitingFor(next) ? ` It waits for ${waitingFor(next)}: ${answerThere(next)}; your message reaches it after that.` : '';
+          return { ok: true, text: `Added to task ${next.id} (${stageOf(next)}${waits}).${carries(added, addedFiles)}${held} ${after}; do not wait for it.${needText(need)}${ignored}`, ticket: row(next), ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(target), from: face(sender), ...unreported };
         }
         if (!named) throw new Error(mine ? 'say which bot with `to`, or leave it out and give a `status` to report on your task' : 'say which bot with `to`');
 
@@ -6337,9 +6466,10 @@ export function apply(ctx, config, deps = {}) {
           await deliver(sender, named, args.text, sessionId, ownImages, ownFiles);
           return {
             ok: true,
-            text: `Delivered to @${named.handle}, the dispatcher, in its own conversation:${carries(ownImages, ownFiles)} it does no work itself, so this opens no task. It tells the person what they should know; if it answers you, the answer ${mine ? 'arrives here' : 'reaches you'} by itself (do not wait for it). Work you need done goes to the teammate who does it.`,
+            text: `Delivered to @${named.handle}, the dispatcher, in its own conversation:${carries(ownImages, ownFiles)} it does no work itself, so this opens no task. It tells the person what they should know; if it answers you, the answer ${mine ? 'arrives here' : 'reaches you'} by itself (do not wait for it). Work you need done goes to the teammate who does it.${ignored}`,
             to: face(named),
             from: face(sender),
+            ...unreported,
           };
         }
 
@@ -6373,14 +6503,14 @@ export function apply(ctx, config, deps = {}) {
             : 'Its report will arrive here by itself; never wait or poll for it — go on with other work or end your turn.';
           const said =
             stage === 'failed'
-              ? `Task ${t.id} for ${who} could not start: ${t.error ?? 'unknown error'}.`
-              : `Opened task ${t.id} for ${who} (${stage === 'queued' ? 'queued: it starts when another task finishes' : stage}).${carries(ownImages, ownFiles)} ${answer}${needText(need)}`;
-          return { ok: stage !== 'failed', text: said, ticket: row(t), stage, ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(named), from: face(sender) };
+              ? `Task ${t.id} for ${who} could not start: ${t.error ?? 'unknown error'}.${ignored}`
+              : `Opened task ${t.id} for ${who} (${stage === 'queued' ? 'queued: it starts when another task finishes' : stage}).${carries(ownImages, ownFiles)} ${answer}${needText(need)}${ignored}`;
+          return { ok: stage !== 'failed', text: said, ticket: row(t), stage, ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(named), from: face(sender), ...unreported };
         }
         // Into the other bot's home: the user, from a conversation that belongs to no bot.
         if (chosen) throw new Error('`thread` is for opening a task; this message goes to the bot\'s own conversation, so leave it out');
         await deliver(sender ?? null, named, args.text, sessionId, ownImages, ownFiles);
-        return { ok: true, text: `Delivered to @${named.handle}.${carries(ownImages, ownFiles)} Its answer will arrive as a new message; continue with other work or end your turn.`, to: face(named), from: face(sender) };
+        return { ok: true, text: `Delivered to @${named.handle}.${carries(ownImages, ownFiles)} Its answer will arrive as a new message; continue with other work or end your turn.${ignored}`, to: face(named), from: face(sender), ...unreported };
       },
     }),
     defineTool({
@@ -6530,7 +6660,7 @@ export function apply(ctx, config, deps = {}) {
         } else if (!t.startedAt) {
           said = `Task ${t.id} (${bot}) is queued: it has not started yet.`;
         } else if (waitingFor(t)) {
-          said = `Task ${t.id} (${bot}) waits for ${waitingFor(t)}. Tell the person to answer it there (the Bots panel shows it on the task); it goes on once they do. Messages to it wait until then, so do not repeat them.`;
+          said = `Task ${t.id} (${bot}) waits for ${waitingFor(t)}. ${answerThere(t).replace(/^./, (c) => c.toUpperCase())}; it goes on once they do. Messages to it wait until then, so do not repeat them.`;
         } else if (parkedOf(t).length > 0) {
           said = `Task ${t.id} (${bot}) waits for a free worker slot; the messages for it are handed over then, and its report arrives here by itself.`;
         } else if (agentStatusOf(t.sessionId) === 'running') {
@@ -7461,6 +7591,7 @@ export function apply(ctx, config, deps = {}) {
     const today = todayByBot(ledger.calls(), tzMinutes());
     const live = tickets.list({ archived: false });
     const waiting = pendingAsks();
+    const replies = store.mainReplies();
     const counts = new Map();
     for (const t of live) {
       const stage = stageOf(t);
@@ -7495,6 +7626,7 @@ export function apply(ctx, config, deps = {}) {
         tickets: counts.get(b.id) ?? { working: 0, question: 0, stalled: 0, queued: 0 },
         // Questions its own conversation waits to have answered (`asks`); a task's count under `attention`.
         asking: waiting.filter((a) => a.botId === b.id && !a.ticketId).length,
+        unread: discussions.mainUnread(b.id, replies.get(b.id) ?? []).length,
         ...liveOf(b),
       };
     });
@@ -9125,6 +9257,15 @@ export function apply(ctx, config, deps = {}) {
       },
     },
     'memory/dream': { post: async () => ({ ok: true, result: await dream({ reason: 'manual' }) }) },
+    'messages/seen': {
+      post: (body) => {
+        const bot = String(body.bot ?? '');
+        const ids = store.mainReplies().get(bot) ?? [];
+        if (!store.get(bot) || !ids.includes(body.id)) return { ok: false, reason: 'no such reply in this chat' };
+        discussions.markMainSeen(bot, body.id, ids);
+        return { ok: true, unread: discussions.mainUnread(bot, ids).length };
+      },
+    },
     'threads/seen': {
       post: (body) => {
         const root = String(body.root ?? '');
@@ -9176,13 +9317,17 @@ export function apply(ctx, config, deps = {}) {
       const sum = threadSummary(topic, replies.get(topic) ?? [], items.find((m) => m.id === topic) ?? store.message(topic));
       return { items, threads: sum ? { [topic]: sum } : {} };
     }
-    const rows = store.messages({ bot, limit, roots: false });
+    const unread = bot ? discussions.mainUnread(bot, store.mainReplies().get(bot) ?? []) : [];
+    const unreadIds = new Set(unread);
+    const from = bot && url.searchParams.get('includeFrom');
+    const rows = store.messages({ bot, limit, roots: false, includeFrom: from === 'unread' ? unread[0] : from });
     const byId = new Map(rows.map((m) => [m.id, m]));
     const roots = new Set(rows.map(rootIdOf).filter(Boolean));
     const replies = store.replies(bot, roots);
     const lookup = (id) => byId.get(id) ?? store.message(id);
     const items = rows.map((m) => {
       const v = messageView(m);
+      if (unreadIds.has(m.id)) v.unread = true;
       const q = quoteOf(m, replies, lookup);
       return q ? { ...v, quote: q } : v;
     });
@@ -9192,7 +9337,7 @@ export function apply(ctx, config, deps = {}) {
       const sum = threadSummary(m.id, replies.get(m.id) ?? [], m);
       if (sum) threads[m.id] = sum;
     }
-    return { items, threads };
+    return { items, threads, ...(bot ? { unread: unread.length, firstUnread: unread[0] } : {}) };
   }
   /**
    * The thread under a panel message as the chat lists it (PLAN-0.10 §7.2): its key, how many
@@ -9267,6 +9412,7 @@ export function apply(ctx, config, deps = {}) {
   async function needList(url) {
     const want = (url.searchParams.get('status') ?? '').split(',').map((x) => x.trim()).filter(Boolean);
     const pendingReview = await pendingReviewNeedIds();
+    const review = url.searchParams.get('review') === '1';
     const limit = Math.min(300, Math.max(1, Math.floor(Number(url.searchParams.get('limit')) || 100)));
     const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset')) || 0));
     const project = (url.searchParams.get('project') ?? '').trim();
@@ -9292,18 +9438,18 @@ export function apply(ctx, config, deps = {}) {
       .list()
       .filter((n) => shelved(n) && inProject(n) && filed(n) && says(n))
       .map((n) => ({ ...needRow(n), ...(pendingReview.has(n.id) ? { pendingReview: true } : {}) }))
-      .filter(wanted)
+      .filter((r) => wanted(r) && (!review || r.review))
       .sort(byCardNumber);
     return { items: rows.slice(offset, offset + limit), next_offset: offset + limit < rows.length ? offset + limit : null };
   }
   /**
    * The rail's numbers for the person's requests: how many are in To do (filed, no task yet), how
    * many are being worked on, how many wait for them (a question, or not done: the board's first
-   * group), and — whatever their column — how many cards are on the board at all (`total`, every
-   * need not archived, To do cards included).
+   * group), how many are done but not yet read (待审核, Bots 0.28), and — whatever their column — how
+   * many cards are on the board at all (`total`, every need not archived, To do cards included).
    */
   function needCounts(pendingReview) {
-    const out = { waiting: 0, working: 0, todo: 0, total: 0 };
+    const out = { waiting: 0, working: 0, todo: 0, total: 0, review: 0 };
     const pending = pendingReview instanceof Set ? pendingReview : null;
     try {
       for (const n of needs.list()) {
@@ -9314,6 +9460,7 @@ export function apply(ctx, config, deps = {}) {
         if (pending?.has(n.id) || st === 'waiting' || st === 'failed') out.waiting += 1;
         else if (st === 'working') out.working += 1;
         else if (st === 'todo') out.todo += 1;
+        else if (awaitingReview(n, st)) out.review += 1;
       }
     } catch {
       // The rail does without.
@@ -9345,6 +9492,11 @@ export function apply(ctx, config, deps = {}) {
             const next = needs.rename(n.id, body.title);
             if (!next) throw new Error('a need needs a title');
             return { ok: true, ...needView(next) };
+          }
+          case 'viewed': {
+            const { status } = needStatusOf(n);
+            if (awaitingReview(n, status)) needs.markViewed(id, body.completion);
+            return { ok: true, review: awaitingReview(n, status) };
           }
           case 'drop':
             return { ok: true, ...needView(dropNeed(n, 'user')) };

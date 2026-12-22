@@ -73,7 +73,7 @@ function version(v, extra = {}) {
   return { version: v, publishedAt: ago(2 * HOUR), tags: [], prerelease: false, bundle: true, ...extra };
 }
 
-function fakeRemote({ bundles, versions, update }) {
+function fakeRemote({ bundles, versions, update, listArity }) {
   const handlers = new Map();
   const calls = [];
   return {
@@ -89,7 +89,9 @@ function fakeRemote({ bundles, versions, update }) {
     listeners: (event) => handlers.get(event)?.size ?? 0,
     asked: () => calls.filter((c) => c[0] === 'listVersions').map((c) => c[1]),
     pluginManager: {
-      async listBundles() {
+      async listBundles(...args) {
+        // As Harness's client does, before anything is sent.
+        if (listArity !== undefined && args.length !== listArity) throw new Error(`client api: pluginManager/listBundles expected ${listArity} argument(s), got ${args.length}`);
         calls.push(['listBundles']);
         const value = typeof bundles === 'function' ? bundles() : bundles;
         return value instanceof Error ? { ok: false, error: { message: value.message } } : { ok: true, value };
@@ -366,6 +368,16 @@ test('the offer is the newest installable version that has been public for ten m
   assert.equal(api.choose(list([version('1.0.1', { publishedAt: undefined })]), NOW).version, '1.0.1', 'no date: offered');
   assert.equal(api.choose({ status: 'refused', problem: 'network', reason: 'x', attempts: [] }, NOW), undefined);
 });
+
+for (const listArity of [0, 1]) {
+  test(`a Harness whose listBundles takes ${listArity} argument(s) is asked, and the offer shows`, async () => {
+    const remote = fakeRemote({ bundles: installedSet, versions: newer, listArity });
+    const bots = start('@kadaliao/dsh-bots', remote);
+    await settle();
+    assert.deepEqual(remote.asked(), ['@kadaliao/dsh-bots']);
+    assert.match(textOf(bots.bar()), /0\.17\.2 → 0\.18\.0/);
+  });
+}
 
 test('a folder, Git or switched-off install is not asked about', async () => {
   for (const extra of [{ update: undefined, source: 'link:/somewhere' }, { update: 'git' }, { enabled: false }]) {

@@ -208,7 +208,7 @@ test('MESSAGE_CREATE is normalised; bots, itself and empty messages are dropped'
     { chatId: 'dm1', messageId: 'm1', userId: '42', userName: 'Ada L', text: 'hello there', isDirect: true, mentioned: true },
     { chatId: 'c1', messageId: 'm2', userId: '42', userName: 'Ada (lab)', text: 'summarise this', isDirect: false, mentioned: true, chatTitle: 'Lab #general' },
     { chatId: 'c1', messageId: 'm3', userId: '42', userName: 'Ada L', text: "hey what's new", isDirect: false, mentioned: true, chatTitle: 'Lab #general' },
-    { chatId: 't1', messageId: 'm4', userId: '42', userName: 'Ada L', text: 'thanks!', isDirect: false, mentioned: true, threadId: 't1', chatTitle: 'Lab #ideas' },
+    { chatId: 't1', messageId: 'm4', userId: '42', userName: 'Ada L', text: 'thanks!', isDirect: false, mentioned: true, threadId: 't1', repliedTo: 'b1', chatTitle: 'Lab #ideas' },
     { chatId: 'c1', messageId: 'm5', userId: '43', userName: 'bob', text: 'just chatting <@99>', isDirect: false, mentioned: false, chatTitle: 'Lab #general' },
     { chatId: 'c1', messageId: 'm6', userId: '42', userName: 'Ada L', text: 'via the role', isDirect: false, mentioned: true, chatTitle: 'Lab #general' },
     { chatId: 'c9', messageId: 'm7', userId: '42', userName: 'Ada L', text: 'unknown channel', isDirect: false, mentioned: false },

@@ -2208,6 +2208,7 @@ test('a task waiting for approval: its row says so, the watchdog leaves it alone
   assert.equal(worker.deliveries.filter((d) => /^\[Status request\]/.test(textOfMsg(d.message))).length, 0, 'no status request it could not answer');
   const added = await h.tools.get('bot_send_message').execute({ ticket: t.id, text: 'Hurry up.' }, { agent: home });
   assert.match(added.text, /It waits for the person's approval in its conversation: .*: tell the person to answer it there/);
+  assert.doesNotMatch(added.text, /posted in the chat/, 'an approval is not answered from a chat');
   const recall = await h.tools.get('bot_recall').execute({ ref: `ticket/${t.id}` }, { agent: home });
   assert.match(recall.card.waiting_for, /^the person's approval in its conversation: Write SKILL\.md/);
   assert.equal((await h.tools.get('bot_recall').execute({ ref: 'tickets' }, { agent: home })).items.find((x) => x.id === t.id).waiting_for, recall.card.waiting_for);
@@ -2364,7 +2365,7 @@ test('a question in a turn that came from a chat is posted to that chat once, as
   await settle();
   await h.step(sid, { calls: [{ name: 'ask_user_question', args: { questions: DB_QUESTION } }] });
   await settle();
-  assert.deepEqual(tg.c.sent, [{ chatId: '42', text: 'Atlas (@atlas) is waiting for your answer in DeepSeek Harness:\n\nStorage: Which database?\n• Postgres\n• SQLite\n\nAnswer it in DeepSeek Harness; a reply here does not answer it.' }]);
+  assert.deepEqual(tg.c.sent, [{ chatId: '42', text: 'Atlas (@atlas) asks you:\n\nStorage: Which database?\n\n1. Postgres: A server.\n2. SQLite\n\nReply with a number, or with your own answer. For anything else, start with @atlas.' }]);
   assert.deepEqual(await answerRoute(api, api.state().asks[0].id, [{ id: 'db', selected: ['SQLite'] }]), { ok: true });
   await pending.out;
   await settle();
@@ -2374,9 +2375,232 @@ test('a question in a turn that came from a chat is posted to that chat once, as
   await settle();
   assert.equal(tg.c.sent.length, 2);
   assert.equal(tg.c.sent[1].chatId, '42');
-  assert.match(tg.c.sent[1].text, /^Forge \(@forge\) is waiting for your answer in DeepSeek Harness:\n\nKeep the old cookie\?\n• Yes\n• No\n/);
+  assert.match(tg.c.sent[1].text, /^Forge \(@forge\) asks you:\n\nKeep the old cookie\?\n\n1\. Yes\n2\. No\n/);
   assert.deepEqual(await answerRoute(api, api.state().asks[0].id, [{ id: 'q', selected: ['No'] }]), { ok: true });
   await task.out;
+  s.dispose();
+});
+
+/** Two chats, with Telegram telling the ids of what it sent (`s1`, `s2`, …), and Kada's own words as options are read. */
+async function askedInChat(env = boot()) {
+  const s = await twoChats({}, env);
+  const { h, tg, ta, tb } = s;
+  tg.c.sent.length = 0;
+  tg.c.send = async (chatId, text, o) => (tg.c.sent.push({ chatId, text, ...(o ?? {}) }), { ids: [`s${tg.c.sent.length}`] });
+  let n = 100;
+  const say = async (text, extra = {}, chat = '42') => {
+    tg.c.emit({ chatId: chat, messageId: String((n += 1)), userId: chat, userName: chat === '42' ? 'Kada' : 'Lin', text, isDirect: true, mentioned: true, ...extra });
+    await settle();
+    return tg.c.sent.at(-1)?.text;
+  };
+  const ask = async (t, questions, opts = {}) => {
+    const r = askUser(h, h.agentsById.get(t.sessionId), questions, { native: noWindow, ...opts });
+    let answer;
+    r.out.then((x) => (answer = x), () => {});
+    await settle();
+    return { ...r, got: () => answer?.answers };
+  };
+  const homeHeard = () => s.router.deliveries.length;
+  return { ...s, say, ask, homeHeard, taskHeard: () => h.agentsById.get(ta.sessionId).deliveries.length, ta, tb };
+}
+const TONE = [{ id: 'tone', question: 'Which tone?', options: [{ label: 'Casual' }, { label: 'Formal' }] }];
+
+test('a question is answered in the chat it was posted to: by number, by its words, or in the person\'s own (0.29)', async () => {
+  const s = await askedInChat();
+  const [home, task] = [s.homeHeard(), s.taskHeard()];
+  let q = await s.ask(s.ta, TONE);
+  assert.equal(await s.say('2'), 'Got it, I told Forge: Formal');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Formal'] }]);
+  assert.deepEqual(s.api.state().asks, []);
+  // The timeline has it as said in that chat, on its task.
+  const m = s.api.store.messages({ bot: s.ta.botId }).at(-1);
+  assert.deepEqual([m.from, m.text, m.via, m.who, m.thread, m.ticket], ['user', 'Which tone?\n→ Formal', 'telegram', 'Kada', s.tg.key('42'), s.ta.id]);
+  q = await s.ask(s.ta, TONE);
+  await s.say('casual.');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Casual'] }]);
+  q = await s.ask(s.ta, TONE);
+  assert.equal(await s.say('Like a letter to a friend'), 'Got it, I told Forge: Like a letter to a friend');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: [], custom: 'Like a letter to a friend' }]);
+  assert.deepEqual([s.homeHeard(), s.taskHeard()], [home, task], 'an answer is no message to the dispatcher or the task');
+  // Answered already: the next message is an ordinary one again.
+  await s.say('2');
+  assert.equal(s.homeHeard(), home + 1);
+  s.dispose();
+});
+
+test('a chat message that is no answer goes where it always did, and the question keeps waiting', async () => {
+  const s = await askedInChat();
+  const q = await s.ask(s.ta, TONE);
+  let home = s.homeHeard();
+  // Addressed to a bot, or with a picture: a request.
+  await s.say('@atlas what is the weather?');
+  assert.equal(s.homeHeard(), (home += 1));
+  // The talk moved on: other words are no answer any more, an option still is.
+  await s.say('thanks');
+  assert.equal(s.homeHeard(), (home += 1));
+  assert.equal(q.got(), undefined);
+  assert.equal(s.api.state().asks.length, 1);
+  // Lin's chat never heard of it.
+  await s.say('1', {}, '43');
+  assert.equal(q.got(), undefined);
+  // A stranger, however they answer, is not let in.
+  await s.say('1', { userId: '99', userName: 'Eve' });
+  assert.equal(q.got(), undefined);
+  // A reply to the question itself is the answer in any words.
+  await s.say('Warm but short', { repliedTo: 's1' });
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: [], custom: 'Warm but short' }]);
+  // With a file, the message is passed on whole.
+  const next = await s.ask(s.ta, TONE);
+  await s.say('see this', { files: [{ key: 'f' }] });
+  assert.equal(next.got(), undefined);
+  s.dispose();
+});
+
+test('several questions of one call are asked in the chat one after another; a multi-select takes several numbers', async () => {
+  const s = await askedInChat();
+  const q = await s.ask(s.ta, [...TONE, { id: 'parts', header: 'Parts', question: 'Which parts?', multiSelect: true, options: [{ label: 'Intro' }, { label: 'Pricing' }, { label: 'FAQ' }] }]);
+  assert.match(s.tg.c.sent[0].text, /^Forge \(@forge\) asks you \(question 1 of 2\):\n\nWhich tone\?\n\n1\. Casual\n2\. Formal\n/);
+  assert.match(await s.say('1'), /^Forge \(@forge\) asks you \(question 2 of 2\):\n\nParts: Which parts\?\n\n1\. Intro\n2\. Pricing\n3\. FAQ\n\nReply with one or more numbers/);
+  assert.equal(q.got(), undefined);
+  assert.equal(await s.say('1, 3'), 'Got it, I told Forge:\n• Which tone? Casual\n• Parts: Intro, FAQ');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Casual'] }, { id: 'parts', selected: ['Intro', 'FAQ'] }]);
+  // Answered in the panel half way: the chat's half is dropped with it.
+  const again = await s.ask(s.ta, [...TONE, { id: 'name', question: 'Name?' }]);
+  await s.say('1');
+  assert.deepEqual(await answerRoute(s.api, s.api.state().asks[0].id, [{ id: 'tone', selected: ['Formal'] }, { id: 'name', selected: [], custom: 'Apollo' }]), { ok: true });
+  assert.deepEqual(again.got()[0].selected, ['Formal']);
+  const home = s.homeHeard();
+  await s.say('Zeus');
+  assert.equal(s.homeHeard(), home + 1);
+  s.dispose();
+});
+
+test('two questions waiting in one chat: a number alone does not say which, an option\'s words or a reply to one does', async () => {
+  const s = await askedInChat();
+  const one = await s.ask(s.ta, TONE);
+  await s.say('@atlas Compare databases');
+  const [r] = await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Compare databases.' } }] });
+  const t = s.api.tickets.get(r.ticket.id);
+  assert.equal(t.origin.threadKey, s.tg.key('42'));
+  const two = await s.ask(t, DB_QUESTION);
+  assert.match(s.tg.c.sent.at(-1).text, /Which database\?/);
+  assert.match(await s.say('2'), /^2 questions are waiting for you[\s\S]*• Forge: Which tone\?\n• Scout: Which database\?\nReply to the question itself/);
+  assert.deepEqual([one.got(), two.got()], [undefined, undefined]);
+  await s.say('SQLite');
+  assert.deepEqual(two.got(), [{ id: 'db', selected: ['SQLite'] }]);
+  await s.say('2', { repliedTo: 's1' });
+  assert.deepEqual(one.got(), [{ id: 'tone', selected: ['Formal'] }]);
+  s.dispose();
+});
+
+test('in a group a question is answered on its thread, by a reply to it, or by an option in a new message; not from another thread', async () => {
+  const s = await askedInChat();
+  const group = { chatId: '-7', isDirect: false, mentioned: true, chatTitle: 'Launch' };
+  await s.say('Write the announcement', { ...group, threadId: 'a' });
+  const [r] = await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Write the announcement.' } }] });
+  const t = s.api.tickets.get(r.ticket.id);
+  let q = await s.ask(t, TONE);
+  assert.match(s.tg.c.sent.at(-1).text, /Reply to this message with a number, or with your own answer\.$/);
+  await s.say('1', { ...group, threadId: 'b' });
+  assert.equal(q.got(), undefined, 'another thread');
+  await s.say('2', { ...group, mentioned: false, threadId: 'a' });
+  assert.equal(q.got(), undefined, 'not said to the bot');
+  await s.say('Dry and short', { ...group, threadId: 'a' });
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: [], custom: 'Dry and short' }]);
+  assert.equal(s.tg.c.sent.at(-1).threadId, 'a');
+  // Lin, paired too, answers it by replying to it.
+  q = await s.ask(t, TONE);
+  await s.say('casual', { ...group, threadId: 'c', repliedTo: `s${s.tg.c.sent.length}` }, '43');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Casual'] }]);
+  // A new message of the group (it opens a thread of its own) may name an option; other words there are a request.
+  q = await s.ask(t, TONE);
+  await s.say('What about pricing?', { ...group, messageId: '900', threadId: '900' });
+  assert.equal(q.got(), undefined);
+  await s.say('2', { ...group, messageId: '901', threadId: '901' });
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Formal'] }]);
+  s.dispose();
+});
+
+test('a tool approval is decided in a private chat by a clear word; not by a number or yes, and never in a group (0.30)', async () => {
+  const s = await askedInChat();
+  const { h, api } = s;
+  const worker = h.agentsById.get(s.ta.sessionId);
+  let { out } = approve(h, worker, { displayReason: WRITE_SKILL });
+  await settle();
+  assert.equal(s.tg.c.sent.at(-1).text, 'Forge (@forge) is waiting for your approval:\n\nWrite SKILL.md outside the workspace\n\nReply "allow" to let it do this once, or "reject" to stop it. You can also decide in DeepSeek Harness.');
+  const home = s.homeHeard();
+  for (const words of ['1', 'yes', 'ok', 'allow it to delete everything']) await s.say(words);
+  assert.equal(s.homeHeard(), home + 4, 'anything but a clear word is a message');
+  assert.equal(api.state().asks.length, 1);
+  assert.equal(await s.say('Allow.'), 'Done: Forge may do it this once.');
+  assert.equal(await out, 'allowed-once');
+  assert.deepEqual(api.state().asks, []);
+  assert.equal(s.homeHeard(), home + 4, 'the word is no message to the dispatcher');
+  // Rejected, by replying to it in the bot's language.
+  ({ out } = approve(h, worker, { callId: 'call-2', displayReason: WRITE_SKILL }));
+  await settle();
+  assert.equal(await s.say('拒绝', { repliedTo: `s${s.tg.c.sent.length}` }), 'Done: rejected, Forge will not do it.');
+  assert.equal(await out, 'rejected');
+  // Decided already: the word is an ordinary message again.
+  await s.say('allow');
+  assert.equal(s.homeHeard(), home + 5);
+  // A question and an approval wait: the word decides the approval, an option answers the question.
+  const q = await s.ask(s.ta, TONE);
+  ({ out } = approve(h, worker, { callId: 'call-3', displayReason: WRITE_SKILL }));
+  await settle();
+  assert.equal(await s.say('reject'), 'Done: rejected, Forge will not do it.');
+  assert.equal(await out, 'rejected');
+  assert.equal(q.got(), undefined);
+  assert.equal(await s.say('2'), 'Got it, I told Forge: Formal');
+  s.dispose();
+});
+
+test('a tool approval of a task from a group is decided in Harness, not by a word in the group (0.30)', async () => {
+  const s = await askedInChat();
+  const { h, api } = s;
+  const group = { chatId: '-7', isDirect: false, mentioned: true, chatTitle: 'Launch' };
+  await s.say('Write the announcement', { ...group, threadId: 'a' });
+  const [r] = await h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Write the announcement.' } }] });
+  const t = api.tickets.get(r.ticket.id);
+  const { out } = approve(h, h.agentsById.get(t.sessionId), { displayReason: WRITE_SKILL });
+  await settle();
+  assert.match(s.tg.c.sent.at(-1).text, /Allow or reject it in DeepSeek Harness \(the Bots panel has it too\)\. A reply in a group does not count; in a private chat it does\.$/);
+  await s.say('allow', { ...group, threadId: 'a' });
+  await s.say('allow', { ...group, threadId: 'a', repliedTo: `s${s.tg.c.sent.length}` });
+  assert.equal(api.state().asks.length, 1, 'a group never lets a tool run');
+  const status = await h.tools.get('bot_ticket').execute({ id: t.id, action: 'status' }, { agent: s.router });
+  assert.match(status.text, /Tell the person to answer it there \(the Bots panel shows it on the task\)/);
+  await decideRoute(api, api.state().asks[0].id, { outcome: 'rejected' });
+  assert.equal(await out, 'rejected');
+  s.dispose();
+});
+
+test('a question past its timed wait is still answered from the chat; one that cannot be handed over says so', async () => {
+  const taken = [];
+  let fail = null;
+  const s = await askedInChat(boot({ services: { userQuestions: { answer: async (agent, callId, answer) => { if (fail) throw fail; taken.push([callId, answer]); return true; } } } }));
+  const late = async (callId) => {
+    const wait = new AbortController();
+    const q = await s.ask(s.ta, TONE, { signal: wait.signal, wait: { callId, timed: true } });
+    wait.abort(questionError('ASK_TIMED_OUT'));
+    await assert.rejects(q.out, /ASK_TIMED_OUT/);
+  };
+  await late('call-1');
+  assert.equal(await s.say('1'), 'Got it, I told Forge: Casual');
+  assert.deepEqual(taken, [['call-1', { answers: [{ id: 'tone', selected: ['Casual'] }] }]]);
+  await late('call-2');
+  fail = new Error('the conversation is busy');
+  assert.equal(await s.say('2'), 'Your answer did not reach Forge: the conversation is busy');
+  fail = null;
+  assert.equal(await s.say('2'), 'Got it, I told Forge: Formal');
+  s.dispose();
+});
+
+test('the dispatcher is told its task waits for an answer the person gives in their chat', async () => {
+  const s = await askedInChat();
+  await s.ask(s.ta, TONE);
+  const status = await s.h.tools.get('bot_ticket').execute({ id: s.ta.id, action: 'status' }, { agent: s.router });
+  assert.match(status.text, /waits for the person's answer to its question: Which tone\?\. It was posted in the chat the task came from: tell the person to reply to it there/);
   s.dispose();
 });
 
@@ -2431,7 +2655,7 @@ test('needs: the router names a request once for its parallel tasks; follow-ups 
   assert.deepEqual(v.tickets.map((t) => t.id), [a.ticket.id, b.ticket.id]);
   assert.deepEqual(v.asks.map((x) => x.text), ['帮我做一份 Q3 竞品定价对比，北美和欧洲都要']);
   assert.deepEqual([v.status, v.done, v.total, v.via], ['working', 0, 2, 'panel']);
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 1, todo: 0, total: 1 });
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 1, todo: 0, total: 1, review: 0 });
   // The person adds to it: their words join the need through the task it went to.
   await api.userSend(atlas, '欧洲那份加上英国');
   const header = textOfMsg(h.agentsById.get(sid).deliveries.at(-1).message);
@@ -2443,7 +2667,7 @@ test('needs: the router names a request once for its parallel tasks; follow-ups 
   await call('bot_send_message', { status: 'question', text: 'Include VAT in the European prices?' }, b.ticket.sessionId ?? api.tickets.get(b.ticket.id).sessionId);
   let row = (await api.request('GET', '/needs')).items[0];
   assert.deepEqual([row.status, row.waiting, row.latest.status, row.latest.preview], ['waiting', [b.ticket.id], 'question', 'Include VAT in the European prices?']);
-  assert.deepEqual(api.state().needs, { waiting: 1, working: 0, todo: 0, total: 1 });
+  assert.deepEqual(api.state().needs, { waiting: 1, working: 0, todo: 0, total: 1, review: 0 });
   // Both deliver: done, with the results in its detail.
   const sa = api.tickets.get(a.ticket.id).sessionId;
   const sb = api.tickets.get(b.ticket.id).sessionId;
@@ -2506,7 +2730,7 @@ test('needs: with no `need` the person\'s words name it; work nobody asked for g
   // Not done: it waits for the person too (the board's first group, and the rail's count).
   api.tickets.end(r.ticket.id, { by: 'system', outcome: 'failed', error: 'no access' });
   assert.equal((await api.request('GET', `/needs/${r.need.id}`)).status, 'failed');
-  assert.deepEqual(api.state().needs, { waiting: 1, working: 0, todo: 0, total: 1 });
+  assert.deepEqual(api.state().needs, { waiting: 1, working: 0, todo: 0, total: 1, review: 0 });
   env.dispose();
 });
 
@@ -2542,7 +2766,7 @@ test('needs: dropping one stops its open tasks; merging moves tasks and words; t
   assert.equal(v.status, 'stopped');
   assert.deepEqual(v.tickets.map((t) => t.stage), ['stopped', 'stopped']);
   assert.equal(v.closed.by, 'user');
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 0, total: 1 }, 'a dropped card is still on the board until archived');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 0, total: 1, review: 0 });
   await assert.rejects(api.request('GET', '/needs/nzzzzzzzz'), /no such need/);
   env.dispose();
 });
@@ -2565,7 +2789,7 @@ test('bot_need create: a To do card with no task (project, issue link, start_wit
   assert.equal(made.need.startWith, forge.id);
   assert.deepEqual(made.need.links.map((l) => l.ref), ['bobowsh/dsh-bots#31']);
   assert.equal(api.tickets.list().length, ticketsBefore, 'no task opened, no bot started');
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 1, total: 1 }, 'a To do card with no task still counts on the board');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 1, total: 1, review: 0 }, 'a To do card with no task still counts on the board');
   // It shows on the board's To do, and not in the task list.
   assert.deepEqual((await api.request('GET', '/needs?status=todo')).items.map((r) => r.id), [made.need.id]);
   // The same request again (same title and project) is deduped: the same card, nothing new.
@@ -2608,26 +2832,26 @@ test('needs: the rail counts every card on the board, To do cards with no task i
   const atlas = api.store.find('atlas');
   const sid = await api.userSend(atlas, '登记几条待办');
   await api.request('POST', '/projects/save', { project: { name: 'Dsh Bots', key: 'DB' } });
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 0, total: 0 }, 'an empty board counts nothing');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 0, total: 0, review: 0 }, 'an empty board counts nothing');
   // Five To do cards, none with a task yet: the tile counts all five, and all five are To do.
   const made = [];
   for (let i = 1; i <= 5; i += 1) made.push(await call('bot_need', { action: 'create', title: `待办 ${i}`, project: 'DB', start_with: '@forge' }, sid));
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 5, total: 5 }, 'To do cards with no task are counted as To do');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 5, total: 5, review: 0 }, 'To do cards with no task are counted as To do');
   // A new To do card adds one to both To do and the total.
   const extra = await call('bot_need', { action: 'create', title: '待办 6', project: 'DB' }, sid);
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 6, total: 6 });
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 6, total: 6, review: 0 });
   // Starting one: To do -1, under way +1 (the total is the same card).
   await call('bot_need', { action: 'start', need: made[0].need.id }, sid);
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 1, todo: 5, total: 6 }, 'starting moves a card from To do to under way');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 1, todo: 5, total: 6, review: 0 }, 'starting moves a card from To do to under way');
   // Its task finishes: under way -1, the card is done but stays on the board.
   const startedTicket = (await api.request('GET', `/needs/${made[0].need.id}`)).tickets[0].id;
   await api.request('POST', `/tickets/${startedTicket}/close`, {});
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 5, total: 6 }, 'a finished task leaves under way');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 5, total: 6, review: 1 }, 'a finished task leaves under way, and its result waits to be read');
   // Dropping a card keeps it on the board; archiving it (the only way a card leaves) takes it off.
   await call('bot_need', { action: 'drop', need: extra.need.id }, sid);
   assert.equal(api.state().needs.total, 6, 'a dropped card is still on the board');
   await api.request('POST', `/needs/${extra.need.id}/archive`, {});
-  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 4, total: 5 }, 'an archived card leaves the count');
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 4, total: 5, review: 1 }, 'an archived card leaves the count');
 });
 
 // --- the board: cards and projects (Bots 0.12) ------------------------------------------------------
@@ -3532,6 +3756,7 @@ test('waiting cards: a card in To do waits for others and starts by itself with 
   await settle();
   const started = await api.request('GET', `/needs/${write.id}`);
   assert.equal(started.status, 'working');
+  assert.equal((await api.request('GET', `/needs/${research.id}`)).review, true, 'the next card starts before review');
   const wt = api.tickets.get(started.tickets[0].id);
   assert.equal(wt.botId, api.store.find('forge').id);
   assert.match(wt.text, /^Pricing page copy\n\nIt waited for OPC-1 \("Competitor research"\), which is done now: "Three tiers everywhere; Acme charges \$29\."$/);
@@ -3756,6 +3981,81 @@ test('board archive: a card that is done or dropped is put away and restored; Ar
   env.dispose();
 });
 
+test('board: results stay done while awaiting review, separately for each card and completion', async (t) => {
+  const env = boardBoot();
+  t.after(env.dispose);
+  const { api, call } = env;
+  const create = (title) => api.request('POST', '/needs/create', { title, assignee: '@forge' });
+  const a = await create('Logo');
+  const b = await create('Banner');
+  const task = a.tickets[0].id;
+  const done = (id) => api.tickets.end(id, { by: 'worker', outcome: 'done' });
+  const list = (params) => api.request('GET', `/needs?${params}`);
+  const read = (row) => api.request('POST', `/needs/${row.id}/viewed`, { completion: row.completion });
+  done(task);
+  done(b.tickets[0].id);
+  const first = await api.request('GET', `/needs/${a.id}`);
+  assert.deepEqual([first.status, first.review, api.state().needs.review], ['done', true, 2]);
+  const manual = await create('Manual');
+  await api.request('POST', `/needs/${manual.id}/done`, {});
+  assert.equal((await list('status=done')).items.length, 3);
+  const page = await list('review=1&limit=1');
+  assert.equal(page.next_offset, 1);
+  const next = await list('review=1&limit=1&offset=1');
+  assert.deepEqual([...page.items, ...next.items].map((x) => x.id).sort(), [a.id, b.id].sort());
+  await api.request('POST', `/needs/${b.id}/archive`, {});
+  assert.equal(api.state().needs.review, 1);
+  assert.deepEqual((await list('review=1&archived=all')).items.map((x) => x.id), [a.id]);
+  assert.equal((await read(first)).review, false);
+  const reviewed = await api.request('GET', `/needs/${a.id}`);
+  assert.deepEqual([reviewed.status, reviewed.updatedAt, reviewed.finishedAt], ['done', first.updatedAt, first.finishedAt]);
+  assert.equal(api.state().needs.review, 0);
+  api.tickets.resume(task);
+  done(task);
+  assert.equal((await read(first)).review, true, 'an earlier view cannot acknowledge the new delivery');
+  const [again] = (await list('review=1')).items;
+  assert.notEqual(again.completion, first.completion);
+  await read(again);
+  const direct = await api.request('POST', '/needs/create', { title: 'Answered directly', start: false });
+  const { need } = await call('bot_need', { need: direct.id, action: 'done' }, api.store.find('atlas').sessionId);
+  assert.equal(need.review, true);
+  // `total` counts every card on the board (issue #38), which our fork keeps beside the review count.
+  assert.deepEqual(api.state().needs, { waiting: 0, working: 0, todo: 0, total: 3, review: 1 });
+});
+
+test('main chat: only the displayed bot’s incoming replies count, through the exact message read', async (t) => {
+  const env = boardBoot();
+  t.after(env.dispose);
+  const { api } = env;
+  const bot = env.atlas.id;
+  const worker = api.store.find('forge').id;
+  const reply = (fields = {}) => api.store.log({ from: worker, to: 'user', chat: bot, kind: 'reply', at: 123, text: 'Ready', ...fields });
+  const unread = (id) => api.state().bots.find((b) => b.id === id).unread;
+  const chat = (params = '') => api.request('GET', `/messages?bot=${bot}${params}`);
+  const read = (id) => api.request('POST', '/messages/seen', { bot, id });
+  const first = reply();
+  const other = reply({ chat: worker });
+  const thread = reply({ topic: first.id });
+  reply({ from: 'user', to: bot, kind: 'user' });
+  reply({ to: bot, kind: 'dm' });
+  reply({ kind: 'system' });
+  reply({ hidden: true });
+  reply({ movedTo: first.id });
+  assert.deepEqual([unread(bot), unread(worker)], [1, 1]);
+  const before = await chat('&limit=1&includeFrom=unread');
+  assert.equal(before.firstUnread, first.id);
+  assert.deepEqual(before.items.filter((m) => m.unread).map((m) => m.id), [first.id]);
+  assert.equal((await read(other.id)).ok, false);
+  assert.equal((await read(thread.id)).ok, false);
+  const last = reply();
+  assert.equal((await read(first.id)).unread, 1, 'a reply during the request, even in the same millisecond');
+  assert.equal((await chat()).firstUnread, last.id);
+  assert.equal((await chat()).threads[first.id].unread, 2);
+  await read(last.id);
+  await read(first.id);
+  assert.deepEqual([unread(bot), unread(worker), (await chat()).unread], [0, 1, 0]);
+});
+
 test('board order: a card done or dropped says when it finished (`finishedAt`); its tasks archived or a new title later do not change it', async () => {
   const MIN = 60_000;
   const DAY = 24 * 60 * MIN;
@@ -3826,6 +4126,9 @@ test('github: a labelled issue becomes a card of its repository\'s project; the 
   // Nobody to pair: no code, and what it watches.
   const view = api.channels.view(api.store.get(atlas.id))[appId];
   assert.deepEqual([view.code, view.vouched, view.watching], [null, true, { repos: ['acme/site'], label: 'bots' }]);
+  // The connector knows the team's handles, so a comment mentions no GitHub user of that name.
+  assert.deepEqual(gh.opts.handles().sort(), api.store.list().map((b) => b.handle).sort());
+  assert.ok(gh.opts.handles().includes('forge'));
   const issueMsg = (number, over = {}) => ({ chatId: 'acme/site', threadId: String(number), messageId: `i${1000 + number}`, userId: 'kada', userName: 'kada', text: `#${number} Landing page\n\nHero and FAQ.`, isDirect: false, mentioned: true, trusted: true, chatTitle: 'acme/site', issue: { repo: 'acme/site', number, title: 'Landing page', body: 'Hero and FAQ.', url: `https://github.com/acme/site/issues/${number}`, author: 'kada' }, ...over });
   gh.emit(issueMsg(12));
   await settle();
@@ -3940,7 +4243,7 @@ test('needs: a card whose dispatcher-approved PR awaits the person’s 通过审
   assert.equal(rows.find((r) => r.id === plain.id).pendingReview, undefined, 'a card with no approved PR is not');
   assert.deepEqual((await api.request('GET', '/needs?status=waiting,failed')).items.map((r) => r.id), [need.id], 'the 等你处理 filter includes it');
   assert.deepEqual((await api.request('GET', '/needs?status=working')).items.map((r) => r.id), [plain.id], 'and it leaves working');
-  assert.deepEqual((await api.routes.state.get()).needs, { waiting: 1, working: 1, todo: 0, total: 2 }, 'the rail badge counts the 待审核 card as 等你处理');
+  assert.deepEqual((await api.routes.state.get()).needs, { waiting: 1, working: 1, todo: 0, total: 2, review: 0 }, 'the rail badge counts the 待审核 card as 等你处理');
   dispose();
 });
 
