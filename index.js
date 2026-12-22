@@ -71,7 +71,7 @@ import { askNote, createPush, idleSeconds, messageNote, notifiesOf, taskNote } f
 import { createImages, IMAGE_TYPES, idList, imageId, imageNoteText, imageView, MAX_MESSAGE_IMAGES, refsInContent } from './lib/images.mjs';
 import { fileNoteText, fileRefs, MAX_MESSAGE_FILES, pickerFiles, resolveFile, resolveFiles } from './lib/files.mjs';
 import { attachmentHeader, deliveredKey, deliveredOf, deliveredRefs, deliveredView, pickDelivered } from './lib/delivered.mjs';
-import { answeredText, askNoticeText, notAnsweredText, pickOptions, whichAskText } from './lib/asks.mjs';
+import { answeredText, approvalWord, askNoticeText, decidedText, notAnsweredText, pickOptions, whichAskText, zhBot } from './lib/asks.mjs';
 import { chatMessageRef, createDiscussions, forkPoint, messageRef, seqByTime } from './lib/discussions.mjs';
 import { CLI_AGENTS, cliAgent, createCliAdapter, createCliSessions } from './lib/cli-agents.mjs';
 import { createToolBridge } from './lib/cli-bridge.mjs';
@@ -661,6 +661,7 @@ export function apply(ctx, config, deps = {}) {
   /** Where the person answers what a task waits for, for the bot that tells them. */
   function answerThere(t) {
     const a = t?.sessionId && !t.ended ? [...asks.values()].find((x) => x.sessionId === t.sessionId) : undefined;
+    if (a?.approval) return a.chats?.some((c) => c.direct) ? 'it was posted in the private chat the task came from: tell the person to reply "allow" or "reject" there, or to decide in Harness (the Bots panel shows it on the task too)' : 'tell the person to answer it there (the Bots panel shows it on the task)';
     return a?.chats?.length ? 'it was posted in the chat the task came from: tell the person to reply to it there, with the number of an option or their own words (the Bots panel shows it on the task too)' : 'tell the person to answer it there (the Bots panel shows it on the task)';
   }
   function waitingFor(t) {
@@ -5123,30 +5124,36 @@ export function apply(ctx, config, deps = {}) {
   const askView = (a) => ({ id: a.id, botId: a.botId, sessionId: a.sessionId, ...(a.ticketId ? { ticketId: a.ticketId } : {}), at: a.at, ...(a.native ? { native: true } : {}), ...(a.approval ? { approval: a.approval } : {}), ...(a.continued ? { continued: true } : {}), questions: a.questions });
   /** The bot whose chat app a chat target belongs to (its key is `botId/appId`). */
   const frontOf = (target) => store.get(String(target?.key ?? target?.appKey ?? '').split('/')[0]);
+  /** Whether a chat target is a private chat (an origin from before `direct` was kept: no thread, reply or title). */
+  const isDirectTarget = (target) => target?.direct === true || !(target?.rootId || target?.replyTo || target?.chatTitle);
   /** What a chat hears of a waiting question: the one of its questions that is next there. */
   const askTextFor = (ask, bot, target) =>
-    askNoticeText(bot, ask.questions, { approval: ask.approval, native: ask.native, at: ask.said?.length ?? 0, direct: target?.direct === true || !(target?.rootId || target?.replyTo || target?.chatTitle), front: frontOf(target)?.handle ?? '' });
+    askNoticeText(bot, ask.questions, { approval: ask.approval, native: ask.native, at: ask.said?.length ?? 0, direct: isDirectTarget(target), front: frontOf(target)?.handle ?? '' });
+  /** Whether a chat may answer it: a question, or a tool approval (in a private chat); a plan review is answered in Harness. */
+  const chatAnswers = (ask) => !ask.native || Boolean(ask.approval);
   /**
    * The chats the asking turn came from (a home's), or the chat its task came from, hear once that it
-   * waits for them. A question is answered there too (`chatAnswer`): the ask keeps where it was posted
-   * (`chats`) and, as the chat app tells them, the ids of those messages (`posts`).
+   * waits for them. A question is answered there too (`chatAnswer`), and a tool approval in a private
+   * chat: the ask keeps where it was posted (`chats`) and, as the chat app tells them, the ids of those
+   * messages (`posts`).
    */
   function askNotice(ask, bot) {
     const targets = ask.ticketId ? [channels.resolveReply(ask.sessionId, { ticket: ask.ticketId })] : channels.current(ask.sessionId);
     for (const target of targets) {
       if (!target || target.kind === 'panel' || !target.chatId) continue;
       try {
-        channels.replyTo(ask.sessionId, target, askTextFor(ask, bot, target), ask.native ? undefined : { ask: ask.id });
-        if (!ask.native) noteAskChat(ask, target);
+        channels.replyTo(ask.sessionId, target, askTextFor(ask, bot, target), chatAnswers(ask) ? { ask: ask.id } : undefined);
+        if (chatAnswers(ask)) noteAskChat(ask, target);
       } catch (error) {
         ctx.logger?.info?.(`bots: question notice: ${error?.message ?? error}`);
       }
     }
   }
-  function noteAskChat(ask, { key, appKey, chatId, threadKey }) {
+  function noteAskChat(ask, target) {
+    const { key, appKey, chatId, threadKey } = target;
     ask.chats ??= [];
     const app = String(key ?? appKey ?? '');
-    if (!ask.chats.some((c) => c.app === app && c.chatId === String(chatId) && c.threadKey === threadKey)) ask.chats.push({ app, chatId: String(chatId), threadKey });
+    if (!ask.chats.some((c) => c.app === app && c.chatId === String(chatId) && c.threadKey === threadKey)) ask.chats.push({ app, chatId: String(chatId), threadKey, ...(isDirectTarget(target) ? { direct: true } : {}) });
   }
   /**
    * A person's message in a chat where a question waits: taken as its answer, or null for the usual
@@ -5156,7 +5163,9 @@ export function apply(ctx, config, deps = {}) {
    * since it was asked (`moved`), so an unrelated request is not swallowed; `@handle` first is always a request, unless it names the bot that asks
    * and one of the options. With several waiting, a number alone does not say which: the chat is asked.
    * Several questions of one call are asked one after another. Whoever the chat app paired may answer,
-   * as they may write to the task. Approvals and plan reviews are never answered from a chat.
+   * as they may write to the task. A tool approval is decided only in a private chat, and only by a clear
+   * word (`approvalWord`: "allow", "reject"); a reply that quotes a question goes to the question. Plan
+   * reviews are never answered from a chat (Bots 0.30).
    * @param {object} owner - the bot the chat belongs to
    * @param {{text: string, plain: boolean, place: object, refs: string[]}} msg - `plain`: words alone, no command,
    *   card reference or file; `place`: the chat target to answer; `refs`: ids of the messages it replies to
@@ -5166,8 +5175,11 @@ export function apply(ctx, config, deps = {}) {
     const chatId = String(place.chatId);
     const asked = (a) => a.questions[a.said?.length ?? 0];
     const near = (a) => a.chats.some((c) => c.threadKey === place.threadKey);
-    const here = pendingAsks().filter((a) => !a.native && asked(a) && a.chats?.some((c) => c.app === place.key && c.chatId === chatId));
-    if (!here.length) return null;
+    const waiting = pendingAsks().filter((a) => a.chats?.some((c) => c.app === place.key && c.chatId === chatId));
+    const here = waiting.filter((a) => !a.native && asked(a));
+    // A tool waiting for approval: only the person's private chat decides it.
+    const approvals = place.direct === true ? waiting.filter((a) => a.approval && a.settle) : [];
+    if (!here.length && !approvals.length) return null;
     const pass = () => {
       for (const a of here) if (near(a)) a.moved = true;
       return null;
@@ -5175,7 +5187,21 @@ export function apply(ctx, config, deps = {}) {
     if (!plain) return pass();
     const named = addressedBot(said, store.list());
     const words = String(named ? named.text : said).trim();
-    const quoted = here.find((a) => refs.some((id) => a.posts?.has(chatMessageRef(place.key, chatId, id))));
+    const quotes = (a) => refs.some((id) => a.posts?.has(chatMessageRef(place.key, chatId, id)));
+    const quoted = here.find(quotes);
+    const outcome = !quoted && approvals.length ? approvalWord(words) : null;
+    if (outcome) {
+      const which = (approvals.some(quotes) ? approvals.filter(quotes) : approvals).filter((a) => !named || a.botId === named.bot.id);
+      const asker = (a) => store.get(a.botId) ?? owner;
+      const what = (a) => (zhBot(asker(a)) ? a.approval.display?.zh : null) ?? a.approval.display?.en ?? a.questions[0]?.question ?? '';
+      if (which.length > 1) return { sessionId: '', text: whichAskText(owner, which.map((a) => ({ bot: asker(a), question: what(a) }))) };
+      if (which.length === 1) {
+        const [a] = which;
+        const r = await answerAsk(a.id, { outcome }, { via: place.kind, who: place.who, thread: place.threadKey });
+        return { sessionId: a.sessionId, text: r.ok ? decidedText(asker(a), outcome) : notAnsweredText(asker(a), r.reason), working: r.ok };
+      }
+    }
+    if (!here.length) return null;
     // What is said in another thread of the chat belongs there; a message that opens one of its own may name an option.
     const opens = Boolean(place.rootId) && place.rootId === place.replyTo;
     const pool = (quoted ? [quoted] : here.filter((a) => opens || near(a))).filter((a) => !named || a.botId === named.bot.id);
@@ -5386,6 +5412,7 @@ export function apply(ctx, config, deps = {}) {
       if (outcome !== 'allowed-once' && outcome !== 'rejected') return { ok: false, reason: 'answer an approval with outcome "allowed-once" or "rejected"' };
       if (!ask.settle) return { ok: false, reason: 'the approval is no longer waiting' };
       ask.settle(outcome);
+      if (chat) ctx.logger?.info?.(`bots: ${outcome === 'rejected' ? 'rejected' : 'allowed once'} ${ask.approval.tool || 'a tool'} for @${store.get(ask.botId)?.handle ?? ask.botId} from ${chat.via}${chat.who ? ` (${chat.who})` : ''}`);
       return { ok: true };
     }
     if (ask.native) return { ok: false, reason: 'this one is answered in the conversation' };

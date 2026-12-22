@@ -488,8 +488,10 @@ page, with what the tool wants to do, **Allow once** and **Reject**; deciding in
 and the first decision counts. The task is marked **Needs your approval** in the task list and in the chat line of the
 bot that handed it out, and the watchdog leaves it alone while it waits. When the bot that asked for the task checks on
 it or adds to it, it is told that the task waits for your approval, so it sends you there instead of messaging the task
-again. If the work came from a chat app, the bot posts there once that it waits for your approval in DeepSeek Harness;
-a reply in the chat does not decide it.
+again. If the work came from a **private chat** in a chat app, the bot asks you there: reply "allow" and it does this
+once, "reject" and it does not. Only those words count (允许 and 拒绝 too); a number, "yes" or anything else does not,
+and goes to the dispatcher as usual. Work from a **group** is decided in Harness: the group hears once that it waits,
+since anyone there could reply.
 
 For work that has to finish while nobody is around, such as scheduled tasks or a batch of tasks, turn on
 **Approvals → Approve tools automatically** on the bot's **Profile** page (off by default). Once saved, every tool call

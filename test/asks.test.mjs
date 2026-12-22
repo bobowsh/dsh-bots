@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { answeredText, askNoticeText, notAnsweredText, pickOptions, whichAskText } from '../lib/asks.mjs';
+import { answeredText, approvalWord, askNoticeText, decidedText, notAnsweredText, pickOptions, whichAskText } from '../lib/asks.mjs';
 
 const echo = { name: 'Echo 增长', handle: 'echo' };
 const forge = { name: 'Forge', handle: 'forge' };
@@ -16,8 +16,9 @@ test('a question in a chat: its options numbered, how to answer, in the bot\'s l
   assert.match(askNoticeText(forge, [{ ...TONE, multiSelect: true }], { direct: false }), /Reply to this message with one or more numbers \(such as 1, 2\), or with your own answer\.$/);
   assert.match(askNoticeText(echo, [{ question: '叫什么？' }, TONE], { at: 0 }), /^Echo 增长（@echo）想问你（第 1 题，共 2 题）：\n\n叫什么？\n\n直接回复你的答案就行。$/);
   assert.match(askNoticeText(echo, [{ question: '叫什么？' }, TONE], { at: 1 }), /（第 2 题，共 2 题）：\n\n口吻/);
-  // A header that is a sentence stands on its own line.
-  assert.match(askNoticeText(echo, [{ header: '哪种口吻？', question: '先写预告的话，用哪种？' }]), /\n\n哪种口吻？\n先写预告的话，用哪种？\n\n/);
+  // A header that is a sentence says what the question says: left out. One ending in a colon has its own line.
+  assert.match(askNoticeText(echo, [{ header: '这版文案用什么口吻？', question: '小林，这次的文案你想用哪种口吻？' }]), /想问你：\n\n小林，这次的文案你想用哪种口吻？\n\n/);
+  assert.match(askNoticeText(echo, [{ header: '关于口吻：', question: '先写预告的话，用哪种？' }]), /\n\n关于口吻：\n先写预告的话，用哪种？\n\n/);
   // What the question rests on is there too: the person may be far from the computer.
   assert.match(askNoticeText(forge, [{ question: 'Ship it?', detail: 'Two tests are flaky.' }]), /Ship it\?\n\nTwo tests are flaky\.\n\nReply with your answer\.$/);
   // A plan review is still Harness's.
@@ -47,4 +48,12 @@ test('the chat hears what was taken as the answer, or that it cannot tell which 
   assert.equal(answeredText(echo, [TONE, { id: 'n', question: '叫什么？' }], [{ id: 'tone', selected: ['专业严谨'] }, { id: 'n', selected: [], custom: 'Apollo' }]), '收到，已经告诉 Echo 增长：\n- 口吻：专业严谨\n- 叫什么？ Apollo');
   assert.match(whichAskText(echo, [{ bot: echo, question: 'A？' }, { bot: forge, question: 'B?' }]), /^现在有 2 个问题在等你.*\n- Echo 增长：A？\n- Forge：B\?\n请引用（回复）那条提问，再写答案。$/);
   assert.equal(notAnsweredText(forge, 'gone'), 'Your answer did not reach Forge: gone');
+});
+
+test('only a clear word decides a tool approval (0.30)', () => {
+  for (const w of ['允许', '允许。', '允许一次', '批准', 'Allow', 'allow once', 'ALLOW!', 'approve']) assert.equal(approvalWord(w), 'allowed-once', w);
+  for (const w of ['拒绝', '不允许', 'reject', 'Deny.', "don't allow", 'don’t allow']) assert.equal(approvalWord(w), 'rejected', w);
+  for (const w of ['1', 'yes', 'ok', '好', '可以', 'allow it to delete everything', '允许吗？', 'no']) assert.equal(approvalWord(w), null, w);
+  assert.equal(decidedText({ name: 'Forge 开发', handle: 'forge' }, 'allowed-once'), '好的，已允许 Forge 开发 做这一次。');
+  assert.equal(decidedText({ name: 'Forge', handle: 'forge' }, 'rejected'), 'Done: rejected, Forge will not do it.');
 });

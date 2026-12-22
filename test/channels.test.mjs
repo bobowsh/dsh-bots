@@ -1004,16 +1004,24 @@ test('forwarded history on its own goes with the next message that asks about it
   await s.hub.stopAll();
 });
 
-test('a chat hears a tool waiting for approval in the bot\'s language, and that a reply there does not count', () => {
+test('a chat hears a tool waiting for approval in the bot\'s language: in a private chat a word decides it, in a group Harness does', () => {
   const approval = { tool: 'write', display: { en: 'Write SKILL.md outside the workspace', zh: '在工作区外写入 SKILL.md' } };
   const questions = [{ id: 'c1', question: 'Write SKILL.md outside the workspace' }];
   assert.equal(
     askNoticeText({ name: 'Builder 开发', handle: 'builder' }, questions, { approval }),
-    'Builder 开发（@builder）在 DeepSeek Harness 里等你批准：\n\n在工作区外写入 SKILL.md\n\n请到 DeepSeek Harness 里允许或拒绝（Bots 面板里也可以），在这里回复不算数。',
+    'Builder 开发（@builder）等你批准：\n\n在工作区外写入 SKILL.md\n\n回复「允许」，它就做这一次；回复「拒绝」，它就不做。也可以在 DeepSeek Harness 里处理。',
   );
   assert.equal(
     askNoticeText({ name: 'Forge', handle: 'forge' }, questions, { approval }),
-    'Forge (@forge) is waiting for your approval in DeepSeek Harness:\n\nWrite SKILL.md outside the workspace\n\nAllow or reject it in DeepSeek Harness (the Bots panel has it too); a reply here does not count.',
+    'Forge (@forge) is waiting for your approval:\n\nWrite SKILL.md outside the workspace\n\nReply "allow" to let it do this once, or "reject" to stop it. You can also decide in DeepSeek Harness.',
+  );
+  assert.equal(
+    askNoticeText({ name: 'Builder 开发', handle: 'builder' }, questions, { approval, direct: false }),
+    'Builder 开发（@builder）在 DeepSeek Harness 里等你批准：\n\n在工作区外写入 SKILL.md\n\n请到 DeepSeek Harness 里允许或拒绝（Bots 面板里也可以）。群里回复不算数，私聊里才能直接回复。',
+  );
+  assert.equal(
+    askNoticeText({ name: 'Forge', handle: 'forge' }, questions, { approval, direct: false }),
+    'Forge (@forge) is waiting for your approval in DeepSeek Harness:\n\nWrite SKILL.md outside the workspace\n\nAllow or reject it in DeepSeek Harness (the Bots panel has it too). A reply in a group does not count; in a private chat it does.',
   );
   // Without text by language, the question's own; a question is answered in the chat.
   assert.match(askNoticeText({ name: 'Builder 开发', handle: 'builder' }, [{ id: 'c1', question: 'Run the tool "bash"' }], { approval: { tool: 'bash' } }), /等你批准：\n\nRun the tool "bash"\n/);

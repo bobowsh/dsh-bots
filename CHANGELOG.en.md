@@ -5,13 +5,22 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.30.0 — 2026-12-22
+
+- **Approve a tool from a private chat.** When work you sent from a private chat on Feishu, Telegram, Slack or Discord
+  needs your approval for a tool (a file write outside the workspace, say), reply "allow" and the bot does it this
+  once, or "reject" and it does not. Only those words count (允许 and 拒绝 too); a number, "yes" or anything else does
+  not, so an unrelated message never lets a tool run. Work from a group is still approved in Harness, since anyone in
+  the group could reply. See [When a tool waits for your approval](docs/guide.en.md#when-a-tool-waits-for-your-approval).
+- A question posted in a chat no longer repeats its header when the header is a question of its own.
+
 ## 0.29.0 — 2026-12-22
 
 - **Answer a bot's question right in the chat.** When work you sent from Feishu, Telegram, Slack, Discord or a GitHub
   issue makes a bot ask you to choose, the question is posted in that chat with its options numbered. Reply with a
   number, an option's words or your own answer, and the bot goes on; no need to go back to the computer and open
   Harness. Several questions at once come one at a time; when questions from several tasks wait, reply to (quote) the
-  one you mean. Tool approvals are still decided in Harness or the mobile app. See
+  one you mean. Tool approvals are still decided in Harness or the mobile app (from 0.30 also in a private chat). See
   [When a bot asks you a question](docs/guide.en.md#when-a-bot-asks-you-a-question).
 - **Feishu knows your name.** Without the contact permissions, a task's source and your messages showed a code such as
   "user bcb1ef". Bots now asks for the name alone first, which the app's contact range does not limit, and a lookup

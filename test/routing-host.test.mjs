@@ -2521,16 +2521,55 @@ test('in a group a question is answered on its thread, by a reply to it, or by a
   s.dispose();
 });
 
-test('a tool approval is not answered from a chat', async () => {
+test('a tool approval is decided in a private chat by a clear word; not by a number or yes, and never in a group (0.30)', async () => {
   const s = await askedInChat();
   const { h, api } = s;
-  const { out } = approve(h, h.agentsById.get(s.ta.sessionId), { displayReason: WRITE_SKILL });
+  const worker = h.agentsById.get(s.ta.sessionId);
+  let { out } = approve(h, worker, { displayReason: WRITE_SKILL });
   await settle();
-  assert.match(s.tg.c.sent.at(-1).text, /a reply here does not count/);
+  assert.equal(s.tg.c.sent.at(-1).text, 'Forge (@forge) is waiting for your approval:\n\nWrite SKILL.md outside the workspace\n\nReply "allow" to let it do this once, or "reject" to stop it. You can also decide in DeepSeek Harness.');
   const home = s.homeHeard();
-  for (const words of ['1', 'allow', 'yes']) await s.say(words, { repliedTo: `s${s.tg.c.sent.length}` });
-  assert.equal(s.homeHeard(), home + 3);
+  for (const words of ['1', 'yes', 'ok', 'allow it to delete everything']) await s.say(words);
+  assert.equal(s.homeHeard(), home + 4, 'anything but a clear word is a message');
   assert.equal(api.state().asks.length, 1);
+  assert.equal(await s.say('Allow.'), 'Done: Forge may do it this once.');
+  assert.equal(await out, 'allowed-once');
+  assert.deepEqual(api.state().asks, []);
+  assert.equal(s.homeHeard(), home + 4, 'the word is no message to the dispatcher');
+  // Rejected, by replying to it in the bot's language.
+  ({ out } = approve(h, worker, { callId: 'call-2', displayReason: WRITE_SKILL }));
+  await settle();
+  assert.equal(await s.say('拒绝', { repliedTo: `s${s.tg.c.sent.length}` }), 'Done: rejected, Forge will not do it.');
+  assert.equal(await out, 'rejected');
+  // Decided already: the word is an ordinary message again.
+  await s.say('allow');
+  assert.equal(s.homeHeard(), home + 5);
+  // A question and an approval wait: the word decides the approval, an option answers the question.
+  const q = await s.ask(s.ta, TONE);
+  ({ out } = approve(h, worker, { callId: 'call-3', displayReason: WRITE_SKILL }));
+  await settle();
+  assert.equal(await s.say('reject'), 'Done: rejected, Forge will not do it.');
+  assert.equal(await out, 'rejected');
+  assert.equal(q.got(), undefined);
+  assert.equal(await s.say('2'), 'Got it, I told Forge: Formal');
+  s.dispose();
+});
+
+test('a tool approval of a task from a group is decided in Harness, not by a word in the group (0.30)', async () => {
+  const s = await askedInChat();
+  const { h, api } = s;
+  const group = { chatId: '-7', isDirect: false, mentioned: true, chatTitle: 'Launch' };
+  await s.say('Write the announcement', { ...group, threadId: 'a' });
+  const [r] = await h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Write the announcement.' } }] });
+  const t = api.tickets.get(r.ticket.id);
+  const { out } = approve(h, h.agentsById.get(t.sessionId), { displayReason: WRITE_SKILL });
+  await settle();
+  assert.match(s.tg.c.sent.at(-1).text, /Allow or reject it in DeepSeek Harness \(the Bots panel has it too\)\. A reply in a group does not count; in a private chat it does\.$/);
+  await s.say('allow', { ...group, threadId: 'a' });
+  await s.say('allow', { ...group, threadId: 'a', repliedTo: `s${s.tg.c.sent.length}` });
+  assert.equal(api.state().asks.length, 1, 'a group never lets a tool run');
+  const status = await h.tools.get('bot_ticket').execute({ id: t.id, action: 'status' }, { agent: s.router });
+  assert.match(status.text, /Tell the person to answer it there \(the Bots panel shows it on the task\)/);
   await decideRoute(api, api.state().asks[0].id, { outcome: 'rejected' });
   assert.equal(await out, 'rejected');
   s.dispose();
