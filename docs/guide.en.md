@@ -1093,7 +1093,9 @@ Connections tab turns it back on.
   address and token per run. Bots itself keeps only the session id of each conversation, in `cli-sessions.json`.
 - Nothing leaves your machine except through the bots' own conversations (your configured model), the
   memory passes (a run's or a task's transcript and the bot's notes, to the bot's model or the memory model), the
-  LiteLLM price list (downloaded from GitHub weekly), the apps you connect, the image model when you generate an avatar, GitHub when you import skills, and the
+  LiteLLM price list (downloaded from GitHub weekly), the apps you connect, the image model when you generate an avatar, GitHub when you import skills, npm when
+  Bots checks for its own new version, the pages behind links that appear in a chat, for their previews (YouTube links ask YouTube, X links go through the third-party
+  `api.fxtwitter.com`; each sees the link), and the
   Feishu / Lark, Telegram, Slack or Discord API when you connect a chat app (the bots' replies to paired
   people, typing indicators, and the one-line note to strangers; Feishu is also asked for the messages a paired
   person's message replies to, the topic it is in, or the chat history they forwarded to the bot; those may be other

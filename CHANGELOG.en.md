@@ -5,6 +5,14 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.30.1 — 2026-12-22
+
+- **Fixed: no Update prompt on Harness 0.3.0-rc.4.** rc.4 changed the call that lists plugins, so Bots' check was
+  refused every time and a new version went unmentioned. If you are already on rc.4, update once by hand from Harness's
+  Plugins page; later versions are offered as before.
+- The guide's section on storage and what leaves your machine now lists two more things: the npm check for a new
+  version, and the previews of links in a chat.
+
 ## 0.30.0 — 2026-12-22
 
 - **Approve a tool from a private chat.** When work you sent from a private chat on Feishu, Telegram, Slack or Discord
