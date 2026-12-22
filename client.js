@@ -3179,6 +3179,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const sig = `${r.items.map((m) => `${m?.id}${m?.pending ? '~' : ''}${m?.movedTo ? `>${m.movedTo}` : ''}`).join(',')}|${JSON.stringify(threads)}`;
       return { items: r.items, threads, sig };
     }
+    /**
+     * A remembered answer as the view keeps it. It keeps the unread boundary it came with: painting it
+     * without one would scroll the chat to the bottom and count the whole unread window as read (Bots 0.28).
+     */
+    function cachedMessages(r) {
+      return { ...messagesData(r), firstUnread: r.firstUnread, divider: r.firstUnread };
+    }
     function useMessages(botId, active = true, topic = '') {
       const path = `messages?limit=${topic ? 500 : 200}${botId ? `&bot=${encodeURIComponent(botId)}` : ''}${topic ? `&topic=${encodeURIComponent(topic)}` : ''}`;
       // Keep an unusually long unread window open as its first replies are read (Bots 0.28).
@@ -3187,7 +3194,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // A remount past the TTL has no fresh hit: fall back to the last answer so the first frame is
       // never blank. The usePoll below still fires a background GET because `hit` is null.
       const stale = hit ?? staleResponse(path);
-      const [data, setData] = useState(() => (stale && Array.isArray(stale.items) ? messagesData(stale) : null));
+      const [data, setData] = useState(() => (stale && Array.isArray(stale.items) ? cachedMessages(stale) : null));
       const [failed, setFailed] = useState(false);
       const alive = useRef(true);
       const shown = useRef(path);
@@ -3198,7 +3205,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           // Another conversation: show its cached answer, if any, instead of the previous one's.
           shown.current = path;
           const cached = cachedResponse(path);
-          setData(cached && Array.isArray(cached.items) ? messagesData(cached) : null);
+          setData(cached && Array.isArray(cached.items) ? cachedMessages(cached) : null);
+          // Its own unread window starts again (Bots 0.28: an extended window is anchored once opened).
+          includeFrom.current = 'unread';
         }
         return () => {
           alive.current = false;
@@ -6050,7 +6059,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { id: 'done', status: 'done', title: t('needsDone'), empty: t('needsDoneEmpty') },
       ].map((g) => ({ ...g, rows: items.filter((r) => needGroupOf(r) === g.id).sort(byCardNumber) }));
       // A status filter hides the other columns; the folded group stays hidden unless that is the one asked for.
-      const columns = allColumns.filter((g) => !view.status || g.id === view.status);
+      // A status filter hides the other columns; what awaits review shows anyway while that filter is on.
+      const columns = allColumns.filter((g) => !view.status || g.id === view.status || (view.review && g.id === 'review'));
       const stopped = view.status && view.status !== 'stopped' ? [] : items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
       const done = allColumns.find((g) => g.id === 'done');
       const doneCount = done.rows.length;
@@ -6116,7 +6126,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           style: { flex: '1 1 180px', maxWidth: 280, width: 'auto', height: 26, fontSize: SMALL },
         }),
         !view.archived && (view.review || store.state?.needs?.review > 0)
-          ? h('button', { type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-review': true, 'data-active': view.review, 'aria-pressed': view.review, onClick: () => look({ review: !view.review }) }, t('boardReviewOnly'))
+          ? h('button', { type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-review': true, 'data-active': view.review, 'aria-pressed': view.review, onClick: () => look({ review: !view.review, ...(view.review ? {} : { status: '' }) }) }, t('boardReviewOnly'))
           : null,
         filtering || filter
           ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '', review: false })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
