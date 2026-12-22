@@ -5,6 +5,10 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.31.1 — 2026-12-22
+
+- **Fixed: models that fill in every tool parameter could not hand work out because of a filled-in `status`.** Some models fill in every parameter and `status` has no empty value, so every delegation went out with `status: "progress"`, was refused, and was retried in a loop without ever opening a task. Now a filled-in `status` on work handed out, added to a task, or sent to another bot is ignored and the message goes out as usual, showing its task card in chat rather than a progress report. From a task conversation, only `progress` is ignored when messaging another bot or task — `done`, `blocked` and `question` are still refused before anything is sent, since they may be a report sent the wrong way; real reports are unchanged.
+
 ## 0.31.0 — 2026-12-22
 
 - **Hand work out from GitHub issues with a token of your own.** With your own account's token, the issues you opened
