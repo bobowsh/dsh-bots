@@ -4126,6 +4126,9 @@ test('github: a labelled issue becomes a card of its repository\'s project; the 
   // Nobody to pair: no code, and what it watches.
   const view = api.channels.view(api.store.get(atlas.id))[appId];
   assert.deepEqual([view.code, view.vouched, view.watching], [null, true, { repos: ['acme/site'], label: 'bots' }]);
+  // The connector knows the team's handles, so a comment mentions no GitHub user of that name.
+  assert.deepEqual(gh.opts.handles().sort(), api.store.list().map((b) => b.handle).sort());
+  assert.ok(gh.opts.handles().includes('forge'));
   const issueMsg = (number, over = {}) => ({ chatId: 'acme/site', threadId: String(number), messageId: `i${1000 + number}`, userId: 'kada', userName: 'kada', text: `#${number} Landing page\n\nHero and FAQ.`, isDirect: false, mentioned: true, trusted: true, chatTitle: 'acme/site', issue: { repo: 'acme/site', number, title: 'Landing page', body: 'Hero and FAQ.', url: `https://github.com/acme/site/issues/${number}`, author: 'kada' }, ...over });
   gh.emit(issueMsg(12));
   await settle();

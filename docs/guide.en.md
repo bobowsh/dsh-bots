@@ -959,8 +959,12 @@ and the team takes it:
 - **No public address**: Harness asks GitHub every minute for labelled issues and new comments (with an ETag, so an
   unchanged answer costs no rate limit). Issues labelled while Harness was closed are caught up when it starts. On its
   first start it looks from then on: label an older issue again to hand it out.
-- The token's account is the one that comments; a bot account of its own reads best. Its own comments (and anything
-  marked `<!-- dsh-bots -->`) are never read back as messages.
+- **The token's account is the one that comments.** Your own works: the team takes the issues you open, and reads what
+  you comment in a repository you own or on an issue you opened or labelled. A bot account of its own makes it clearer
+  who said what. Comments Bots posts carry `<!-- dsh-bots -->` and are never read back as messages; one a bot posts as
+  you with another tool (`gh`, say) has no mark, and is taken for yours.
+- **Nobody else is mentioned**: a comment that names one of your bots writes `@forge` as code, so whoever has that name
+  on GitHub is not notified.
 - **GitHub Enterprise**: write the repositories as their addresses (`https://github.example.com/owner/repo`), and make
   the token on that server. The app then talks to the server's API (`/api/v3`, or `api.<name>.ghe.com` on GHE.com). One
   app watches one server; add it once more for another. A project's **GitHub repository** takes the same address.

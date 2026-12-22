@@ -2368,7 +2368,7 @@ export function apply(ctx, config, deps = {}) {
     const filed = issue ? `${n.origin?.who ? `@${n.origin.who}` : 'Someone'} asked for this in GitHub issue ${issue.ref}; it is on the board` : 'The user filed this on the board';
     const head = after.length
       ? `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}, to start once other cards were done; it starts now.`
-      : `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}${issue ? '. Answers in this thread are comments on the issue, which everyone who can see the repository reads' : ' and handed it to you'}.`;
+      : `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}${issue ? '. Answers in this thread are comments on the issue, which everyone who can see the repository reads; Bots posts them, so do not comment there with another tool' : ' and handed it to you'}.`;
     const how = router
       ? `${head} The tasks you open for it count toward it (pass need ${n.id}${p ? `; they work in the project's folder` : ''}). When you answer it yourself without handing anything out, mark it done with bot_need (action done).`
       : `${head}${p?.dir ? ` The project's folder is ${p.dir}.` : ''} When it is done, mark it done with bot_need (need ${n.id}, action done).`;

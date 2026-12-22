@@ -5,6 +5,17 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.31.0 — 2026-12-22
+
+- **Hand work out from GitHub issues with a token of your own.** With your own account's token, the issues you opened
+  and the comments you wrote used to be skipped, so working alone you could hand nothing out. Now an issue you open
+  goes to the team once it has the label, and your comments are read in a repository you own, or on an issue you opened
+  or labelled. Comments Bots posts are still never read back. One a bot posts as you with another tool (`gh`, say)
+  cannot be told apart, and is taken for yours. See
+  [Hand work out from GitHub issues](docs/guide.en.md#hand-work-out-from-github-issues).
+- **Fixed: bots naming each other in a GitHub comment mentioned the real account of that name.** One of your bots'
+  `@forge` is now written as code, which GitHub mentions nobody for; people are mentioned as before.
+
 ## 0.30.1 — 2026-12-22
 
 - **Fixed: no Update prompt on Harness 0.3.0-rc.4.** rc.4 changed the call that lists plugins, so Bots' check was
