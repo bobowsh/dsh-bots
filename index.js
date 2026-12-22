@@ -6895,7 +6895,14 @@ export function apply(ctx, config, deps = {}) {
             said = `Dropped need ${n.id} ("${n.title}")${open ? `; stopped its ${open} open task${open > 1 ? 's' : ''}` : ''}.`;
           } else if (action === 'done') {
             const open = needTasks(n).filter((t) => !t.ended).length;
+            const prevCompletion = n.completion ?? 0;
             next = finishNeed(n, sender ? 'dispatcher' : 'user');
+            // The reply that answers in this turn carries the result the person must read (Bots 0.28).
+            if (sender && sessionId && next && next.completion && next.completion !== prevCompletion && awaitingReview(next, needStatusOf(next).status)) {
+              const st = turnState.get(sessionId) ?? { other: false, reports: new Set(), answers: new Set(), acted: false };
+              turnState.set(sessionId, st);
+              (st.completedNeeds ??= []).push({ need: next.id, completion: next.completion, threadKey: next.origin?.threadKey || '' });
+            }
             said = `Marked need ${n.id} ("${n.title}") done${open ? `; closed its ${open} open task${open > 1 ? 's' : ''}` : ''}.`;
           } else if (action === 'file') {
             const p = String(args.project ?? '').trim() ? projectByRef(args.project) : undefined;
