@@ -4736,6 +4736,126 @@ test('notifications: an approval and a bot’s answer reach a subscribed phone, 
   }
 });
 
+test('issue #54 host: needView results carry delivered files, ticketRow carries need, delivery review links are round- and merge-safe, and question reports keep options', async (t) => {
+  const env = boardBoot();
+  t.after(env.dispose);
+  const { h, api, call } = env;
+  const atlas = api.store.find('atlas');
+  const forge = api.store.find('forge');
+  const scout = api.store.save({ name: 'Scout', bio: 'Researcher' });
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'One-person company', key: 'OPC' } });
+  const sid = await api.userSend(atlas, 'Prepare launch files');
+  const card = await api.request('POST', '/needs/create', { title: 'Launch deck', projectId: project.id, assignee: '@forge' });
+  const t1 = api.tickets.get(card.tickets[0].id);
+
+  // ticketRow includes optional `need` everywhere (`GET /tickets`, `GET /needs/<id>`).
+  const listed = await api.request('GET', `/tickets?bot=${forge.id}`);
+  assert.deepEqual(listed.items.find((x) => x.id === t1.id).need, { id: card.id, title: 'Launch deck', ref: 'OPC-1' });
+  assert.deepEqual((await api.request('GET', `/needs/${card.id}`)).tickets[0].need, { id: card.id, title: 'Launch deck', ref: 'OPC-1' });
+
+  // Structured question report with options -> visible on messages, ticketView and needHistory; answered once user replies.
+  await h.step(t1.sessionId, {
+    calls: [{
+      name: 'bot_send_message',
+      args: {
+        status: 'question',
+        text: 'Which themes should we include?',
+        options: [{ label: 'Minimal', description: 'Clean white' }, { label: 'Bold' }],
+        multi_select: true,
+      },
+    }],
+  });
+  const qMsg = (await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.ticket === t1.id && m.status === 'question');
+  assert.deepEqual(qMsg.options, [{ label: 'Minimal', description: 'Clean white' }, { label: 'Bold' }]);
+  assert.equal(qMsg.multiSelect, true);
+  assert.equal(qMsg.answered, undefined);
+  assert.deepEqual((await api.request('GET', `/tickets/${t1.id}`)).reports.at(-1).options, qMsg.options);
+  assert.deepEqual((await api.request('GET', `/needs/${card.id}/history`)).items.find((x) => x.kind === 'report').options, qMsg.options);
+
+  // Reply to the question message: task receives answer, and question message becomes `answered: true`.
+  await api.request('POST', '/send', { to: atlas.id, text: 'Minimal', replyTo: qMsg.id });
+  const qMsgAfter = (await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.id === qMsg.id);
+  assert.equal(qMsgAfter.answered, true);
+
+  // Sub-task completion must NOT attach `review` to any message or finish the need.
+  const sub = await call('bot_send_message', { to: '@scout', text: 'Gather metrics' }, t1.sessionId);
+  const subTicket = api.tickets.get(sub.ticket.id);
+  await h.step(subTicket.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Metrics gathered.' } }] });
+  assert.equal(api.state().needs.review, 0);
+  assert.equal((await api.request('GET', `/messages?bot=${atlas.id}`)).items.some((m) => m.review), false);
+
+  // Top-level task finishes with a presented file -> needView.results carries files, final chat reply carries exact round-1 review.
+  const outPath = join(api.store.dir, 'deck.pdf');
+  writeFileSync(outPath, 'pdf-bytes');
+  await h.step(t1.sessionId, {
+    present: [[{ path: outPath, description: 'Launch deck PDF' }]],
+    calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Deck is ready.' } }],
+  });
+  const nv = await api.request('GET', `/needs/${card.id}`);
+  assert.equal(nv.results.length, 1);
+  assert.equal(nv.results[0].files.length, 1);
+  assert.equal(nv.results[0].files[0].path, outPath);
+  assert.equal(nv.results[0].files[0].description, 'Launch deck PDF');
+  const round1Msg = (await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.ticket === t1.id && m.status === 'done');
+  assert.deepEqual(round1Msg.review, { need: card.id, completion: 1, title: 'Launch deck', ref: 'OPC-1' });
+  assert.equal(api.state().needs.review, 1);
+
+  // Reopen and complete round 2: round-1 message loses `review`, round-2 gets completion 2; stale completion 1 cannot clear round 2.
+  await api.request('POST', `/tickets/${t1.id}/message`, { text: 'Add appendix' });
+  await h.step(t1.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Appendix added.' } }] });
+  const msgsR2 = (await api.request('GET', `/messages?bot=${atlas.id}`)).items;
+  assert.equal(msgsR2.find((m) => m.id === round1Msg.id).review, undefined, 'old round-1 delivery loses review link');
+  const round2Msg = msgsR2.filter((m) => m.ticket === t1.id && m.status === 'done').at(-1);
+  assert.deepEqual(round2Msg.review, { need: card.id, completion: 2, title: 'Launch deck', ref: 'OPC-1' });
+  assert.equal((await api.request('POST', `/needs/${card.id}/viewed`, { completion: 1 })).review, true, 'stale completion does not clear round 2');
+  assert.equal((await api.request('POST', `/needs/${card.id}/viewed`, { completion: 2 })).review, false);
+  assert.equal((await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.id === round2Msg.id).review, undefined);
+  assert.equal(api.state().needs.review, 0);
+
+  // Multi-task need: first task finishing does NOT expose `review`; only the final task finishing does.
+  const multi = await api.request('POST', '/needs/create', { title: 'Split research' });
+  await h.step(sid, {
+    calls: [
+      { name: 'bot_send_message', args: { to: '@forge', text: 'Part 1', need: multi.id } },
+      { name: 'bot_send_message', args: { to: '@scout', text: 'Part 2', need: multi.id } },
+    ],
+  });
+  const multiView = await api.request('GET', `/needs/${multi.id}`);
+  const mt1 = api.tickets.get(multiView.tickets[0].id);
+  const mt2 = api.tickets.get(multiView.tickets[1].id);
+  await h.step(mt1.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Part 1 done.' } }] });
+  assert.equal((await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.ticket === mt1.id && m.status === 'done').review, undefined);
+  await h.step(mt2.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Part 2 done.' } }] });
+  const mt2Msg = (await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.ticket === mt2.id && m.status === 'done');
+  assert.deepEqual(mt2Msg.review, { need: multi.id, completion: 1, title: 'Split research' });
+
+  // Merging `multi` into `card` drops `review` from the pre-merge delivery message so it cannot affect the merge target.
+  await api.request('POST', `/needs/${multi.id}/merge`, { into: card.id });
+  assert.equal((await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.id === mt2Msg.id).review, undefined);
+
+  // Relayed (`report_to: 'me'`) final completion attaches `review` to the dispatcher's summarizing reply.
+  const relayedCard = await api.request('POST', '/needs/create', { title: 'Summary report' });
+  await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Gather data', report_to: 'me', need: relayedCard.id } }] });
+  const rtObj = api.tickets.get((await api.request('GET', `/needs/${relayedCard.id}`)).tickets[0].id);
+  await h.step(rtObj.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Raw numbers ready.' } }] });
+  await h.step(sid, { answer: 'Here is the final summary report.' });
+  const summaryMsg = (await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.text === 'Here is the final summary report.');
+  assert.deepEqual(summaryMsg.review, { need: relayedCard.id, completion: 1, title: 'Summary report' });
+
+  // Dispatcher answering directly via `bot_need` `done` attaches `review` to its final reply.
+  const directCard = await api.request('POST', '/needs/create', { title: 'Quick lookup' });
+  await h.step(sid, {
+    calls: [{ name: 'bot_need', args: { need: directCard.id, action: 'done' } }],
+    answer: 'All set with the lookup.',
+  });
+  const directMsg = (await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.text === 'All set with the lookup.');
+  assert.deepEqual(directMsg.review, { need: directCard.id, completion: 1, title: 'Quick lookup' });
+  // Legacy plain-text question message (no options) never invents options.
+  const plainQ = api.store.log({ from: forge.id, to: 'user', chat: atlas.id, kind: 'reply', status: 'question', text: '1. Yes\n2. No' });
+  const plainQView = (await api.request('GET', `/messages?bot=${atlas.id}`)).items.find((m) => m.id === plainQ.id);
+  assert.equal(plainQView.options, undefined);
+});
+
 // --- issue #113: the `/` menu of a Bots chat composer -------------------------------------------
 
 /** The Harness commands registry stand-in: an argued command and a bare one, each execute recorded. */

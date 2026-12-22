@@ -117,8 +117,12 @@ bot answers in that message's **thread**.
 
 The sidebar counts unread replies in each bot’s **main chat**. A divider marks the first unread reply. When the panel
 is in the foreground, it marks the chat read through the last reply visible on screen. New replies off screen stay unread
-while you scroll up or switch away. Your own messages, messages between bots and replies in threads are excluded.
-Reading a report in chat leaves the card on the board for you to review.
+while you scroll up or switch away, and a **Latest messages** button appears above the composer (in both main chats and
+threads) to jump straight back to the bottom. Your own messages, messages between bots and replies in threads are excluded.
+Message actions sit at the bottom right of each message so you do not have to scroll back to the top of long replies:
+when a reply is the final delivery for a request’s current unviewed completion round, a **Mark read** button appears beside
+**Reply** to acknowledge that request right from chat. When a `question` report includes structured choices (`options` /
+`multi_select`), clickable single-select, multi-select and custom-answer controls appear right below the message.
 
 On wide screens, drag the edge of the Bots navigation, thread or file preview to resize it. You can also Tab to the
 divider and use the left and right arrow keys, or press Home or End for the smallest or largest width. The chat itself
@@ -164,7 +168,7 @@ widths. The Harness sidebar stays as you left it. The tasks and requests pages u
   (pictures as images, other files as attachments; see [Feishu / Lark](#feishu--lark)); other chat apps get only the
   words, and the cards show in the Bots panel.
 - **Review and revise in Outputs.** Toggle **Outputs** at the top right of the chat or in the header of a thread, task
-  or request history. The list shows files in the loaded history, latest delivery first, once per source session
+  or request page (right beside **History**). The list shows files in the loaded history, latest delivery first, once per source session
   and path. With more than five files you can search paths and descriptions. Click an image to toggle actual size.
   Right-click a file or use **…** to copy its path, reference it or ask for changes. Select text in a Markdown or
   plain-text preview and choose **Revise selection** to append it to the original draft with a file reference.
@@ -296,11 +300,13 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   OPC-12 after OPC-11"). It stays in To do and starts by itself once they are all done, with whoever you chose (the
   dispatcher, or one teammate), and reads what they delivered. If one of them is dropped or not done, it does not
   start by itself, and the board says so.
-- Open a card for its description, your own words (to check the restatement), the question waiting for you
-  (**Answer** opens its task), what was delivered and the tasks behind it (the button beside each opens its own
-  conversation); **Rename** it, edit its description, move it
-  to another project (it gets a number there), **Start** it, **Mark done**, or **Drop it** (its unfinished tasks
-  stop). A task's page links back to its card, and so does the card's message in the chat.
+- Open a card for its description, collapsible **What you said** (folded by default once results arrive, toggleable any time),
+  the question waiting for you (**Answer** opens its task), and delivered results newest first (the latest expanded by default,
+  with delivered file cards ready to preview or download). The header puts **Tasks** (a floating popover listing the tasks behind
+  the card, with Esc/outside-click dismissal and a button beside each task to open its own conversation), **Outputs** and **History**
+  side by side; you can also **Rename** it, edit its description, move it to another project (it gets a number there), **Start** it,
+  **Mark done**, or **Drop it** (its unfinished tasks stop). A task's page has a **Back to request** action, and the card's message in
+  chat links back too.
 - **History**: **History** on a card's page opens beside it everything about the request, in time order: each thing
   you said (in the panel, in a chat app or on the card's page), which bot took on which task, and every report of
   every task with the files it delivered. Click a task, or **Open task**, to go to it; on a narrow window the history
@@ -349,9 +355,11 @@ for you. You don't open tasks yourself: you ask the dispatcher (or any bot), and
 - **Stages**: **Working**, **Queued**, **Needs your answer** (it asked a question), **Stuck** (see the watchdog
   below), **Failed** (an error, or a blocked report nobody has answered yet), **Done** and **Stopped**.
 - **Tasks** in the sidebar groups them into **Needs you** (needs your answer, stuck or failed), **In progress**
-  (working or queued) and **Recently done** (done or stopped). A task's page shows the bot doing it, who asked, where
-  the request came from, what was asked, the reports, related tasks and the task's usage, with **Open conversation**,
-  **Retry**, **Mark done**, **Stop** and a box for a message to the task (to answer its question, for instance);
+  (working or queued) and **Recently done** (done or stopped). Task rows and cards across the Tasks view, each bot's Tasks tab,
+  threads, request popovers and chats display the request they belong to and include a button to open their own conversation.
+  A task's page shows the bot doing it, who asked, where the request came from, what was asked, the reports, related tasks
+  and the task's usage, with **Back to request** (when it belongs to a request), **Open conversation**, **Retry**, **Mark done**,
+  **Stop** and a box for a message to the task (to answer its question, or pick directly from structured options when offered);
   **Mark done** and **Stop** both end the task and stop its bot's work on it at once. The newest report comes first
   and is the one shown in full; **Show more** opens an older one. The button beside a related task (its parent, its
   sub-tasks) opens that task's conversation. When the task counts toward a card, what you send it from its page is also

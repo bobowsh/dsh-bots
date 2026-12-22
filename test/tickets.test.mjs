@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { clampTitle, createSlots, createTickets, isLive, newTicketId, sessionIdOf, stageOf, ticketIdOf, titleFrom, TICKET_ID_RE } from '../lib/tickets.mjs';
+import { clampTitle, createSlots, createTickets, isLive, newTicketId, normalizeReportOptions, sessionIdOf, stageOf, ticketIdOf, titleFrom, TICKET_ID_RE } from '../lib/tickets.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'bots-tickets-'));
 /** A clock the test moves by hand, 1 s per read unless told otherwise. */
@@ -630,4 +630,49 @@ test('worker slots: max at once, one more for a person’s message, idempotent p
   assert.equal(createSlots(0).max(), 1);
   assert.equal(createSlots('x').max(), 4);
   assert.equal(createSlots(2.7).max(), 2);
+});
+
+test('question reports keep optional structured options and multiSelect, ignoring them on other statuses', () => {
+  assert.deepEqual(
+    normalizeReportOptions([
+      { label: '  Option A ', description: ' Fast path ' },
+      'Option B',
+      { label: 'Option A', description: 'Duplicate ignored' },
+      { label: '   ' },
+      'C', 'D', 'E', 'F', 'G', 'H', 'I',
+    ]),
+    [
+      { label: 'Option A', description: 'Fast path' },
+      { label: 'Option B' },
+      { label: 'C' },
+      { label: 'D' },
+      { label: 'E' },
+      { label: 'F' },
+      { label: 'G' },
+      { label: 'H' },
+    ],
+  );
+  const { dir, now, tickets } = fresh();
+  const t = tickets.create({ text: 'Choose layout', botId: 'bot-b' });
+  tickets.start(t.id);
+  tickets.addReport(t.id, {
+    status: 'question',
+    text: 'Which style?',
+    options: [{ label: 'Compact', description: 'Dense rows' }, { label: 'Spacious' }],
+    multiSelect: true,
+  });
+  tickets.addReport(t.id, {
+    status: 'progress',
+    text: 'Working',
+    options: [{ label: 'Ignored' }],
+    multiSelect: true,
+  });
+  assert.deepEqual(t.reports[0].options, [{ label: 'Compact', description: 'Dense rows' }, { label: 'Spacious' }]);
+  assert.equal(t.reports[0].multiSelect, true);
+  assert.equal(t.reports[1].options, undefined);
+  assert.equal(t.reports[1].multiSelect, undefined);
+
+  const reloaded = createTickets(dir, { now });
+  assert.deepEqual(reloaded.get(t.id).reports[0].options, t.reports[0].options);
+  assert.equal(reloaded.get(t.id).reports[0].multiSelect, true);
 });

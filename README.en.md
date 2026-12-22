@@ -22,7 +22,9 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
 - **A board.** Every request is a card, numbered within its project (`OPC-12`), and a card can wait for others; drag
   one from To do to In progress and work starts.
 - **A chat that reads like a chat app.** Reply to any message to open a thread, where the bot sees that message and
-  what came before it. Send pictures and reference any file on your computer; the files a bot hands you show as
+  what came before it. Message actions (**Reply** and **Mark read** on final deliveries) sit at the bottom right of each
+  message, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices.
+  Send pictures and reference any file on your computer; the files a bot hands you show as
   cards and preview beside the chat. The panel shows an unread count for each bot’s main chat and a divider at the first unread reply;
   while a bot is working, click its live status row to expand the current turn’s steps and timings in place without opening its Harness session.
 - **Memory that builds up.** Four layers of notes (a bot's own, global, squad, project), written after each piece of
@@ -94,7 +96,7 @@ language you write in.
 
 Every request is a card. **Waiting for you** holds questions, approvals and work that needs your intervention.
 When the team finishes a request, the card goes to **To review**. The sidebar counts the results you haven’t opened.
-Open a card to see the result and it moves to **Done**. Cards you mark done yourself go straight to **Done**.
+Open a card to see the result (newest first with delivered files and the latest unfolded, collapsible original words, a floating tasks popover and Outputs beside History) — or click **Mark read** on the final delivery in chat — and it moves to **Done**. Cards you mark done yourself go straight to **Done**.
 
 ![Board](https://raw.githubusercontent.com/kadaliao/dsh-bots/main/docs/en-board.png)
 
