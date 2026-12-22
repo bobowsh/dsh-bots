@@ -790,6 +790,14 @@ test('a status on a message to another bot is ignored, and said so: models that 
   const plain = await call('bot_send_message', { to: '@forge', text: 'Another thing.' }, atlasSid);
   assert.doesNotMatch(plain.text, /status/);
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 2 } } });
+  // Housekeeping: this test opens several tasks and the worker slots they hold are freed by the route
+  // that ends a task, not by the store the other tests end theirs with — so hand them back here, and
+  // put the limit back, before the tests that start tasks in a worktree run.
+  for (const x of api.tickets.list()) {
+    if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  }
+  await api.pump();
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
 });
 
 for (const status of ['done', 'blocked', 'question']) {
@@ -1067,7 +1075,10 @@ test('a project task runs isolated in a git worktree; its page shows path, branc
   const project = api.routes['projects/save'].post({ project: { name: 'Isolated', key: 'ISO', dir: repo } }).project;
 
   // Clear what still waits so this task holds a slot at once, in a worktree of its own.
-  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  // Ending a task through its route, not the store: only that path frees the worker slot it holds,
+  // and this test must not leave the limit short of the tasks that follow.
+  for (const x of api.tickets.list()) if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  await api.pump();
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
   const made = api.tickets.create({ title: 'Isolated task #38', text: 'Ship it.', botId: forge().id, projectId: project.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id } });
   await api.pump();
@@ -1110,7 +1121,10 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
   git(['commit', '-q', '-m', 'init']);
   const project = api.routes['projects/save'].post({ project: { name: 'Again', key: 'AGN', dir: repo } }).project;
 
-  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  // Ending a task through its route, not the store: only that path frees the worker slot it holds,
+  // and this test must not leave the limit short of the tasks that follow.
+  for (const x of api.tickets.list()) if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  await api.pump();
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
   const made = api.tickets.create({ title: 'Comes back', text: 'Do it.', botId: forge().id, projectId: project.id, requester: { kind: 'session', sessionId: atlasSid, botId: atlas().id } });
   await api.pump();
@@ -1164,7 +1178,10 @@ test('a done task taken up again rebuilds its worktree and forgets the old remov
 test('a project whose folder is not a git repository is not isolated; its page says so', async () => {
   const plain = mkdtempSync(join(tmpdir(), 'bots-plain-'));
   const project = api.routes['projects/save'].post({ project: { name: 'Plain', key: 'PLN', dir: plain } }).project;
-  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  // Ending a task through its route, not the store: only that path frees the worker slot it holds,
+  // and this test must not leave the limit short of the tasks that follow.
+  for (const x of api.tickets.list()) if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  await api.pump();
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
   const made = api.tickets.create({ title: 'Unisolated task', text: 'Do it.', botId: forge().id, projectId: project.id, requester: { kind: 'user' } });
   await api.pump();
@@ -1193,7 +1210,10 @@ test('the watchdog does not switch the project folder under a task that runs in 
   run(['checkout', '-q', '-b', 'parked']);
   const project = api.routes['projects/save'].post({ project: { name: 'Busy', key: 'BSY', dir: repo } }).project;
 
-  for (const x of api.tickets.open()) api.tickets.end(x.id, { by: 'system', outcome: 'done' });
+  // Ending a task through its route, not the store: only that path frees the worker slot it holds,
+  // and this test must not leave the limit short of the tasks that follow.
+  for (const x of api.tickets.list()) if (!x.ended) await api.request('POST', `/__dsh_bots/tickets/${x.id}/close`, {});
+  await api.pump();
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
   const made = api.tickets.create({ title: 'In folder', text: 'Go.', botId: forge().id, projectId: project.id });
   await api.pump();
