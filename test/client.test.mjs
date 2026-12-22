@@ -10602,3 +10602,53 @@ test('issue #54 chat: bottom-right actions, delivery mark-read button, jump-to-b
   assert.equal(findAll(pane(v.tree), (n) => n.props['data-dsh-bots-thread-jump-bottom']).length, 0);
   v.hooks.runCleanups();
 });
+
+test('preview: Markdown documents fill the preview pane width while keeping padding, wrapping, and code/table scrolling (#49)', async () => {
+  const file = resultFile('ticket-doc', '/work/design-spec.md');
+  const markdown = [
+    '# Design spec',
+    '',
+    'See https://example.com/very/long/path/without/spaces/for/layout/wrapping/verification',
+    '',
+    '| Column A | Column B | Column C | Column D |',
+    '| --- | --- | --- | --- |',
+    '| alpha | beta | gamma | delta |',
+    '',
+    '```js',
+    'const longLine = "a".repeat(120);',
+    '```',
+  ].join('\n');
+  const v = await threadsChat({
+    items: [{ ...mainItems()[2], delivered: [file] }],
+    services: {
+      remote: {
+        workspaceFiles: {
+          readBytes: async () => ({ ok: true, value: { data: new TextEncoder().encode(markdown), eof: true } }),
+        },
+      },
+    },
+  });
+  click(v.tree, 'data-dsh-bots-delivered-preview', file.name);
+  await v.rerender();
+  const previewPane = findAll(v.tree, (n) => n.props['data-dsh-bots-preview-pane'] === file.name)[0];
+  assert.ok(previewPane, 'opens the Markdown preview pane');
+  const body = findAll(previewPane, (n) => typeof n.props.className === 'string' && n.props.className.split(/\s+/).includes('dshb-mdf'))[0];
+  assert.ok(body, 'renders the Markdown body inside the preview pane');
+  assert.equal(body.props.style?.padding, '16px 22px');
+  assert.equal(body.props.style?.maxWidth, undefined);
+  assert.equal(body.props.style?.margin, undefined);
+  assert.equal(findAll(body, (n) => n.props.className === 'dshb-mdf-table').length, 1);
+  assert.equal(findAll(body, (n) => n.type === 'pre').length, 1);
+
+  const styleNode = findAll(v.tree, (n) => n.type === 'style' && n.props['data-dsh-bots-style'])[0];
+  assert.ok(styleNode, 'injects panel styles');
+  const css = collect(styleNode).join('');
+  const rule = css.match(/\.dshb-preview\s+\.dshb-mdf\{([^}]*)\}/)?.[1];
+  assert.ok(rule, 'keeps the preview Markdown rule');
+  assert.doesNotMatch(rule, /\bmax-width\s*:/i);
+  assert.doesNotMatch(rule, /\bmargin\s*:/i);
+  assert.match(rule, /\boverflow-wrap\s*:\s*anywhere\b/i);
+  assert.match(css, /\.dshb-mdf\s+pre\{[^}]*\boverflow\s*:\s*auto\b/i);
+  assert.match(css, /\.dshb-mdf-table\{[^}]*\boverflow-x\s*:\s*auto\b/i);
+  v.hooks.runCleanups();
+});

@@ -25,7 +25,7 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   what came before it. Message actions (**Reply** and **Mark read** on final deliveries) sit at the bottom right of each
   message, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices.
   Send pictures and reference any file on your computer; the files a bot hands you show as
-  cards and preview beside the chat. The panel shows an unread count for each bot’s main chat and a divider at the first unread reply;
+  cards and preview beside the chat (Markdown fills the preview pane width as you resize it). The panel shows an unread count for each bot’s main chat and a divider at the first unread reply;
   while a bot is working, click its live status row to expand the current turn’s steps and timings in place without opening its Harness session.
 - **Memory that builds up.** Four layers of notes (a bot's own, global, squad, project), written after each piece of
   work and tidied every night, all yours to read and edit in the panel.

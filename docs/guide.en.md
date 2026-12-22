@@ -157,7 +157,9 @@ widths. The Harness sidebar stays as you left it. The tasks and requests pages u
   over files** ability), each shows as a card under its answer, or on its own when it says nothing. Click a card to
   preview beside the current chat (below it on narrow screens) and keep writing. **Workspace files** lets you browse
   the producing session's folder: for a project task, its project folder, even when the dispatcher forwarded the card.
-  Static HTML, Markdown, text, common source files and images preview inline. HTML runs no scripts and loads no external
+  Static HTML, Markdown, text, common source files and images preview inline. Markdown text fills the preview pane
+  width and reflows as you resize it (keeping side padding, with code blocks and wide tables scrolling horizontally
+  within their own boxes). HTML runs no scripts and loads no external
   assets. For PDFs, Office documents and other unsupported or oversized files, you can open the source conversation.
   Older hosts without workspace file reads keep the previous opening behavior. The card's buttons still open the file
   in its default app (when Harness can) or download it. Nothing is copied, so you

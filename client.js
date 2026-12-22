@@ -1157,7 +1157,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 .dshb-result-image{display:block;width:100%;padding:12px;border:none;background:none;cursor:zoom-in;box-sizing:border-box}
 .dshb-result-image[aria-pressed=true]{cursor:zoom-out}
 .dshb-preview [data-dsh-bots-preview-folder]{max-height:40%;overflow:auto}
-.dshb-preview .dshb-mdf{font-size:14px;line-height:1.8;max-width:72ch;margin:0 auto;overflow-wrap:anywhere}
+.dshb-preview .dshb-mdf{font-size:14px;line-height:1.8;overflow-wrap:anywhere}
 .dshb-preview .dshb-mdf h3{font-size:1.4em;letter-spacing:-.02em;margin:6px 0 14px}
 .dshb-preview .dshb-mdf h4{font-size:1.1em;margin:20px 0 7px}
 .dshb-preview .dshb-mdf p{margin:0 0 12px}
