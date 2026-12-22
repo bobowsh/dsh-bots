@@ -57,7 +57,7 @@ import { describeTiming, dmBody, dmHeader, isNoReply, NO_REPLY, noWaitReason, pe
 import { MAX_TEAMS, createSettings, normalizeTeamMeta } from './lib/settings.mjs';
 import { createPriceCatalog, priceOf } from './lib/prices.mjs';
 import { createLedger, promptTokens, report, ticketUsage, todayByBot, usageRow } from './lib/usage.mjs';
-import { createSlots, createTickets, parkedOf, REPORT_STATUSES, sessionIdOf, stageOf } from './lib/tickets.mjs';
+import { createSlots, createTickets, normalizeReportOptions, parkedOf, REPORT_STATUSES, sessionIdOf, stageOf } from './lib/tickets.mjs';
 import { clampNeedTitle, createNeeds, MAX_AFTER, MAX_DESCRIPTION, NEED_ID_RE, needStatus } from './lib/needs.mjs';
 import { CARD_REF_RE, createProjects, PROJECT_ID_RE } from './lib/projects.mjs';
 import { assignmentText, clip, discussionNoteText, failedNoticeText, followUpNoticeText, nameMentions, NEWS_MESSAGES, nudgeText, openTasksText, panelHeaderText, PREVIEW_CHARS, readResource, recoveryNoteText, reminderText, reportRelayText, retryText, shownNoticeText, stalledNoticeText, threadNewsText, ticketScope } from './lib/cards.mjs';
@@ -2177,7 +2177,7 @@ export function apply(ctx, config, deps = {}) {
   const wordless = (refs) => (refs?.length ? '(images)' : '(files)');
 
   function messageView(m) {
-    const { sid, images: imgs, delivered: _delivered, ...plain } = m;
+    const { sid, images: imgs, delivered: _delivered, delivery: rawDelivery, reportAt, options: rawOptions, multiSelect: rawMulti, ...plain } = m;
     const shown = Array.isArray(imgs) && imgs.length ? imageViews(imgs) : [];
     const pictured = shown.length ? { ...plain, images: shown } : plain;
     // The files a bot handed over with it (Bots 0.22): one no longer there says so.
@@ -2185,7 +2185,35 @@ export function apply(ctx, config, deps = {}) {
     const base = handed.length ? { ...pictured, delivered: handed.map((f) => deliveredView(f)) } : pictured;
     // A card started from the board (Bots 0.12): the chat links it, by its reference on the board.
     const n = m.need ? needs.get(m.need) : undefined;
-    const rest = n ? { ...base, card: { id: n.id, title: n.title, ...(cardRefOf(n) ? { ref: cardRefOf(n) } : {}) } } : base;
+    const withCard = n ? { ...base, card: { id: n.id, title: n.title, ...(cardRefOf(n) ? { ref: cardRefOf(n) } : {}) } } : base;
+    // Final delivery message for a request's current unviewed completion round: only when exact need & round still await review.
+    let withReview = withCard;
+    if (m.kind === 'reply' && m.to === 'user' && rawDelivery && typeof rawDelivery === 'object' && typeof rawDelivery.need === 'string' && Number.isSafeInteger(rawDelivery.completion) && rawDelivery.completion > 0) {
+      const dn = needs.get(rawDelivery.need);
+      if (dn && dn.id === rawDelivery.need && dn.completion === rawDelivery.completion && awaitingReview(dn, needStatusOf(dn).status)) {
+        const ref = cardRefOf(dn);
+        withReview = { ...withReview, review: { need: dn.id, completion: dn.completion, title: dn.title, ...(ref ? { ref } : {}) } };
+      }
+    }
+    // Optional structured quick-reply choices on a `question` message; older messages without them stay unchanged.
+    let rest = withReview;
+    if (m.status === 'question') {
+      const options = normalizeReportOptions(rawOptions);
+      if (options.length) {
+        const t = m.ticket ? tickets.get(m.ticket) : undefined;
+        const last = t?.reports?.at(-1);
+        const answered = Boolean(
+          m.ticket &&
+            (!t ||
+              t.ended ||
+              t.archivedAt ||
+              stageOf(t) !== 'question' ||
+              last?.status !== 'question' ||
+              (Number.isFinite(reportAt) && last.at !== reportAt)),
+        );
+        rest = { ...rest, options, ...(rawMulti === true ? { multiSelect: true } : {}), ...(answered ? { answered: true } : {}) };
+      }
+    }
     if (m.from !== 'user' || m.kind !== 'user' || !/^p[a-z0-9]{8}$/.test(m.id)) return rest;
     const waiting = (sessionId, msgId) => pendingOf(agents()?.get?.(sessionId)).some((x) => x?.id === `${MESSAGE_PREFIX}${msgId}`);
     let pending = false;
@@ -2347,7 +2375,16 @@ export function apply(ctx, config, deps = {}) {
       ...n.asks.map((a) => ({ kind: 'ask', at: a.at, text: a.text, ...(a.via ? { via: a.via } : {}), ...(a.who ? { who: a.who } : {}) })),
       ...needTasks(n).flatMap((t) => [
         { kind: 'task', at: t.createdAt, ticket: t.id, botId: t.botId, title: t.title, stage: stageOf(t) },
-        ...t.reports.map((r) => ({ kind: 'report', at: r.at, ticket: t.id, botId: t.botId, status: r.status, text: clip(String(r.text ?? ''), 4000).text, ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}) })),
+        ...t.reports.map((r) => ({
+          kind: 'report',
+          at: r.at,
+          ticket: t.id,
+          botId: t.botId,
+          status: r.status,
+          text: clip(String(r.text ?? ''), 4000).text,
+          ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}),
+          ...(r.options?.length ? { options: r.options, ...(r.multiSelect ? { multiSelect: true } : {}) } : {}),
+        })),
       ]),
     ];
     return items.sort((a, b) => a.at - b.at || order[a.kind] - order[b.kind]).slice(-limit);
@@ -2786,6 +2823,7 @@ export function apply(ctx, config, deps = {}) {
       createdAt: t.createdAt,
       updatedAt: t.updatedAt,
       ...(last ? { lastReport: { status: last.status, preview: clip(String(last.text ?? '').trim(), PREVIEW_CHARS).text } } : {}),
+      ...cardOfTicketView(t),
     };
   }
   const threadView = (key) => {
@@ -2851,7 +2889,13 @@ export function apply(ctx, config, deps = {}) {
       ...(t.nudgedAt ? { nudgedAt: t.nudgedAt } : {}),
       ...(t.stalledAt ? { stalledAt: t.stalledAt } : {}),
       ...(t.retries ? { retries: t.retries } : {}),
-      reports: t.reports.map((r) => ({ at: r.at, status: r.status, text: r.text, ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}) })),
+      reports: t.reports.map((r) => ({
+        at: r.at,
+        status: r.status,
+        text: r.text,
+        ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}),
+        ...(r.options?.length ? { options: r.options, ...(r.multiSelect ? { multiSelect: true } : {}) } : {}),
+      })),
       threads: t.threads.map(threadView),
       runs: use.runs,
       usage: { tokens: use.tokens, calls: use.calls, cost: use.cost },
@@ -3391,7 +3435,17 @@ export function apply(ctx, config, deps = {}) {
       .flatMap((t) => t.reports.map((r) => ({ at: r.at, botId: t.botId, ticket: t.id, status: r.status, text: clip(String(r.text ?? ''), 4000).text, ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}) })))
       .sort((a, b) => a.at - b.at);
     const results = list
-      .flatMap((t) => t.reports.filter((r) => r.status === 'done').map((r) => ({ at: r.at, botId: t.botId, ticket: t.id, text: clip(String(r.text ?? ''), 4000).text, ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}) })))
+      .flatMap((t) =>
+        t.reports
+          .filter((r) => r.status === 'done')
+          .map((r) => ({
+            at: r.at,
+            botId: t.botId,
+            ticket: t.id,
+            text: clip(String(r.text ?? ''), 4000).text,
+            ...(r.files?.length ? { files: r.files.map((f) => deliveredView(f)) } : {}),
+          })),
+      )
       .sort((a, b) => a.at - b.at);
     return {
       ...needRow(n),
@@ -3947,8 +4001,24 @@ export function apply(ctx, config, deps = {}) {
     return tickets.get(t.id) ?? t;
   }
 
+  /** Relayed `done` report delivery id → the need completion round it finished, until the requester takes the relay. */
+  const relayedCompletions = new Map();
+  function rememberRelayedCompletion(key, value) {
+    relayedCompletions.set(key, value);
+    if (relayedCompletions.size > 500) {
+      const oldest = relayedCompletions.keys().next().value;
+      if (oldest !== undefined) relayedCompletions.delete(oldest);
+    }
+  }
+
+  /** Format structured choices as a numbered list for chat apps that cannot render buttons. */
+  const formatReportOptions = (options) =>
+    Array.isArray(options) && options.length
+      ? options.map((o, i) => `${i + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`).join('\n')
+      : '';
+
   /** A worker reports on its ticket. `progress` is only recorded; the rest reach the requester. */
-  async function reportTicket(t, status, text) {
+  async function reportTicket(t, status, text, { options, multiSelect = false } = {}) {
     if (!REPORT_STATUSES.includes(status)) throw new Error('a report to whoever asked needs a status: progress, done, blocked or question');
     const body = String(text ?? '').trim();
     if (body === '') throw new Error('text must not be empty');
@@ -3957,19 +4027,27 @@ export function apply(ctx, config, deps = {}) {
     // A person wrote to the task while it worked, and the worker has not read it yet (Bots 0.14): its
     // `done` is passed on, but the task stays open for that message, so the answer to it reaches them too.
     const waits = status === 'done' && wasOpen && personWaits(t);
+    // Track whether a top-level task's final `done` report transitions its need into a new completion round.
+    const prevNeed = status === 'done' && wasOpen && !waits && !t.parentId ? needOfTicket(t) : undefined;
+    const prevCompletion = prevNeed?.completion ?? 0;
     // The files its worker handed over since its last report go with this one (Bots 0.22); an update only keeps them waiting.
     const files = status === 'progress' ? [] : ticketFiles.get(t.id) ?? [];
     if (files.length) ticketFiles.delete(t.id);
-    const next = tickets.addReport(t.id, { status, text: body, files }, { keepOpen: waits });
+    const next = tickets.addReport(t.id, { status, text: body, files, options, multiSelect }, { keepOpen: waits });
     const index = next.reports.length - 1;
     const report = next.reports[index];
+    const doneNeed = prevNeed ? needOfTicket(next) : undefined;
+    const completed =
+      doneNeed && doneNeed.id === prevNeed.id && doneNeed.completion && doneNeed.completion !== prevCompletion && awaitingReview(doneNeed, needStatusOf(doneNeed).status)
+        ? { need: doneNeed.id, completion: doneNeed.completion }
+        : null;
     let relayed = false;
     // An ended task's late words, or a sub-task's report to a task that has ended since, wake no one:
     // they are kept on the task (its reports) and the panel shows them.
     const parent = next.requester?.ticketId ? tickets.get(next.requester.ticketId) : undefined;
     const unread = !wasOpen ? 'ended' : next.requester?.ticketId && (!parent || parent.ended) ? 'parent' : '';
     // Bots 0.9: the person reads it as it is, where the task came from; whoever asked is told without waking.
-    const shown = status !== 'progress' && !unread && reportsGoDirect(next) ? showReport(next, report) : null;
+    const shown = status !== 'progress' && !unread && reportsGoDirect(next) ? showReport(next, report, completed) : null;
     if (shown) {
       relayed = true;
       if (next.requester?.kind === 'session') {
@@ -3981,7 +4059,10 @@ export function apply(ctx, config, deps = {}) {
       if (next.requester?.kind === 'session') {
         // The requester's turn takes this ticket's origin Thread as an input when the relay arrives in it
         // (its `user/message`, see RELAY_KINDS below), not here: a turn ending in between would lose it.
-        relayed = await notifyRequester(next, reportRelayText(next, report, cardCtx()), { key: `report:${next.id}:${index}:${report.at}` });
+        const relayKey = `report:${next.id}:${index}:${report.at}`;
+        if (completed) rememberRelayedCompletion(`${MESSAGE_PREFIX}${relayKey}`, { ...completed, ticket: next.id, threadKey: next.origin?.threadKey || '' });
+        relayed = await notifyRequester(next, reportRelayText(next, report, cardCtx()), { key: relayKey });
+        if (!relayed && completed) relayedCompletions.delete(`${MESSAGE_PREFIX}${relayKey}`);
       }
     }
     if (status === 'done' && wasOpen && !waits) ticketEnded(next);
@@ -4002,7 +4083,7 @@ export function apply(ctx, config, deps = {}) {
    * the chat belongs to. Returns `{where}` (how the place reads), or null when it cannot be reached
    * (the report then goes to whoever asked, as in 0.8).
    */
-  function showReport(t, report) {
+  function showReport(t, report, delivery = null) {
     // Where the person carries the task on (a thread opened on it, Bots 0.10), else where it came from.
     const key = t.showIn || t.origin?.threadKey;
     if (!key) return null;
@@ -4010,12 +4091,18 @@ export function apply(ctx, config, deps = {}) {
     const owner = t.requester?.botId ? store.get(t.requester.botId) : undefined;
     const chat = owner?.id ?? t.botId;
     const body = String(report.text ?? '').trim();
+    const extra = {
+      ...(delivery ? { delivery } : {}),
+      ...(report.status === 'question' && report.options?.length ? { options: report.options, ...(report.multiSelect ? { multiSelect: true } : {}), reportAt: report.at } : {}),
+    };
     if (isPanelThread(key)) {
       const topic = panelTopicOf(key);
-      store.log({ from: t.botId, to: 'user', chat, text: body, kind: 'reply', thread: key, ...(topic ? { topic } : {}), ticket: t.id, status: report.status, ...deliveredField(report.files) });
+      store.log({ from: t.botId, to: 'user', chat, text: body, kind: 'reply', thread: key, ...(topic ? { topic } : {}), ticket: t.id, status: report.status, ...deliveredField(report.files), ...extra });
       return { where: threadLabel({ threadKey: key, ...(topic ? { threadTitle: store.message(topic)?.text } : {}) }) };
     }
-    const signed = worker && owner && worker.id !== owner.id ? `【${worker.name}】\n${body}` : body;
+    const choicesText = report.status === 'question' ? formatReportOptions(report.options) : '';
+    const chatBody = choicesText ? `${body}\n\n${choicesText}` : body;
+    const signed = worker && owner && worker.id !== owner.id ? `【${worker.name}】\n${chatBody}` : chatBody;
     let sent = null;
     try {
       // The files the worker handed over go with it, to a chat app that takes files (Bots 0.25.4).
@@ -4024,7 +4111,7 @@ export function apply(ctx, config, deps = {}) {
       ctx.logger?.warn?.(`bots: the report on task ${t.id} was not posted to its chat: ${error?.message ?? error}`);
     }
     if (!sent) return null;
-    store.log({ from: t.botId, to: 'user', chat, text: body, kind: 'reply', via: sent.kind, thread: key, ticket: t.id, status: report.status, ...deliveredField(report.files) });
+    store.log({ from: t.botId, to: 'user', chat, text: body, kind: 'reply', via: sent.kind, thread: key, ticket: t.id, status: report.status, ...deliveredField(report.files), ...extra });
     return { where: tickets.thread(key)?.label ?? threadLabel(sent) };
   }
 
@@ -4033,6 +4120,7 @@ export function apply(ctx, config, deps = {}) {
     const wasOpen = !t.ended;
     const next = tickets.end(t.id, { by, outcome, ...(error ? { error } : {}) });
     if (next.sessionId) {
+      activity.clear(next.sessionId);
       try {
         agents()?.get?.(next.sessionId)?.cancel?.(by === 'user' ? { kind: 'user' } : { kind: 'hook', reason: `bots: task ${t.id} ${outcome === 'done' ? 'closed' : outcome}` });
       } catch {
@@ -4651,6 +4739,35 @@ export function apply(ctx, config, deps = {}) {
    */
   const turnState = new Map();
   /**
+   * Claim the one unambiguous need completion carried by this turn's reply to `thread` (or `ticket`),
+   * so a chat reply only offers a delivery-read action when it clearly corresponds to one current round.
+   */
+  function takeTurnDelivery(sessionId, { thread = '', ticket = '' } = {}) {
+    const st = turnState.get(sessionId);
+    const list = st?.completedNeeds;
+    if (!Array.isArray(list) || list.length === 0) return null;
+    const samePlace = (a, b) => {
+      if (!a || !b) return true;
+      if (a === b) return true;
+      return isPanelThread(a) && !panelTopicOf(a) && isPanelThread(b) && !panelTopicOf(b);
+    };
+    const askedNeed = ticket ? needOfTicket(tickets.get(ticket))?.id : '';
+    const matches = list.filter((c) => {
+      if (ticket) return c.ticket === ticket || (Boolean(askedNeed) && c.need === askedNeed);
+      return samePlace(c.threadKey, thread);
+    });
+    const unique = new Map();
+    for (const m of matches) {
+      const n = needs.get(m.need);
+      if (!n || n.id !== m.need || n.completion !== m.completion || !awaitingReview(n, needStatusOf(n).status)) continue;
+      unique.set(m.need, { need: n.id, completion: n.completion });
+    }
+    if (unique.size !== 1) return null;
+    const [only] = unique.values();
+    st.completedNeeds = list.filter((c) => c.need !== only.need);
+    return only;
+  }
+  /**
    * Closing words that reach no one: the turn's only inputs were reports, and all the bot did about
    * them was answer those tasks. Anything more (a person in the turn, a new task) and its text is a
    * message to the person.
@@ -4886,6 +5003,11 @@ export function apply(ctx, config, deps = {}) {
           const st = turnState.get(session.id) ?? { other: false, reports: new Set() };
           if (isReport) for (const t of about) st.reports.add(t.id);
           else if (kind !== 'schedule-notice') st.other = true;
+          const completedRelay = id ? relayedCompletions.get(id) : undefined;
+          if (completedRelay) {
+            relayedCompletions.delete(id);
+            (st.completedNeeds ??= []).push(completedRelay);
+          }
           st.answers = new Set();
           st.acted = false;
           // The images that came with this turn's messages (Bots 0.17): the work it hands out carries them.
@@ -5005,7 +5127,8 @@ export function apply(ctx, config, deps = {}) {
           const topic = isPanelThread(thread) ? panelTopicOf(thread) : '';
           // Marked as sent nowhere while a chat of the turn still waits for its answer.
           const choices = plan.mode === 'choose' && unanswered.length ? plan.origins.filter((o) => o.kind !== 'panel').map((o) => o.threadKey) : [];
-          const logged = store.log({ from: bot.id, to: 'user', chat: bot.id, text, kind: 'reply', ...(sent && sent.kind !== 'panel' ? { via: sent.kind } : {}), ...(thread ? { thread } : {}), ...(topic ? { topic } : {}), ...(choices.length ? { notSent: true, choices } : {}), ...deliveredField(files) });
+          const delivery = choices.length ? null : takeTurnDelivery(session.id, { thread });
+          const logged = store.log({ from: bot.id, to: 'user', chat: bot.id, text, kind: 'reply', ...(sent && sent.kind !== 'panel' ? { via: sent.kind } : {}), ...(thread ? { thread } : {}), ...(topic ? { topic } : {}), ...(choices.length ? { notSent: true, choices } : {}), ...(delivery ? { delivery } : {}), ...deliveredField(files) });
           if (home) {
             discussions.anchor(messageRef(logged.id), at);
             if (sent && sent.kind !== 'panel') discussions.anchor(sent.threadKey, at);
@@ -6326,7 +6449,7 @@ export function apply(ctx, config, deps = {}) {
         '- When the dispatcher only routes, a message to it opens no task: it goes into its own conversation, and it passes on to the person what they should know. Work goes to the teammate who does it.',
         '- A task from a topic or chat answers the person there itself; pass `report_to: "me"` to get its reports back instead (to combine several results).',
         '- To add to an open task you asked for (an answer to its question, a change, a message of the person\'s that continues it): `ticket` (its id) and `text`.',
-        '- In a task conversation, to report to whoever asked: leave out `to`, give `text` and a `status` (progress, done, blocked, question).',
+        '- In a task conversation, to report to whoever asked: leave out `to`, give `text` and a `status` (progress, done, blocked, question). For a `question` report with clear choices, you may also pass `options` (and `multi_select: true`) so the person can click to reply.',
         '- The dispatcher names the person\'s request a task serves with `need`: a short restatement for a new request, or the id of a need already open; and, for a new request that belongs to one of the projects, that project with `project`.',
         '- Images: a new task or message carries the images that came with this turn (or with the task this conversation works on) by itself. To send other images you were sent, or only some, name their ids in `images`; `images: []` sends none.',
         '- Files: the files the person referenced in this turn (or that came with the task this conversation works on) go along with a new task or message by themselves, as full paths.',
@@ -6342,6 +6465,19 @@ export function apply(ctx, config, deps = {}) {
         need: { type: 'string', description: 'Dispatcher only: the person\'s request this task serves. For a new request, restate it for the person in one short line in their language, saying what they get (not who does it); tasks for the same request pass the same line or the need id the first call returned. For more work on an open need ("Open needs: …"), its id (n…) or its card (OPC-12).' },
         project: { type: 'string', description: 'Dispatcher only: the key of the project a new request belongs to (as "## Projects" lists them, e.g. OPC). Its tasks then work in the project\'s folder. Leave it out when no project clearly fits.' },
         images: { type: 'array', items: { type: 'string' }, description: 'Ids of images you were sent (as the line after them names them) that the other bot should see. Left out: the images of this turn go along by themselves. [] sends none. Not for reports.' },
+        options: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              label: { type: 'string', required: true, description: 'Short option label.' },
+              description: { type: 'string', description: 'Optional brief explanation of this choice.' },
+            },
+          },
+          description: 'Only for a "question" report: optional clickable choices (up to 8) for the person to answer with. Leave out for open-ended questions or other statuses.',
+        },
+        multi_select: { type: 'boolean', description: 'Only with `options` on a "question" report: true when the person may pick more than one option.' },
       },
       output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ to: v.to, from: v.from, ...(v.ticket ? { ticket: v.ticket } : {}), ...(v.statusIgnored ? { statusIgnored: true } : {}) }) },
       isConcurrencySafe: () => true,
@@ -6359,7 +6495,7 @@ export function apply(ctx, config, deps = {}) {
           const isReport = wantTicket ? wantTicket === mine.id : !named || (named.id === requesterBot && named.id !== sender.id);
           if (isReport) {
             if (!status) throw new Error(`a report on task ${mine.id} needs a status: progress (an update), done (with the result), blocked or question`);
-            const { ticket, relayed, unread, parent, shown, waits } = await reportTicket(mine, status, args.text);
+            const { ticket, relayed, unread, parent, shown, waits } = await reportTicket(mine, status, args.text, { options: args.options, multiSelect: args.multi_select === true });
             const to = requesterBot ? store.get(requesterBot) : null;
             const said =
               waits
@@ -6561,7 +6697,8 @@ export function apply(ctx, config, deps = {}) {
         if (target.kind === 'panel') {
           const topic = panelTopicOf(target.threadKey);
           const chat = (topic && store.message(topic)?.chat) || bot.id;
-          store.log({ from: bot.id, to: 'user', chat, text: body, kind: 'reply', thread: topic ? target.threadKey : panelThreadKey(sessionId), ...(topic ? { topic } : {}), ...deliveredField(files) });
+          const delivery = takeTurnDelivery(sessionId, { thread: target.threadKey, ticket: ticketId });
+          store.log({ from: bot.id, to: 'user', chat, text: body, kind: 'reply', thread: topic ? target.threadKey : panelThreadKey(sessionId), ...(topic ? { topic } : {}), ...(delivery ? { delivery } : {}), ...deliveredField(files) });
           answeredHere();
           return { ok: true, text: topic ? `Shown in the panel, in thread ${topic}${withFiles}.` : `That thread is the panel: the reply is shown there${withFiles}.`, thread: target.threadKey };
         }
@@ -6572,7 +6709,8 @@ export function apply(ctx, config, deps = {}) {
         const at = bot.sessionId === sessionId && lastSeq.has(sessionId) ? { sessionId, seq: lastSeq.get(sessionId) } : undefined;
         channels.replyTo(sessionId, target, body, at, { files: filesGo ? files : [] });
         answeredHere();
-        store.log({ from: bot.id, to: 'user', chat: bot.id, text: body, kind: 'reply', via: target.kind, thread: target.threadKey, ...deliveredField(files) });
+        const delivery = takeTurnDelivery(sessionId, { thread: target.threadKey, ticket: ticketId });
+        store.log({ from: bot.id, to: 'user', chat: bot.id, text: body, kind: 'reply', via: target.kind, thread: target.threadKey, ...(delivery ? { delivery } : {}), ...deliveredField(files) });
         const filesSaid = !withFiles ? '.' : filesGo ? `${withFiles}; the Bots panel shows ${files.length === 1 ? 'it' : 'them'} too.` : `. The Bots panel shows it there${withFiles}; the chat app gets only the text.`;
         return { ok: true, text: `Sent to ${threadLabel(target)}${filesSaid}`, thread: target.threadKey, via: target.kind };
       },
@@ -6757,7 +6895,14 @@ export function apply(ctx, config, deps = {}) {
             said = `Dropped need ${n.id} ("${n.title}")${open ? `; stopped its ${open} open task${open > 1 ? 's' : ''}` : ''}.`;
           } else if (action === 'done') {
             const open = needTasks(n).filter((t) => !t.ended).length;
+            const prevCompletion = n.completion ?? 0;
             next = finishNeed(n, sender ? 'dispatcher' : 'user');
+            // The reply that answers in this turn carries the result the person must read (Bots 0.28).
+            if (sender && sessionId && next && next.completion && next.completion !== prevCompletion && awaitingReview(next, needStatusOf(next).status)) {
+              const st = turnState.get(sessionId) ?? { other: false, reports: new Set(), answers: new Set(), acted: false };
+              turnState.set(sessionId, st);
+              (st.completedNeeds ??= []).push({ need: next.id, completion: next.completion, threadKey: next.origin?.threadKey || '' });
+            }
             said = `Marked need ${n.id} ("${n.title}") done${open ? `; closed its ${open} open task${open > 1 ? 's' : ''}` : ''}.`;
           } else if (action === 'file') {
             const p = String(args.project ?? '').trim() ? projectByRef(args.project) : undefined;
@@ -7273,6 +7418,7 @@ export function apply(ctx, config, deps = {}) {
         LlmError: llmModule?.LlmError,
         bridge: cliBridge,
         sessions: createCliSessions(join(dir, 'cli-sessions.json'), { now: nowMs }),
+        windows: createCliSessions(join(dir, 'cli-windows.json'), { now: nowMs }),
         folderOf: sessionFolder,
         // Pictures of a conversation: their bytes go to the CLI with the message; an older one is named by its saved file.
         readImage: async (ref) => attachmentStore()?.readImage?.(ref),
@@ -7704,6 +7850,84 @@ export function apply(ctx, config, deps = {}) {
     const bots = {};
     for (const b of store.list()) bots[b.id] = { status: botStatus(b), ...liveOf(b) };
     return { ok: true, at: nowMs(), bots, taskActivity: taskActivity(), answering: answeringThreads() };
+  }
+  /**
+   * GET /activity/steps: on-demand observable steps of the current running turn for one bot's home,
+   * one open task, or one active panel thread. Validates target and session ownership; arbitrary
+   * non-Bots sessions cannot be queried, and ended or idle targets return `{active: false, items: []}`.
+   */
+  function activityStepsView(url) {
+    const q = url?.searchParams;
+    const botId = (q?.get('bot') ?? '').trim();
+    const ticketId = (q?.get('ticket') ?? '').trim();
+    const topicId = (q?.get('topic') ?? '').trim();
+    const sessionParam = (q?.get('session') ?? '').trim();
+    if (!botId && !ticketId && !topicId) return { ok: false, reason: 'specify a bot, task or thread' };
+    if (ticketId && topicId) return { ok: false, reason: 'specify either a task or a thread' };
+    let sessionId = '';
+    if (ticketId) {
+      const t = tickets.get(ticketId);
+      if (!t) return { ok: false, reason: 'no such task' };
+      if (botId) {
+        const b = store.get(botId);
+        if (!b) return { ok: false, reason: 'no such bot' };
+        if (t.botId !== b.id) return { ok: false, reason: 'that task does not belong to this bot' };
+      }
+      if (!store.get(t.botId)) return { ok: false, reason: 'no such bot' };
+      if (t.ended || t.archivedAt || !t.sessionId) {
+        if (sessionParam && sessionParam !== (t.sessionId ?? '')) return { ok: false, reason: 'that session does not belong to this task' };
+        return { ok: true, at: nowMs(), active: false, items: [] };
+      }
+      const owner = ticketOf(t.sessionId);
+      if (!owner || owner.id !== t.id) return { ok: false, reason: 'that session does not belong to this task' };
+      sessionId = t.sessionId;
+    } else if (topicId) {
+      let bot = null;
+      if (botId) {
+        bot = store.get(botId);
+        if (!bot) return { ok: false, reason: 'no such bot' };
+      }
+      const m = store.message(topicId);
+      const matches = discussions.list().filter((x) => x.rootId === topicId);
+      if (!bot && matches.length > 1) return { ok: false, reason: 'specify a bot for this thread' };
+      const d = bot ? matches.find((x) => x.botId === bot.id) : matches[0];
+      if (!d && !m) return { ok: false, reason: 'no such thread' };
+      if (bot) {
+        if (!d && matches.length > 0) return { ok: false, reason: 'that thread does not belong to this bot' };
+        if (!d && m && !inChat(m, bot.id)) return { ok: false, reason: 'that thread does not belong to this bot' };
+      } else if (d && !store.get(d.botId)) {
+        return { ok: false, reason: 'no such bot' };
+      }
+      if (!d || d.archivedAt || !d.sessionId) {
+        if (sessionParam && sessionParam !== (d?.sessionId ?? '')) return { ok: false, reason: 'that session does not belong to this thread' };
+        return { ok: true, at: nowMs(), active: false, items: [] };
+      }
+      const owner = discussions.bySession(d.sessionId);
+      if (!owner || owner.key !== d.key || (bot && owner.botId !== bot.id)) return { ok: false, reason: 'that session does not belong to this thread' };
+      sessionId = d.sessionId;
+    } else {
+      const b = store.get(botId);
+      if (!b) return { ok: false, reason: 'no such bot' };
+      if (!b.sessionId) {
+        if (sessionParam) return { ok: false, reason: 'that session does not belong to this bot' };
+        return { ok: true, at: nowMs(), active: false, items: [] };
+      }
+      const owner = store.bySession(b.sessionId);
+      if (!owner || owner.id !== b.id) return { ok: false, reason: 'that session does not belong to this bot' };
+      sessionId = b.sessionId;
+    }
+    if (sessionParam && sessionParam !== sessionId) return { ok: false, reason: 'that session does not belong to this target' };
+    const trace = activity.trace(sessionId);
+    if (!trace) return { ok: true, at: nowMs(), active: false, items: [] };
+    const { items, truncated, dropped, ...current } = trace;
+    return {
+      ok: true,
+      at: nowMs(),
+      active: true,
+      activity: current,
+      items,
+      ...(truncated ? { truncated: true, dropped } : {}),
+    };
   }
   /** The panel threads a bot is answering in now, by bot: `{botId: [rootId, …]}` (the phone's chat follows them, Bots 0.24). */
   function answeringThreads() {
@@ -9190,6 +9414,8 @@ export function apply(ctx, config, deps = {}) {
     usage: { get: (url) => usageReport(url) },
     // The live part of `state`, cheap enough to poll every second or two while bots work.
     activity: { get: () => activityView() },
+    // On-demand observable steps of the current turn when the user expands a working row.
+    'activity/steps': { get: (url) => activityStepsView(url) },
     prices: {
       get: () => pricesView(),
       post: (body) => {

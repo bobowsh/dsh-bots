@@ -54,6 +54,7 @@ itself ([Abilities and tool limits](#abilities-and-tool-limits)).
 |---|---|---|---|
 | GET | `state` | – | `State` |
 | GET | `activity` | – | `{ ok, at, bots: { [botId]: { status, activity?, avatarPending? } }, taskActivity, answering }`: the live part of `state`, cheap to poll; the panel polls it every 1.5 s while anything runs. `answering` (Bots 0.24): `{ [botId]: [rootId, …] }`, the panel threads each bot is answering in now, by their first message's id |
+| GET | `activity/steps` | `?bot=<id>` \| `?ticket=<id>[&bot=<id>]` \| `?bot=<id>&topic=<rootId>` (optional `&session=<sessionId>`) | `{ ok: true, at, active: boolean, activity?: Activity, items: ActivityStep[], truncated?: true, dropped?: number }`, or `{ ok: false, reason }`: on-demand observable steps of the current running turn when the user expands a working row, keeping `activity` lightweight. Checks that the bot, task, thread and optional `session` match and belong to Bots; arbitrary non-Bots sessions cannot be read, and idle, ended or archived targets answer `{ ok: true, at, active: false, items: [] }` |
 | GET | `catalog` | – | `Catalog` |
 | GET | `unfurl` | `?url=` | a link preview: `{ ok: true, kind: 'youtube' \| 'x' \| 'x-profile' \| 'page' \| 'image', url, … }` or `{ ok: false, url, reason }`. YouTube: the video id with oEmbed's title and channel; X posts and profiles through the public fxtwitter API; anything else: the page's OpenGraph / Twitter-card meta, `<title>` and icon. Pages are fetched only from public addresses (no loopback, LAN, link-local or cloud metadata, however the address is written: IPv4-mapped and NAT64 IPv6 count as the IPv4 address inside, and only global unicast IPv6 is public; checked on every redirect and again on the address the connection uses; behind a fake-IP proxy, an address in 198.18.0.0/15, only over HTTPS, a plain-HTTP link or redirect being upgraded), with a size and time cap; results are cached in memory |
 
@@ -110,6 +111,14 @@ characters, only for tools the Host knows: a shell command's first line (`bash`,
 Channel tokens and anything shaped or named like a key, token or password are replaced with `<redacted>`; tool
 results are never read. `startedAt`: the turn's start; `stepAt`: the current activity's; `steps`: model calls so far
 in the turn. The panel words it from `tool`, `detail` and its own dictionary.
+
+`ActivityStep` is one entry in `GET activity/steps`'s `items`: `{ id, kind: 'thinking' | 'tool' | 'writing', tool?,
+detail?, step, startedAt, endedAt? }`. Entries without `endedAt` are still running (parallel tool calls stay open until
+each call's result arrives). Tool entries reuse the same scrubbed, clipped `tool` and `detail` summaries as `Activity`;
+tool return contents and internal model reasoning text are never stored or returned. Steps live in memory for the
+current running turn only (capped at the latest 100 entries per Session; when older completed entries are evicted,
+`truncated: true` and `dropped` report how many were omitted) and are cleared when the turn ends, the Agent goes idle,
+the task stops or closes, or the Session is rotated, archived or removed.
 
 ```ts
 Catalog = {
@@ -712,6 +721,8 @@ Message = {
   images?: string[],                // image ids (Image[] in `GET messages`)
   files?: FileRef[],                // the files it references
   delivered?: Delivered[],          // the files a bot handed over with it (`present`); `missing: true` in `GET messages` once one is gone
+  options?: { label, description? }[],   // optional structured choices on a `question` report (≤ 8)
+  multiSelect?: true,               // with `options`: allow picking more than one choice
   sid?: string,                     // the Session it was said in
   movedTo?: string, failed?: true, hidden?: true,
   // in `GET messages` only:
@@ -719,6 +730,8 @@ Message = {
   quote?: { id, from, text /* ≤ 140 */, who?, via? },   // inside a thread: the person's message it replies to (else the root); a bot's: the person's latest of the thread before it
   pending?: true,                   // a panel message no model has taken yet (or waiting for a task to start or a worker slot)
   card?: { id, title, ref? },       // the card a message started
+  review?: { need, completion, title, ref? },   // present on a final delivery reply only while that exact unmerged need & completion round still awaits review
+  answered?: true,                  // on a `question` report with `options` once the task has moved past that question
 }
 ```
 
@@ -939,11 +952,12 @@ a sub-task whose parent has ended, is only recorded.
 ```ts
 TicketRow = { id, title, botId, stage, requester: { kind: 'bot', botId } | { kind: 'user' }, via?, board?: true,
   sessionId? /* its conversation, once it has one */, createdAt, updatedAt, lastReport?: { status, preview /* ≤ 200 characters */ },
-  activity?: Activity /* while its Session runs */, asking?: true, askingApproval?: true }
+  activity?: Activity /* while its Session runs */, asking?: true, askingApproval?: true,
+  need?: { id, title, ref? } /* the request/card this task serves, if any */ }
 TicketView = TicketRow & {
   text, parentId?, children: string[], requesterSessionId: string | null, origin,
   startedAt?, ended?, error?, archivedAt?, nudgedAt?, stalledAt?, retries? /* when not 0 */,
-  reports: { at, status, text, files?: Delivered[] }[],   // `files`: what the worker handed over with it
+  reports: { at, status, text, files?: Delivered[], options?: { label, description? }[], multiSelect?: true }[],   // `files`: what the worker handed over with it; `options`/`multiSelect`: optional structured choices on a `question` report
   threads: { key, kind, label }[],
   runs: { id, trigger, title, start, end, status, tokens, calls, cost }[],   // oldest first
   usage: { tokens, calls, cost },      // all calls made for the task, its memory summary included
@@ -1070,11 +1084,11 @@ NeedRow = {
   review?: true, completion?: number,   // present together while the result awaits review
   finishedAt?: number,   // `done` or `stopped`: `closed.at`, else when its last task ended, else `updatedAt`
 }
-NeedView = NeedRow & { asks, description?, images?: Image[] /* those whose reference is still known */, files?: FileRef[], tickets: TicketRow[], reports: { at, botId, ticket, status, text /* ≤ 4000 */, files?: Delivered[] }[], results: { at, botId, ticket, text, files?: Delivered[] }[] /* done reports */ }
+NeedView = NeedRow & { asks, description?, images?: Image[] /* those whose reference is still known */, files?: FileRef[], tickets: TicketRow[], reports: { at, botId, ticket, status, text /* ≤ 4000 */, files?: Delivered[] }[], results: { at, botId, ticket, text, files?: Delivered[] }[] /* done reports with any handed-over files */ }
 NeedHistoryItem =
   | { kind: 'ask', at, text, via?, who? }                                 // the person's words (its `asks`)
   | { kind: 'task', at /* createdAt */, ticket, botId, title, stage }     // a task counted toward it
-  | { kind: 'report', at, ticket, botId, status, text /* ≤ 4000 */, files?: Delivered[] }   // every report of those tasks
+  | { kind: 'report', at, ticket, botId, status, text /* ≤ 4000 */, files?: Delivered[], options?: { label, description? }[], multiSelect?: true }   // every report of those tasks
 ```
 
 Status (first match): closed → `done` with `outcome: 'done'`, else `stopped`; `todo` with no task → `todo`; a task in
@@ -1305,11 +1319,11 @@ handle, avatar, role }`).
 - `bot_delete { bot }` — deletes a bot and its scheduled tasks and archives its conversation; only when the person
   asked.
 
-### `bot_send_message { to?, text, ticket?, status?, title?, thread?, report_to?, need?, project?, images? }`
+### `bot_send_message { to?, text, ticket?, status?, title?, thread?, report_to?, need?, project?, images?, options?, multi_select? }`
 
 | Called from | Arguments | Does | Result |
 |---|---|---|---|
-| a task Session | no `to` (or the requesting bot, or `ticket` = its own id), `text`, `status` (required) | a report: `progress` is only recorded; `done`, `blocked`, `question` reach the person or the requester at once ([Reports](#reports)); `done` ends the task | `{ ok, text, ticket: TicketRow, to, from }` |
+| a task Session | no `to` (or the requesting bot, or `ticket` = its own id), `text`, `status` (required), `options?`, `multi_select?` | a report: `progress` is only recorded; `done`, `blocked`, `question` reach the person or the requester at once ([Reports](#reports)); `done` ends the task; `options` (≤ 8 `{ label, description? }` choices) and `multi_select` apply to `question` reports only | `{ ok, text, ticket: TicketRow, to, from }` |
 | a task Session | `to`, `text`, `title?` | opens a sub-task (requester: this task) | `{ ok, text, ticket, stage, to, from }` |
 | a bot's home | `to`, `text`, `title?`, `thread?`, `report_to?`, `images?`; the router home also `need?`, `project?` | opens a task; starts at once when a slot is free, else queued | `{ ok, text, ticket, stage, need?, to, from }` |
 | the requester's Session, the requesting bot's current home, or the router home | `ticket`, `text`, `to?` (must be the task's bot) | adds a message to the task; an ended task opens again, except one the user stopped; with every slot taken it waits in `parked` | `{ ok, text, ticket, to, from }` |

@@ -673,6 +673,69 @@ test('live status: a home and a task Session say what they do now, with secrets 
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 2 } } });
 });
 
+test('activity/steps serves on-demand current-turn steps with ownership checks, redaction, lightweight polling, and cleanup', async () => {
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 8 } } });
+  const r = await call('bot_send_message', { to: '@scout', text: 'Inspect the build scripts.' }, atlasSid);
+  const t = api.tickets.get(r.ticket.id);
+  const ev = (sessionId, type, data = {}) => h.emit('session/event', { id: sessionId }, { type, data });
+
+  // Events from a foreign non-Bots Harness session are never tracked or exposed.
+  ev('foreign-session', 'turn/start', { turn: 1 });
+  ev('foreign-session', 'tool/call', { callId: 'f1', name: 'bash', arguments: '{"command":"cat /etc/secret"}' });
+  assert.equal((await api.request('GET', '/__dsh_bots/activity/steps')).ok, false);
+  assert.equal((await api.request('GET', '/__dsh_bots/activity/steps?session=foreign-session')).ok, false);
+  assert.equal((await api.request('GET', `/__dsh_bots/activity/steps?bot=${atlas().id}&session=foreign-session`)).ok, false);
+
+  // Task turn with parallel tool calls and secrets.
+  ev(t.sessionId, 'turn/start', { turn: 1 });
+  ev(t.sessionId, 'step/start', { turn: 1, step: 1 });
+  ev(t.sessionId, 'tool/call', { callId: 'tc1', name: 'bash', arguments: JSON.stringify({ command: 'GITHUB_TOKEN=ghp_abcdefghijklmnop1234 npm test' }) });
+  ev(t.sessionId, 'tool/call', { callId: 'tc2', name: 'read', arguments: JSON.stringify({ path: '/repo/package.json' }) });
+  ev(t.sessionId, 'tool/result', { message: { toolCallId: 'tc1', content: [{ type: 'text', text: 'SECRET STDOUT' }] } });
+
+  // Regular GET /activity and state stay lightweight (no `items` step array).
+  const light = api.routes.activity.get();
+  assert.equal('items' in light.taskActivity[t.id], false);
+  assert.equal('items' in api.state().taskActivity[t.id], false);
+
+  // Valid task lookup returns scrubbed steps, keeping parallel tc2 running and tc1 finished.
+  const taskSteps = await api.request('GET', `/__dsh_bots/activity/steps?ticket=${t.id}&bot=${scout().id}`);
+  assert.equal(taskSteps.ok, true);
+  assert.equal(taskSteps.active, true);
+  assert.equal(taskSteps.activity.tool, 'read');
+  assert.equal(taskSteps.items.length, 3);
+  assert.equal(taskSteps.items[1].detail, 'GITHUB_TOKEN=<redacted> npm test');
+  assert.ok(taskSteps.items[1].endedAt !== undefined);
+  assert.equal(taskSteps.items[2].detail, 'package.json');
+  assert.equal(taskSteps.items[2].endedAt, undefined);
+  assert.doesNotMatch(JSON.stringify(taskSteps), /ghp_|SECRET STDOUT/);
+
+  // Cross-bot / cross-session ownership checks fail.
+  assert.equal((await api.request('GET', `/__dsh_bots/activity/steps?ticket=${t.id}&bot=${atlas().id}`)).ok, false);
+  assert.equal((await api.request('GET', `/__dsh_bots/activity/steps?ticket=${t.id}&session=${atlasSid}`)).ok, false);
+  assert.equal((await api.request('GET', `/__dsh_bots/activity/steps?ticket=${t.id}&topic=p123`)).ok, false);
+  assert.equal((await api.request('GET', '/__dsh_bots/activity/steps?ticket=tnosuch00')).ok, false);
+  assert.equal((await api.request('GET', '/__dsh_bots/activity/steps?bot=bot-missing')).ok, false);
+
+  // Bot home session steps are isolated from the task session.
+  ev(atlasSid, 'turn/start', { turn: 2 });
+  ev(atlasSid, 'tool/call', { callId: 'hc1', name: 'bot_send_message', arguments: JSON.stringify({ to: 'scout', text: 'ping' }) });
+  const homeSteps = await api.request('GET', `/__dsh_bots/activity/steps?bot=${atlas().id}`);
+  assert.equal(homeSteps.ok, true);
+  assert.equal(homeSteps.active, true);
+  assert.equal(homeSteps.items.at(-1).detail, '@scout');
+  assert.equal(homeSteps.items.some((x) => x.detail === 'package.json'), false);
+
+  // Stopping a task clears its steps immediately; ending a home turn clears home steps.
+  await api.request('POST', `/__dsh_bots/tickets/${t.id}/stop`, {});
+  const afterStop = await api.request('GET', `/__dsh_bots/activity/steps?ticket=${t.id}`);
+  assert.deepEqual([afterStop.ok, afterStop.active, afterStop.items], [true, false, []]);
+  ev(atlasSid, 'turn/end', { turn: 2, reason: { kind: 'completed' } });
+  const afterHomeEnd = await api.request('GET', `/__dsh_bots/activity/steps?bot=${atlas().id}`);
+  assert.deepEqual([afterHomeEnd.ok, afterHomeEnd.active, afterHomeEnd.items], [true, false, []]);
+  await api.routes.settings.post({ patch: { tickets: { maxWorking: 2 } } });
+});
+
 test('a status on a message to another bot is ignored, and said so: models that fill in every parameter can still delegate', async () => {
   await api.routes.settings.post({ patch: { tickets: { maxWorking: 10 } } });
   // Every parameter filled in, as such a model sends it.

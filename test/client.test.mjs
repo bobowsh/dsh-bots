@@ -5387,8 +5387,17 @@ test('requests: one request shows your words, the question waiting for you, what
   assert.match(text, /What you said .*Make us a logo .*Something calm, please/);
   assert.match(text, /Bob asks:/);
   assert.match(text, /Nothing delivered yet\./);
-  assert.match(text, /The tasks behind it \(1\)/);
-  assert.equal(findAll(detail(), (n) => n.props['data-dsh-bots-task'] === 'tquestion').length, 1);
+  // Tasks behind it open in a floating popover anchored to the header.
+  assert.equal(findAll(detail(), (n) => n.props['data-dsh-bots-need-tasks-popover'] === 'nwaiting1').length, 0);
+  click(v.tree, 'data-dsh-bots-need-tasks-toggle', 'nwaiting1');
+  await v.rerender(1);
+  const tasksPop = findAll(detail(), (n) => n.props['data-dsh-bots-need-tasks-popover'] === 'nwaiting1')[0];
+  assert.ok(tasksPop);
+  assert.match(collect(tasksPop).join(' '), /The tasks behind it \(1\)/);
+  assert.equal(findAll(tasksPop, (n) => n.props['data-dsh-bots-task'] === 'tquestion').length, 1);
+  click(v.tree, 'data-dsh-bots-need-tasks-close', 'nwaiting1');
+  await v.rerender(1);
+  assert.equal(findAll(detail(), (n) => n.props['data-dsh-bots-need-tasks-popover'] === 'nwaiting1').length, 0);
   // Rename: an input, then the route.
   click(v.tree, 'data-dsh-bots-need-rename', 'nwaiting1');
   await v.rerender(1);
@@ -5423,10 +5432,14 @@ test('requests: everything said about a request shows beside its page, oldest fi
   const v = await openView('data-dsh-bots-needs-entry');
   click(v.tree, 'data-dsh-bots-need', 'nwaiting1');
   await v.rerender();
-  // A task row opens the task's own conversation, and the page stays.
+  // A task row inside the floating tasks popover opens the task's own conversation, and the page stays.
+  click(v.tree, 'data-dsh-bots-need-tasks-toggle', 'nwaiting1');
+  await v.rerender(1);
   click(v.tree, 'data-dsh-bots-task-open', 'tquestion');
   assert.deepEqual(v.seen.opened, ['ticket-tquestion']);
   assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nwaiting1').length, 1);
+  click(v.tree, 'data-dsh-bots-need-tasks-close', 'nwaiting1');
+  await v.rerender(1);
   // The history: opened from the header, beside the page.
   const pane = () => findAll(v.tree, (n) => n.props['data-dsh-bots-need-history'] === 'nwaiting1')[0];
   assert.equal(pane(), undefined, 'closed at first');
@@ -6571,9 +6584,15 @@ test('live words: each kind of tool reads as what it does, in English and Chines
   const { en, zh } = seen.locale.dict;
   const acts = Object.keys(en).filter((k) => k.startsWith('act_'));
   assert.ok(acts.length >= 30);
-  for (const k of [...acts, 'workingPlain', 'liveTotal', 'elapsedS', 'elapsedM', 'elapsedH', 'avatarDrawing', 'setChat', 'setBotMessages', 'botMessages_line', 'botMessages_short', 'botMessages_full', 'setBotMessagesHint_line', 'setBotMessagesHint_short', 'setBotMessagesHint_full']) {
+  for (const k of [...acts, 'workingPlain', 'liveTotal', 'liveStepsShow', 'liveStepsHide', 'liveStepsEmpty', 'liveStepsEnded', 'liveStepsFailed', 'liveStepsTruncated', 'elapsedSubS', 'elapsedS', 'elapsedM', 'elapsedH', 'avatarDrawing', 'setChat', 'setBotMessages', 'botMessages_line', 'botMessages_short', 'botMessages_full', 'setBotMessagesHint_line', 'setBotMessagesHint_short', 'setBotMessagesHint_full']) {
     assert.ok(zh[k] && zh[k] !== en[k], `zh ${k}`);
     if (/\{detail\}/.test(en[k])) assert.match(zh[k], /\{detail\}/, `zh ${k} keeps the detail`);
+  }
+  const enLocale = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8'));
+  const zhLocale = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8'));
+  for (const k of ['liveStepsShow', 'liveStepsHide', 'liveStepsEmpty', 'liveStepsEnded', 'liveStepsFailed', 'liveStepsTruncated', 'elapsedSubS', 'needAsksShow', 'needAsksHide', 'needTasksClose', 'taskBackToNeed', 'markDeliveryRead', 'markDeliveryReadHint', 'deliveryMarkedRead', 'jumpToLatest', 'questionChoicesHint']) {
+    assert.equal(enLocale[k], en[k], `locale/en.json ${k}`);
+    assert.equal(zhLocale[k], zh[k], `locale/zh.json ${k}`);
   }
   // Every kind of tool the client names has its words.
   for (const id of ['run', 'read', 'edit', 'write', 'find', 'search', 'fetch', 'helper', 'skill', 'memory', 'recall']) assert.ok(en[`act_${id}`] && en[`act_${id}_bare`], id);
@@ -7713,9 +7732,9 @@ test('threads: a Host that runs another Bots than this page says to restart Harn
   const stale = await threadsChat({ state: { botsVersion: '0.9.0' } });
   const [banner] = findAll(stale.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined);
   assert.equal(banner?.props['data-dsh-bots-version-stale'], '0.9.0');
-  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.31\.1\. Quit and reopen Harness/);
+  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.32\.0\. Quit and reopen Harness/);
   stale.hooks.runCleanups();
-  for (const state of [{ botsVersion: '0.31.1' }, { version: 7 }, {}]) {
+  for (const state of [{ botsVersion: '0.32.0' }, { version: 7 }, {}]) {
     const v = await threadsChat({ state });
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined).length, 0, JSON.stringify(state));
     v.hooks.runCleanups();
@@ -10312,4 +10331,324 @@ test('issue #126: the activity line and a task step name the bot work is handed 
   } finally {
     TICKET_PROCESS.tworking1.items = saved;
   }
+});
+
+test('issue #54 NeedDetail: delivered results sort newest first with files and latest unfolded, outputs sit beside history, asks fold, and tasks popover handles Escape and outside click', async (t) => {
+  const savedDetail = NEED_DETAIL.ndone0001;
+  const savedHist = NEED_HISTORY.ndone0001;
+  const f1 = resultFile('ticket-tdone0001', '/docs/v1.md');
+  const f2 = resultFile('ticket-tdone0001', '/docs/v2.md');
+  const f3 = resultFile('ticket-tdone0001', '/docs/draft-note.md');
+  const longBody = Array.from({ length: 16 }, (_, i) => `Line ${i + 1} of delivery summary.`).join('\n');
+  NEED_DETAIL.ndone0001 = {
+    asks: [{ at: Date.now() - 200 * MIN, text: 'How did we do this week?' }],
+    results: [
+      { at: Date.now() - 120 * MIN, botId: 'bot-b', ticket: 'tdone0001', text: `Older delivery.\n${longBody}`, files: [f1] },
+      { at: Date.now() - 30 * MIN, botId: 'bot-b', ticket: 'tdone0001', text: `Latest delivery.\n${longBody}`, files: [f2] },
+    ],
+    tickets: [{ ...TICKETS[5], sessionId: 'ticket-tdone0001', need: { id: 'ndone0001', title: 'Weekly numbers', ref: 'OPC-2' } }],
+  };
+  NEED_HISTORY.ndone0001 = [
+    { kind: 'ask', at: Date.now() - 200 * MIN, text: 'How did we do this week?' },
+    { kind: 'report', at: Date.now() - 150 * MIN, ticket: 'tdone0001', botId: 'bot-b', status: 'question', text: 'Draft attached.', files: [f3] },
+    { kind: 'report', at: Date.now() - 120 * MIN, ticket: 'tdone0001', botId: 'bot-b', status: 'done', text: 'Older delivery.', files: [f1] },
+    { kind: 'report', at: Date.now() - 30 * MIN, ticket: 'tdone0001', botId: 'bot-b', status: 'done', text: 'Latest delivery.', files: [f2] },
+  ];
+  const listeners = {};
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    addEventListener: (k, fn) => { listeners[k] = fn; },
+    removeEventListener: (k, fn) => { if (listeners[k] === fn) delete listeners[k]; },
+  };
+  t.after(() => {
+    NEED_DETAIL.ndone0001 = savedDetail;
+    if (savedHist === undefined) delete NEED_HISTORY.ndone0001;
+    else NEED_HISTORY.ndone0001 = savedHist;
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  });
+  const reads = [];
+  const v = await openView('data-dsh-bots-needs-entry', resultServices(reads));
+  click(v.tree, 'data-dsh-bots-need', 'ndone0001');
+  await v.rerender();
+
+  // Original words are collapsed by default once results exist, and expand on click.
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-asks-folded'] === 1).length, 1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-asks']).length, 0);
+  click(v.tree, 'data-dsh-bots-need-asks-toggle', 'ndone0001');
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-asks'] === 1).length, 1);
+
+  // Delivered results are sorted newest first; latest is unfolded, older is folded; delivered files preview & download.
+  const resNodes = findAll(v.tree, (n) => n.props['data-dsh-bots-need-result']);
+  assert.equal(resNodes.length, 2);
+  assert.equal(resNodes[0].props['data-latest'], 'true');
+  assert.match(collect(resNodes[0]).join(' '), /Latest delivery\./);
+  assert.equal(findAll(resNodes[0], (n) => n.props['data-dsh-bots-folded'] === 'true').length, 0, 'latest delivery starts unfolded');
+  assert.match(collect(resNodes[1]).join(' '), /Older delivery\./);
+  assert.equal(findAll(resNodes[1], (n) => n.props['data-dsh-bots-folded'] === 'true').length, 1, 'older delivery starts folded');
+  assert.deepEqual(attrs(resNodes[0], 'data-dsh-bots-delivered-preview'), ['v2.md']);
+  assert.deepEqual(attrs(resNodes[0], 'data-dsh-bots-delivered-save'), ['v2.md']);
+
+  // Outputs button sits in NeedDetail header beside History, preserving full history report scope (all 3 files), without opening History.
+  const wsBtn = findAll(v.tree, (n) => n.props['data-dsh-bots-workspace'] === 'need');
+  assert.equal(wsBtn.length, 1);
+  assert.match(collect(wsBtn[0]).join(' '), /Outputs 3/);
+  click(v.tree, 'data-dsh-bots-workspace', 'need');
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-result'), [f2.path, f1.path, f3.path]);
+  // Clicking a delivered file card directly in NeedDetail previews that file.
+  click(resNodes[0], 'data-dsh-bots-delivered-preview', 'v2.md');
+  await v.rerender();
+  assert.deepEqual(reads, [[f2.sessionId, f2.path]]);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-preview-pane'] === 'v2.md').length, 1);
+  // Opening History does not duplicate the Outputs button.
+  click(v.tree, 'data-dsh-bots-need-history-toggle', 'ndone0001');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-workspace'] === 'need').length, 1);
+
+  // Floating tasks popover opens, handles Escape, reopens and closes on outside click.
+  click(v.tree, 'data-dsh-bots-need-tasks-toggle', 'ndone0001');
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-tasks-popover'] === 'ndone0001').length, 1);
+  listeners.keydown?.({ key: 'Escape', preventDefault() {} });
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-tasks-popover'] === 'ndone0001').length, 0);
+  click(v.tree, 'data-dsh-bots-need-tasks-toggle', 'ndone0001');
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-tasks-popover'] === 'ndone0001').length, 1);
+  listeners.mousedown?.({ target: {} });
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-tasks-popover'] === 'ndone0001').length, 0);
+  v.hooks.runCleanups();
+});
+
+test('issue #54 tasks: TasksView, BotTasksTab, ThreadPane, chat TaskCard and SendMessageView show need tags and open-conversation buttons; TicketDetail has Back to request', async (t) => {
+  const savedTicket1 = TICKETS[1];
+  const savedTicket5 = TICKETS[5];
+  TICKETS[1] = { ...TICKETS[1], sessionId: 'ticket-tquestion', need: { id: 'nwaiting1', title: 'A logo for the launch', ref: 'OPC-3' } };
+  TICKETS[5] = { ...TICKETS[5], sessionId: 'ticket-tdone0001', need: { id: 'ndone0001', title: 'Weekly numbers', ref: 'OPC-2' } };
+  t.after(() => {
+    TICKETS[1] = savedTicket1;
+    TICKETS[5] = savedTicket5;
+  });
+
+  // TasksView: displays need tag and open-conversation button on TaskRow.
+  const v = await openView('data-dsh-bots-tasks-entry');
+  assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-task-need'] === 'nwaiting1').length >= 1);
+  click(v.tree, 'data-dsh-bots-task-open', 'tquestion');
+  assert.deepEqual(v.seen.opened, ['ticket-tquestion']);
+
+  // TicketDetail: prominent Back to request button navigates to NeedDetail.
+  click(v.tree, 'data-dsh-bots-task', 'tquestion');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-need-back'] === 'nwaiting1').length, 1);
+  click(v.tree, 'data-dsh-bots-ticket-need-back', 'nwaiting1');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nwaiting1').length, 1);
+
+  // BotTasksTab: displays need tag and open-conversation button on bot's own tasks tab.
+  click(v.tree, 'data-dsh-bots-row', 'bot-b');
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-tab', 'tasks');
+  await v.rerender();
+  assert.ok(findAll(v.tree, (n) => n.props['data-dsh-bots-task-need'] === 'nwaiting1').length >= 1);
+  click(v.tree, 'data-dsh-bots-task-open', 'tquestion');
+  assert.equal(v.seen.opened.at(-1), 'ticket-tquestion');
+  v.hooks.runCleanups();
+
+  // ThreadPane and chat worker TaskCard: show need tag and open-conversation button.
+  const threads = threadSummaries();
+  threads.pbeijing1 = { ...threads.pbeijing1, tickets: [{ ...TICKETS[5] }] };
+  const c = await threadsChat({ threads });
+  const workerCard = findAll(mainOf(c.tree), (n) => n.props['data-dsh-bots-worker-task'] === 'tdone0001')[0];
+  assert.ok(workerCard);
+  click(workerCard, 'data-dsh-bots-task-open', 'tdone0001');
+  assert.deepEqual(c.seen.opened, ['ticket-tdone0001']);
+  click(c.tree, 'data-dsh-bots-thread-bar', 'pbeijing1');
+  await c.rerender();
+  assert.ok(findAll(pane(c.tree), (n) => n.props['data-dsh-bots-task-need'] === 'ndone0001').length >= 1);
+  click(pane(c.tree), 'data-dsh-bots-task-open', 'tdone0001');
+  assert.equal(c.seen.opened.at(-1), 'ticket-tdone0001');
+  c.hooks.runCleanups();
+
+  // SendMessageView tool card: passes env, sessionId and need to TaskCard.
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const view = seen.slots.find((s) => s.options.key === 'bot_send_message').component;
+  const node = view({
+    phase: 'result',
+    block: {
+      argsRaw: JSON.stringify({ to: '@bob', text: 'Check numbers' }),
+      meta: {
+        to: BOTS[1],
+        from: BOTS[0],
+        ticket: { id: 'tdone0001', title: 'Weekly numbers', stage: 'done', sessionId: 'ticket-tdone0001', need: { id: 'ndone0001', title: 'Weekly numbers', ref: 'OPC-2' } },
+      },
+    },
+  });
+  assert.equal(findAll(node, (n) => n.props['data-dsh-bots-task-need'] === 'ndone0001').length, 1);
+  click(node, 'data-dsh-bots-task-open', 'tdone0001');
+  assert.deepEqual(seen.opened, ['ticket-tdone0001']);
+});
+
+test('issue #54 chat: bottom-right actions, delivery mark-read button, jump-to-bottom in chat and thread, and clickable question options', async () => {
+  const deliveryMsg = {
+    ...mainItems()[2],
+    id: 'mdeliv01',
+    review: { need: 'ndone0001', completion: 2, title: 'Weekly numbers', ref: 'OPC-2' },
+  };
+  const singleQ = {
+    id: 'mqsingle',
+    from: 'bot-b',
+    to: 'user',
+    chat: 'bot-a',
+    kind: 'reply',
+    ticket: 'tquestion',
+    status: 'question',
+    text: 'Which color?',
+    options: [{ label: 'Blue', description: 'Calm' }, { label: 'Green' }],
+    at: T0 + 20 * MIN,
+  };
+  const multiQ = {
+    id: 'mqmulti1',
+    from: 'bot-b',
+    to: 'user',
+    chat: 'bot-a',
+    kind: 'reply',
+    ticket: 'tquestion',
+    status: 'question',
+    text: 'Select channels:',
+    options: [{ label: 'Email' }, { label: 'Slack' }],
+    multiSelect: true,
+    at: T0 + 21 * MIN,
+  };
+  const legacyQ = {
+    id: 'mqlegacy',
+    from: 'bot-b',
+    to: 'user',
+    chat: 'bot-a',
+    kind: 'reply',
+    ticket: 'tquestion',
+    status: 'question',
+    text: '1. Option X\n2. Option Y',
+    at: T0 + 22 * MIN,
+  };
+  const v = await threadsChat({ items: [...mainItems(), deliveryMsg, singleQ, multiQ, legacyQ] });
+
+  // Actions sit in the bottom-right footer container (`dshb-msg-foot`) rather than top-right overlay.
+  assert.ok(findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-msg-actions'] === 'mdeliv01').length === 1);
+  assert.equal(findAll(mainOf(v.tree), (n) => n.props.className === 'dshb-msg-actbox').length, 0);
+
+  // Mark-read button appears only on the delivery message with `review` and posts exact completion round.
+  const markBtns = findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-mark-read']);
+  assert.equal(markBtns.length, 1);
+  assert.equal(markBtns[0].props['data-dsh-bots-mark-read'], 'ndone0001');
+  assert.equal(markBtns[0].props['data-completion'], 2);
+  click(mainOf(v.tree), 'data-dsh-bots-mark-read', 'ndone0001');
+  await v.rerender();
+  assert.deepEqual(v.posts.find((p) => p.path === '/__dsh_bots/needs/ndone0001/viewed').body, { completion: 2 });
+  assert.equal(findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-mark-read']).length, 0, 'button hides after marking read');
+
+  // Legacy plain-text question shows no guessed options; structured single-select and multi-select do.
+  assert.equal(findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-question-options'] === 'mqlegacy').length, 0);
+  click(findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-question-options'] === 'mqsingle')[0], 'data-dsh-bots-question-option', 'Blue');
+  await v.rerender();
+  assert.deepEqual(v.posts.find((p) => p.path === '/__dsh_bots/send' && p.body.replyTo === 'mqsingle').body, { to: 'bot-a', text: 'Blue', replyTo: 'mqsingle' });
+
+  // Multi-select + custom text combines selections cleanly on submit.
+  const multiNode = () => findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-question-options'] === 'mqmulti1')[0];
+  click(multiNode(), 'data-dsh-bots-question-option', 'Email');
+  await v.rerender(1);
+  findAll(multiNode(), (n) => n.props['data-dsh-bots-question-other'] === 'mqmulti1')[0].props.onChange({ target: { value: 'SMS' } });
+  await v.rerender(1);
+  click(multiNode(), 'data-dsh-bots-question-submit', 'mqmulti1');
+  await v.rerender();
+  assert.deepEqual(v.posts.find((p) => p.path === '/__dsh_bots/send' && p.body.replyTo === 'mqmulti1').body, { to: 'bot-a', text: 'Email, SMS', replyTo: 'mqmulti1' });
+
+  // Main chat jump-to-bottom button appears when scrolled up and calls `stick()` to return to bottom.
+  const scrollerNode = mainOf(v.tree);
+  const el = { scrollHeight: 2000, clientHeight: 500, scrollTop: 1500 };
+  scrollerNode.props.ref.current = el;
+  scrollerNode.props.onScroll({ currentTarget: el });
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-jump-bottom']).length, 0, 'hidden at bottom');
+  el.scrollTop = 400;
+  scrollerNode.props.onScroll({ currentTarget: el });
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-jump-bottom']).length, 1, 'shown when scrolled up');
+  click(v.tree, 'data-dsh-bots-jump-bottom');
+  await v.rerender(1);
+  assert.equal(el.scrollTop, 2000, 'stick() jumps back to scrollHeight');
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-jump-bottom']).length, 0, 'hidden again after stick()');
+
+  // Thread pane also shows jump-to-bottom when scrolled up and returns to bottom on click.
+  click(v.tree, 'data-dsh-bots-thread-bar', 'pbeijing1');
+  await v.rerender();
+  const threadScroll = findAll(pane(v.tree), (n) => n.props['data-dsh-bots-thread-body'] === 'pbeijing1')[0];
+  const tel = { scrollHeight: 1600, clientHeight: 400, scrollTop: 1200 };
+  threadScroll.props.ref.current = tel;
+  threadScroll.props.onScroll({ currentTarget: tel });
+  await v.rerender(1);
+  assert.equal(findAll(pane(v.tree), (n) => n.props['data-dsh-bots-thread-jump-bottom']).length, 0);
+  tel.scrollTop = 200;
+  threadScroll.props.onScroll({ currentTarget: tel });
+  await v.rerender(1);
+  assert.equal(findAll(pane(v.tree), (n) => n.props['data-dsh-bots-thread-jump-bottom']).length, 1);
+  click(pane(v.tree), 'data-dsh-bots-thread-jump-bottom');
+  await v.rerender(1);
+  assert.equal(tel.scrollTop, 1600);
+  assert.equal(findAll(pane(v.tree), (n) => n.props['data-dsh-bots-thread-jump-bottom']).length, 0);
+  v.hooks.runCleanups();
+});
+
+test('preview: Markdown documents fill the preview pane width while keeping padding, wrapping, and code/table scrolling (#49)', async () => {
+  const file = resultFile('ticket-doc', '/work/design-spec.md');
+  const markdown = [
+    '# Design spec',
+    '',
+    'See https://example.com/very/long/path/without/spaces/for/layout/wrapping/verification',
+    '',
+    '| Column A | Column B | Column C | Column D |',
+    '| --- | --- | --- | --- |',
+    '| alpha | beta | gamma | delta |',
+    '',
+    '```js',
+    'const longLine = "a".repeat(120);',
+    '```',
+  ].join('\n');
+  const v = await threadsChat({
+    items: [{ ...mainItems()[2], delivered: [file] }],
+    services: {
+      remote: {
+        workspaceFiles: {
+          readBytes: async () => ({ ok: true, value: { data: new TextEncoder().encode(markdown), eof: true } }),
+        },
+      },
+    },
+  });
+  click(v.tree, 'data-dsh-bots-delivered-preview', file.name);
+  await v.rerender();
+  const previewPane = findAll(v.tree, (n) => n.props['data-dsh-bots-preview-pane'] === file.name)[0];
+  assert.ok(previewPane, 'opens the Markdown preview pane');
+  const body = findAll(previewPane, (n) => typeof n.props.className === 'string' && n.props.className.split(/\s+/).includes('dshb-mdf'))[0];
+  assert.ok(body, 'renders the Markdown body inside the preview pane');
+  assert.equal(body.props.style?.padding, '16px 22px');
+  assert.equal(body.props.style?.maxWidth, undefined);
+  assert.equal(body.props.style?.margin, undefined);
+  assert.equal(findAll(body, (n) => n.props.className === 'dshb-mdf-table').length, 1);
+  assert.equal(findAll(body, (n) => n.type === 'pre').length, 1);
+
+  const styleNode = findAll(v.tree, (n) => n.type === 'style' && n.props['data-dsh-bots-style'])[0];
+  assert.ok(styleNode, 'injects panel styles');
+  const css = collect(styleNode).join('');
+  const rule = css.match(/\.dshb-preview\s+\.dshb-mdf\{([^}]*)\}/)?.[1];
+  assert.ok(rule, 'keeps the preview Markdown rule');
+  assert.doesNotMatch(rule, /\bmax-width\s*:/i);
+  assert.doesNotMatch(rule, /\bmargin\s*:/i);
+  assert.match(rule, /\boverflow-wrap\s*:\s*anywhere\b/i);
+  assert.match(css, /\.dshb-mdf\s+pre\{[^}]*\boverflow\s*:\s*auto\b/i);
+  assert.match(css, /\.dshb-mdf-table\{[^}]*\boverflow-x\s*:\s*auto\b/i);
+  v.hooks.runCleanups();
 });
