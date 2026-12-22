@@ -6126,6 +6126,11 @@ test('the conversation: bot_send_message shows the task it opened, a report its 
   assert.match(collect(card).join(' '), /Translate the docs .*Task · Bob .*Queued/);
   card.props.onClick({ stopPropagation() {} });
   assert.deepEqual(seen.selected, ['bots'], 'it opens the panel on the task');
+  // A status the tool ignored makes no report of it.
+  hooks.reset();
+  tree = view({ phase: 'result', block: { callId: 'c4', call: { argsRaw: '{"to":"@bob","text":"Translate the docs into German","status":"progress"}' }, content: [], isError: false, meta: { ...meta, statusIgnored: true } } });
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-report']).length, 0);
+  assert.equal(findAll(tree, (n) => n.props['data-dsh-bots-task-card'] === 'tqueued01').length, 1);
   hooks.reset();
   tree = view({ phase: 'result', block: { callId: 'c3', call: { argsRaw: '{"status":"done","text":"All translated."}' }, content: [], isError: false, meta: { from: meta.to, ticket: 'tqueued01' } } });
   assert.match(collect(tree).join(' '), /Report/);

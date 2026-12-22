@@ -17,7 +17,8 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   lead, and one dispatcher serves them all.
 - **Several things at once.** Each piece of work handed out is a task in a conversation of its own, four at a time by
   default, so a bot's own chat stays free for you. A watchdog checks every 5 minutes: it retries passing errors,
-  asks a quiet task for a report and flags the ones that stall.
+  asks a quiet task for a report and flags the ones that stall. Work still goes out when a model fills in a report
+  status it does not need.
 - **A board.** Every request is a card, numbered within its project (`OPC-12`), and a card can wait for others; drag
   one from To do to In progress and work starts.
 - **A chat that reads like a chat app.** Reply to any message to open a thread, where the bot sees that message and

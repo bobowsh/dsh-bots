@@ -6335,7 +6335,7 @@ export function apply(ctx, config, deps = {}) {
         to: { type: 'string', description: '@handle (or id / name) of the bot. Leave it out to report on your own task.' },
         text: { type: 'string', required: true, description: 'The whole message or report.' },
         ticket: { type: 'string', description: 'Id of an open task to add this message to.' },
-        status: { type: 'string', enum: REPORT_STATUSES, description: 'Required when reporting from a task conversation: progress (an update worth keeping), done (with the result), blocked, question.' },
+        status: { type: 'string', enum: REPORT_STATUSES, description: 'Only for a report from a task conversation, where it is required: progress (an update worth keeping), done (with the result), blocked, question. Leave it out of a message to another bot: progress is ignored there, and from a task conversation the others are refused.' },
         title: { type: 'string', description: 'A short title for a new task; taken from the first line of text when left out.' },
         thread: { type: 'string', description: 'Only when this turn involves several topics or chats (the panel and a chat count as two): the thread (as the message header "(thread …)" shows it, or `panel` for the panel itself) the new task, or the message added to a task, is for. A new task then answers there, and follow-ups there reach it. Left out then, a new task is refused with the choices.' },
         report_to: { type: 'string', enum: ['thread', 'me'], description: 'For a new task: "thread" (default) — its bot answers the person in the topic or chat the request came from; "me" — its reports come back to you.' },
@@ -6343,7 +6343,7 @@ export function apply(ctx, config, deps = {}) {
         project: { type: 'string', description: 'Dispatcher only: the key of the project a new request belongs to (as "## Projects" lists them, e.g. OPC). Its tasks then work in the project\'s folder. Leave it out when no project clearly fits.' },
         images: { type: 'array', items: { type: 'string' }, description: 'Ids of images you were sent (as the line after them names them) that the other bot should see. Left out: the images of this turn go along by themselves. [] sends none. Not for reports.' },
       },
-      output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ to: v.to, from: v.from, ...(v.ticket ? { ticket: v.ticket } : {}) }) },
+      output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ to: v.to, from: v.from, ...(v.ticket ? { ticket: v.ticket } : {}), ...(v.statusIgnored ? { statusIgnored: true } : {}) }) },
       isConcurrencySafe: () => true,
       execute: async (args, exec) => {
         const { sessionId, bot: sender } = actor(exec);
@@ -6374,7 +6374,14 @@ export function apply(ctx, config, deps = {}) {
             return { ok: true, text: said, ticket: row(ticket), to: face(to), from: face(sender) };
           }
         }
-        if (status) throw new Error(mine ? `\`status\` is for reports to whoever asked for task ${mine.id} (leave out "to"); to ask @${named?.handle ?? 'a bot'} for help, leave out \`status\`` : '`status` is only for reports from a task conversation; leave it out here');
+        // Not a report. Some models fill in every parameter, and `status` has no empty value to pick, so refusing
+        // it here made them send the same call again and again: the message goes out, and the result says so.
+        if (status && !named && !wantTicket) throw new Error('`status` is only for reports from a task conversation, and this is none; to message a bot, say which with `to`');
+        // In a task conversation another bot's name with a result, a question or a blocker may be a report sent the wrong
+        // way: as a message it would start work there and leave this task open. Only `progress` is taken as filled in.
+        if (status && mine && status !== 'progress') throw new Error(`nothing was sent: \`status\` "${status}" is for reports to whoever asked for task ${mine.id}. To report, leave out \`to\` and \`ticket\`; to message ${named ? `@${named.handle}` : 'another bot'}, leave out \`status\` (or pass "progress", which is ignored there)`);
+        const ignored = status ? ` \`status\` was ignored: it is only for reports${mine ? ` to whoever asked for task ${mine.id} (leave out "to" and "ticket")` : ' from a task conversation'}.` : '';
+        const unreported = status ? { statusIgnored: true } : {};
 
         const chosen = typeof args.thread === 'string' && args.thread.trim() !== '' ? threadRef(args.thread, sessionId) : '';
         // The images it carries (Bots 0.17): those named, else the ones that came with this turn (or with this task).
@@ -6449,7 +6456,7 @@ export function apply(ctx, config, deps = {}) {
           const need = routing ? needOf(next) : undefined;
           // A task held up by the person (Bots 0.17.2): adding more does not move it; they have to answer.
           const held = waitingFor(next) ? ` It waits for ${waitingFor(next)}: ${answerThere(next)}; your message reaches it after that.` : '';
-          return { ok: true, text: `Added to task ${next.id} (${stageOf(next)}${waits}).${carries(added, addedFiles)}${held} ${after}; do not wait for it.${needText(need)}`, ticket: row(next), ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(target), from: face(sender) };
+          return { ok: true, text: `Added to task ${next.id} (${stageOf(next)}${waits}).${carries(added, addedFiles)}${held} ${after}; do not wait for it.${needText(need)}${ignored}`, ticket: row(next), ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(target), from: face(sender), ...unreported };
         }
         if (!named) throw new Error(mine ? 'say which bot with `to`, or leave it out and give a `status` to report on your task' : 'say which bot with `to`');
 
@@ -6459,9 +6466,10 @@ export function apply(ctx, config, deps = {}) {
           await deliver(sender, named, args.text, sessionId, ownImages, ownFiles);
           return {
             ok: true,
-            text: `Delivered to @${named.handle}, the dispatcher, in its own conversation:${carries(ownImages, ownFiles)} it does no work itself, so this opens no task. It tells the person what they should know; if it answers you, the answer ${mine ? 'arrives here' : 'reaches you'} by itself (do not wait for it). Work you need done goes to the teammate who does it.`,
+            text: `Delivered to @${named.handle}, the dispatcher, in its own conversation:${carries(ownImages, ownFiles)} it does no work itself, so this opens no task. It tells the person what they should know; if it answers you, the answer ${mine ? 'arrives here' : 'reaches you'} by itself (do not wait for it). Work you need done goes to the teammate who does it.${ignored}`,
             to: face(named),
             from: face(sender),
+            ...unreported,
           };
         }
 
@@ -6495,14 +6503,14 @@ export function apply(ctx, config, deps = {}) {
             : 'Its report will arrive here by itself; never wait or poll for it — go on with other work or end your turn.';
           const said =
             stage === 'failed'
-              ? `Task ${t.id} for ${who} could not start: ${t.error ?? 'unknown error'}.`
-              : `Opened task ${t.id} for ${who} (${stage === 'queued' ? 'queued: it starts when another task finishes' : stage}).${carries(ownImages, ownFiles)} ${answer}${needText(need)}`;
-          return { ok: stage !== 'failed', text: said, ticket: row(t), stage, ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(named), from: face(sender) };
+              ? `Task ${t.id} for ${who} could not start: ${t.error ?? 'unknown error'}.${ignored}`
+              : `Opened task ${t.id} for ${who} (${stage === 'queued' ? 'queued: it starts when another task finishes' : stage}).${carries(ownImages, ownFiles)} ${answer}${needText(need)}${ignored}`;
+          return { ok: stage !== 'failed', text: said, ticket: row(t), stage, ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(named), from: face(sender), ...unreported };
         }
         // Into the other bot's home: the user, from a conversation that belongs to no bot.
         if (chosen) throw new Error('`thread` is for opening a task; this message goes to the bot\'s own conversation, so leave it out');
         await deliver(sender ?? null, named, args.text, sessionId, ownImages, ownFiles);
-        return { ok: true, text: `Delivered to @${named.handle}.${carries(ownImages, ownFiles)} Its answer will arrive as a new message; continue with other work or end your turn.`, to: face(named), from: face(sender) };
+        return { ok: true, text: `Delivered to @${named.handle}.${carries(ownImages, ownFiles)} Its answer will arrive as a new message; continue with other work or end your turn.${ignored}`, to: face(named), from: face(sender), ...unreported };
       },
     }),
     defineTool({

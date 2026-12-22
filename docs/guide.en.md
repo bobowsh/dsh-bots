@@ -988,7 +988,9 @@ and the team takes it:
   dispatcher's prompt lists the projects. Edits apply at once; a change to an app or a connection applies the next
   time the conversation starts.
 - `bot_send_message` from a bot's own conversation opens a task and returns at once; from a task's
-  conversation it reports to whoever asked (with a status) or opens a sub-task. A message to the dispatcher
+  conversation it reports to whoever asked (with a status) or opens a sub-task. A status on
+  handed-out work is ignored and the work goes out; only from a task's conversation are `done`, `blocked` and
+  `question` to another bot refused, as they may be a report sent to the wrong one. A message to the dispatcher
   opens no task: it goes into the dispatcher's own conversation (one sent from a task names it, and the
   dispatcher's answer is added to that task). The dispatcher names the request a task serves with `need`
   ([The board](#the-board-every-request-as-a-card-filed-under-projects)). Two bots may exchange at most 16 messages in 10

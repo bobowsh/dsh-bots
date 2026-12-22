@@ -1316,7 +1316,10 @@ handle, avatar, role }`).
 | a bot's home or a task Session | `to` the dispatcher | a DM into the dispatcher's home, which takes no tasks; one from a task names it, so an answer goes to that task | `{ ok, text, to, from }` |
 | a conversation of no bot | `to`, `text` | into the other bot's home | `{ ok, text, to, from }` |
 
-- `title` defaults to the first line of `text`; `status` is refused outside a report.
+- `title` defaults to the first line of `text`; `status` belongs to a report. On a message to another bot it is
+  ignored, `text` says so and the result has `statusIgnored: true` (some models fill in every parameter); but from a task
+  Session `done`, `blocked` and `question` are refused there, as they may be a report sent to the wrong bot. Outside a
+  task Session a `status` with neither `to` nor `ticket` is refused.
 - `thread`: only when the turn has several places ([Where replies go](#where-replies-go)): one of the turn's Threads (a
   key, a panel thread's `p…` id) or `panel`; refused with the choices when left out then. A sub-task takes no Thread.
 - `report_to: 'me'` has the task's reports come to the asking bot instead of the person (`Ticket.relay`).

@@ -14187,7 +14187,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // A delegation opens (or adds to) a task; a worker's message to whoever asked is a report with a status.
       const ref = meta.ticket && typeof meta.ticket === 'object' ? meta.ticket : null;
       const ticketId = typeof meta.ticket === 'string' ? meta.ticket : typeof ref?.id === 'string' ? ref.id : typeof args.ticket === 'string' ? args.ticket : '';
-      const report = REPORT_STATUSES.includes(args.status) ? args.status : '';
+      // A status on a delegation is ignored by the tool: then it is no report.
+      const report = !meta.statusIgnored && REPORT_STATUSES.includes(args.status) ? args.status : '';
       const showTicket = (id) => (typeof props.env?.showTicket === 'function' ? props.env.showTicket(id) : openTicket(id));
       return h(
         ToolShell,
