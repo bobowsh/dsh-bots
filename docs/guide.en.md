@@ -463,9 +463,22 @@ Every 5 minutes Bots checks the tasks in progress by fixed rules; no model judge
 A bot can stop and ask you a multiple-choice question (Harness's `ask_user_question`). The question shows as a card
 above the message box, in the bot's Chat and on the task's page, and the bot or task is marked as needing you. Pick an
 option or type your own answer; answering in the Harness conversation works too, and whichever answer comes first
-counts. If the work came from a chat app, the bot also posts there that it is waiting for your answer in DeepSeek
-Harness. The answer itself is given in Harness, not in the chat. Plan reviews are answered in the conversation; the
-card links to it. A waiting question does not survive a restart of Harness.
+counts. Plan reviews are answered in the conversation; the card links to it. A waiting question does not survive a
+restart of Harness.
+
+If the work came from a chat app (Feishu, Telegram, Slack, Discord, a GitHub issue), the question is posted in that
+chat with its options numbered, and **you answer it right there, without going back to the computer**:
+
+- Reply with a number (`2`), an option's words, or your own answer. Where several may be picked, reply `1, 3`. The bot
+  says which answer it took.
+- Several questions asked at once come one at a time: answer one and the next follows.
+- In a group, reply to the question (or @mention the bot) with your answer.
+- To talk about something else first, start with a @handle, such as `@atlas`. Once you have said something else in that
+  chat, answer with a number, an option's words, or a reply to the question; any other words go to the dispatcher as
+  usual.
+- When several questions wait in one chat, reply to (quote) the one you mean; for a number alone, the bot asks which.
+
+Only people you paired can answer.
 
 ### When a tool waits for your approval
 
@@ -783,11 +796,13 @@ the replies come back to the chat, including the dispatcher's report once its te
 Feishu uses its long connection: the Harness connects out to Feishu, so your computer needs no public
 address. The same steps work for Lark; the panel finds out which one your app belongs to.
 
-1. Open the developer console at https://open.feishu.cn/app (Lark: https://open.larksuite.com/app) and
-   create an app of the **Agent** type (智能体). The bot, the scopes it needs and the long connection for
-   messages come set up, so there are no scopes to add, events to subscribe or versions to publish.
-2. Copy the **App ID** and **App Secret** from **Credentials & Basic Info**, add **Feishu / Lark** under
-   **Apps** with them, connect it to the dispatcher and save. The long connection comes up.
+1. Open the developer console at https://open.feishu.cn/app (Lark: https://open.larksuite.com/app). In the
+   banner for creating an agent app (创建飞书智能体应用) click **Create now** (立即创建), give it a name and a
+   picture, and click **Create now** again. The bot, the scopes it needs and the long connection for messages
+   come set up, so there are no scopes to add, events to subscribe or versions to publish.
+2. The next page shows the **App ID** and **App Secret** (later they are under the app's **Credentials & Basic
+   Info**); copy them. Add **Feishu / Lark** under **Apps** (Team & office; not **Feishu Open Platform**) with
+   them, connect it to the dispatcher and save. The long connection comes up.
 3. In Feishu, open a chat with the bot (search for the app, or use **Open in Feishu** in the panel) and
    send the pairing code. For a group, add the bot to the group and @ it.
 
@@ -799,7 +814,8 @@ A custom app still works; you set it up yourself:
 1. **Add Features** → **Bot**.
 2. **Permissions & Scopes** (**Batch import/export scopes** accepts the JSON below):
    - required: `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly`, `im:message:send_as_bot`
-   - optional: `contact:contact.base:readonly` + `contact:user.base:readonly` (sender names),
+   - optional: `contact:user.basic_profile:readonly` (sender names; without it, `contact:contact.base:readonly` +
+     `contact:user.base:readonly` with a contact range that covers these people),
      `im:message.reactions:write_only` (a "Typing" reaction while the team works), `im:chat:readonly` (group names),
      `im:message:readonly` (the images and files you send, and the chat context below: the message you reply to, chat history you forward, with their pictures and files),
      `im:resource` (sending you the pictures and files the bots hand over),
@@ -814,7 +830,7 @@ A custom app still works; you set it up yourself:
    use it, and publish (an admin may need to approve).
 
 ```json
-{"scopes":{"tenant":["im:message.p2p_msg:readonly","im:message.group_at_msg:readonly","im:message:send_as_bot","im:message.reactions:write_only","contact:contact.base:readonly","contact:user.base:readonly","im:chat:readonly","im:message:readonly","im:resource"],"user":[]}}
+{"scopes":{"tenant":["im:message.p2p_msg:readonly","im:message.group_at_msg:readonly","im:message:send_as_bot","im:message.reactions:write_only","contact:user.basic_profile:readonly","im:chat:readonly","im:message:readonly","im:resource"],"user":[]}}
 ```
 
 </details>

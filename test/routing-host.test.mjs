@@ -2208,6 +2208,7 @@ test('a task waiting for approval: its row says so, the watchdog leaves it alone
   assert.equal(worker.deliveries.filter((d) => /^\[Status request\]/.test(textOfMsg(d.message))).length, 0, 'no status request it could not answer');
   const added = await h.tools.get('bot_send_message').execute({ ticket: t.id, text: 'Hurry up.' }, { agent: home });
   assert.match(added.text, /It waits for the person's approval in its conversation: .*: tell the person to answer it there/);
+  assert.doesNotMatch(added.text, /posted in the chat/, 'an approval is not answered from a chat');
   const recall = await h.tools.get('bot_recall').execute({ ref: `ticket/${t.id}` }, { agent: home });
   assert.match(recall.card.waiting_for, /^the person's approval in its conversation: Write SKILL\.md/);
   assert.equal((await h.tools.get('bot_recall').execute({ ref: 'tickets' }, { agent: home })).items.find((x) => x.id === t.id).waiting_for, recall.card.waiting_for);
@@ -2364,7 +2365,7 @@ test('a question in a turn that came from a chat is posted to that chat once, as
   await settle();
   await h.step(sid, { calls: [{ name: 'ask_user_question', args: { questions: DB_QUESTION } }] });
   await settle();
-  assert.deepEqual(tg.c.sent, [{ chatId: '42', text: 'Atlas (@atlas) is waiting for your answer in DeepSeek Harness:\n\nStorage: Which database?\n• Postgres\n• SQLite\n\nAnswer it in DeepSeek Harness; a reply here does not answer it.' }]);
+  assert.deepEqual(tg.c.sent, [{ chatId: '42', text: 'Atlas (@atlas) asks you:\n\nStorage: Which database?\n\n1. Postgres: A server.\n2. SQLite\n\nReply with a number, or with your own answer. For anything else, start with @atlas.' }]);
   assert.deepEqual(await answerRoute(api, api.state().asks[0].id, [{ id: 'db', selected: ['SQLite'] }]), { ok: true });
   await pending.out;
   await settle();
@@ -2374,9 +2375,193 @@ test('a question in a turn that came from a chat is posted to that chat once, as
   await settle();
   assert.equal(tg.c.sent.length, 2);
   assert.equal(tg.c.sent[1].chatId, '42');
-  assert.match(tg.c.sent[1].text, /^Forge \(@forge\) is waiting for your answer in DeepSeek Harness:\n\nKeep the old cookie\?\n• Yes\n• No\n/);
+  assert.match(tg.c.sent[1].text, /^Forge \(@forge\) asks you:\n\nKeep the old cookie\?\n\n1\. Yes\n2\. No\n/);
   assert.deepEqual(await answerRoute(api, api.state().asks[0].id, [{ id: 'q', selected: ['No'] }]), { ok: true });
   await task.out;
+  s.dispose();
+});
+
+/** Two chats, with Telegram telling the ids of what it sent (`s1`, `s2`, …), and Kada's own words as options are read. */
+async function askedInChat(env = boot()) {
+  const s = await twoChats({}, env);
+  const { h, tg, ta, tb } = s;
+  tg.c.sent.length = 0;
+  tg.c.send = async (chatId, text, o) => (tg.c.sent.push({ chatId, text, ...(o ?? {}) }), { ids: [`s${tg.c.sent.length}`] });
+  let n = 100;
+  const say = async (text, extra = {}, chat = '42') => {
+    tg.c.emit({ chatId: chat, messageId: String((n += 1)), userId: chat, userName: chat === '42' ? 'Kada' : 'Lin', text, isDirect: true, mentioned: true, ...extra });
+    await settle();
+    return tg.c.sent.at(-1)?.text;
+  };
+  const ask = async (t, questions, opts = {}) => {
+    const r = askUser(h, h.agentsById.get(t.sessionId), questions, { native: noWindow, ...opts });
+    let answer;
+    r.out.then((x) => (answer = x), () => {});
+    await settle();
+    return { ...r, got: () => answer?.answers };
+  };
+  const homeHeard = () => s.router.deliveries.length;
+  return { ...s, say, ask, homeHeard, taskHeard: () => h.agentsById.get(ta.sessionId).deliveries.length, ta, tb };
+}
+const TONE = [{ id: 'tone', question: 'Which tone?', options: [{ label: 'Casual' }, { label: 'Formal' }] }];
+
+test('a question is answered in the chat it was posted to: by number, by its words, or in the person\'s own (0.29)', async () => {
+  const s = await askedInChat();
+  const [home, task] = [s.homeHeard(), s.taskHeard()];
+  let q = await s.ask(s.ta, TONE);
+  assert.equal(await s.say('2'), 'Got it, I told Forge: Formal');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Formal'] }]);
+  assert.deepEqual(s.api.state().asks, []);
+  // The timeline has it as said in that chat, on its task.
+  const m = s.api.store.messages({ bot: s.ta.botId }).at(-1);
+  assert.deepEqual([m.from, m.text, m.via, m.who, m.thread, m.ticket], ['user', 'Which tone?\n→ Formal', 'telegram', 'Kada', s.tg.key('42'), s.ta.id]);
+  q = await s.ask(s.ta, TONE);
+  await s.say('casual.');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Casual'] }]);
+  q = await s.ask(s.ta, TONE);
+  assert.equal(await s.say('Like a letter to a friend'), 'Got it, I told Forge: Like a letter to a friend');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: [], custom: 'Like a letter to a friend' }]);
+  assert.deepEqual([s.homeHeard(), s.taskHeard()], [home, task], 'an answer is no message to the dispatcher or the task');
+  // Answered already: the next message is an ordinary one again.
+  await s.say('2');
+  assert.equal(s.homeHeard(), home + 1);
+  s.dispose();
+});
+
+test('a chat message that is no answer goes where it always did, and the question keeps waiting', async () => {
+  const s = await askedInChat();
+  const q = await s.ask(s.ta, TONE);
+  let home = s.homeHeard();
+  // Addressed to a bot, or with a picture: a request.
+  await s.say('@atlas what is the weather?');
+  assert.equal(s.homeHeard(), (home += 1));
+  // The talk moved on: other words are no answer any more, an option still is.
+  await s.say('thanks');
+  assert.equal(s.homeHeard(), (home += 1));
+  assert.equal(q.got(), undefined);
+  assert.equal(s.api.state().asks.length, 1);
+  // Lin's chat never heard of it.
+  await s.say('1', {}, '43');
+  assert.equal(q.got(), undefined);
+  // A stranger, however they answer, is not let in.
+  await s.say('1', { userId: '99', userName: 'Eve' });
+  assert.equal(q.got(), undefined);
+  // A reply to the question itself is the answer in any words.
+  await s.say('Warm but short', { repliedTo: 's1' });
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: [], custom: 'Warm but short' }]);
+  // With a file, the message is passed on whole.
+  const next = await s.ask(s.ta, TONE);
+  await s.say('see this', { files: [{ key: 'f' }] });
+  assert.equal(next.got(), undefined);
+  s.dispose();
+});
+
+test('several questions of one call are asked in the chat one after another; a multi-select takes several numbers', async () => {
+  const s = await askedInChat();
+  const q = await s.ask(s.ta, [...TONE, { id: 'parts', header: 'Parts', question: 'Which parts?', multiSelect: true, options: [{ label: 'Intro' }, { label: 'Pricing' }, { label: 'FAQ' }] }]);
+  assert.match(s.tg.c.sent[0].text, /^Forge \(@forge\) asks you \(question 1 of 2\):\n\nWhich tone\?\n\n1\. Casual\n2\. Formal\n/);
+  assert.match(await s.say('1'), /^Forge \(@forge\) asks you \(question 2 of 2\):\n\nParts: Which parts\?\n\n1\. Intro\n2\. Pricing\n3\. FAQ\n\nReply with one or more numbers/);
+  assert.equal(q.got(), undefined);
+  assert.equal(await s.say('1, 3'), 'Got it, I told Forge:\n• Which tone? Casual\n• Parts: Intro, FAQ');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Casual'] }, { id: 'parts', selected: ['Intro', 'FAQ'] }]);
+  // Answered in the panel half way: the chat's half is dropped with it.
+  const again = await s.ask(s.ta, [...TONE, { id: 'name', question: 'Name?' }]);
+  await s.say('1');
+  assert.deepEqual(await answerRoute(s.api, s.api.state().asks[0].id, [{ id: 'tone', selected: ['Formal'] }, { id: 'name', selected: [], custom: 'Apollo' }]), { ok: true });
+  assert.deepEqual(again.got()[0].selected, ['Formal']);
+  const home = s.homeHeard();
+  await s.say('Zeus');
+  assert.equal(s.homeHeard(), home + 1);
+  s.dispose();
+});
+
+test('two questions waiting in one chat: a number alone does not say which, an option\'s words or a reply to one does', async () => {
+  const s = await askedInChat();
+  const one = await s.ask(s.ta, TONE);
+  await s.say('@atlas Compare databases');
+  const [r] = await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Compare databases.' } }] });
+  const t = s.api.tickets.get(r.ticket.id);
+  assert.equal(t.origin.threadKey, s.tg.key('42'));
+  const two = await s.ask(t, DB_QUESTION);
+  assert.match(s.tg.c.sent.at(-1).text, /Which database\?/);
+  assert.match(await s.say('2'), /^2 questions are waiting for you[\s\S]*• Forge: Which tone\?\n• Scout: Which database\?\nReply to the question itself/);
+  assert.deepEqual([one.got(), two.got()], [undefined, undefined]);
+  await s.say('SQLite');
+  assert.deepEqual(two.got(), [{ id: 'db', selected: ['SQLite'] }]);
+  await s.say('2', { repliedTo: 's1' });
+  assert.deepEqual(one.got(), [{ id: 'tone', selected: ['Formal'] }]);
+  s.dispose();
+});
+
+test('in a group a question is answered on its thread, by a reply to it, or by an option in a new message; not from another thread', async () => {
+  const s = await askedInChat();
+  const group = { chatId: '-7', isDirect: false, mentioned: true, chatTitle: 'Launch' };
+  await s.say('Write the announcement', { ...group, threadId: 'a' });
+  const [r] = await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Write the announcement.' } }] });
+  const t = s.api.tickets.get(r.ticket.id);
+  let q = await s.ask(t, TONE);
+  assert.match(s.tg.c.sent.at(-1).text, /Reply to this message with a number, or with your own answer\.$/);
+  await s.say('1', { ...group, threadId: 'b' });
+  assert.equal(q.got(), undefined, 'another thread');
+  await s.say('2', { ...group, mentioned: false, threadId: 'a' });
+  assert.equal(q.got(), undefined, 'not said to the bot');
+  await s.say('Dry and short', { ...group, threadId: 'a' });
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: [], custom: 'Dry and short' }]);
+  assert.equal(s.tg.c.sent.at(-1).threadId, 'a');
+  // Lin, paired too, answers it by replying to it.
+  q = await s.ask(t, TONE);
+  await s.say('casual', { ...group, threadId: 'c', repliedTo: `s${s.tg.c.sent.length}` }, '43');
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Casual'] }]);
+  // A new message of the group (it opens a thread of its own) may name an option; other words there are a request.
+  q = await s.ask(t, TONE);
+  await s.say('What about pricing?', { ...group, messageId: '900', threadId: '900' });
+  assert.equal(q.got(), undefined);
+  await s.say('2', { ...group, messageId: '901', threadId: '901' });
+  assert.deepEqual(q.got(), [{ id: 'tone', selected: ['Formal'] }]);
+  s.dispose();
+});
+
+test('a tool approval is not answered from a chat', async () => {
+  const s = await askedInChat();
+  const { h, api } = s;
+  const { out } = approve(h, h.agentsById.get(s.ta.sessionId), { displayReason: WRITE_SKILL });
+  await settle();
+  assert.match(s.tg.c.sent.at(-1).text, /a reply here does not count/);
+  const home = s.homeHeard();
+  for (const words of ['1', 'allow', 'yes']) await s.say(words, { repliedTo: `s${s.tg.c.sent.length}` });
+  assert.equal(s.homeHeard(), home + 3);
+  assert.equal(api.state().asks.length, 1);
+  await decideRoute(api, api.state().asks[0].id, { outcome: 'rejected' });
+  assert.equal(await out, 'rejected');
+  s.dispose();
+});
+
+test('a question past its timed wait is still answered from the chat; one that cannot be handed over says so', async () => {
+  const taken = [];
+  let fail = null;
+  const s = await askedInChat(boot({ services: { userQuestions: { answer: async (agent, callId, answer) => { if (fail) throw fail; taken.push([callId, answer]); return true; } } } }));
+  const late = async (callId) => {
+    const wait = new AbortController();
+    const q = await s.ask(s.ta, TONE, { signal: wait.signal, wait: { callId, timed: true } });
+    wait.abort(questionError('ASK_TIMED_OUT'));
+    await assert.rejects(q.out, /ASK_TIMED_OUT/);
+  };
+  await late('call-1');
+  assert.equal(await s.say('1'), 'Got it, I told Forge: Casual');
+  assert.deepEqual(taken, [['call-1', { answers: [{ id: 'tone', selected: ['Casual'] }] }]]);
+  await late('call-2');
+  fail = new Error('the conversation is busy');
+  assert.equal(await s.say('2'), 'Your answer did not reach Forge: the conversation is busy');
+  fail = null;
+  assert.equal(await s.say('2'), 'Got it, I told Forge: Formal');
+  s.dispose();
+});
+
+test('the dispatcher is told its task waits for an answer the person gives in their chat', async () => {
+  const s = await askedInChat();
+  await s.ask(s.ta, TONE);
+  const status = await s.h.tools.get('bot_ticket').execute({ id: s.ta.id, action: 'status' }, { agent: s.router });
+  assert.match(status.text, /waits for the person's answer to its question: Which tone\?\. It was posted in the chat the task came from: tell the person to reply to it there/);
   s.dispose();
 });
 

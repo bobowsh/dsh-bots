@@ -51,7 +51,7 @@ import { apiBaseOf, repoParts, reposOf } from './lib/channels/github.mjs';
 import { createPrSource, sameIssue } from './lib/prs.mjs';
 import { createPrApprovals } from './lib/pr-approvals.mjs';
 import { isLogoName, withLogo } from './lib/logos.mjs';
-import { SECRET_MASK, askNoticeText, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
+import { SECRET_MASK, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
 import { clipLine, createActivity, scrub, summarizeCall } from './lib/activity.mjs';
 import { describeTiming, dmBody, dmHeader, isNoReply, NO_REPLY, noWaitReason, personaText, cleanOptimizedPersona, personaOptimizePrompt, reportsGoDirect, ROUTER_DENY, textOf, timingFrom, timingOfEntry } from './lib/prompt.mjs';
 import { MAX_TEAMS, createSettings, normalizeTeamMeta } from './lib/settings.mjs';
@@ -62,7 +62,7 @@ import { clampNeedTitle, createNeeds, MAX_AFTER, MAX_DESCRIPTION, NEED_ID_RE, ne
 import { CARD_REF_RE, createProjects, PROJECT_ID_RE } from './lib/projects.mjs';
 import { assignmentText, clip, discussionNoteText, failedNoticeText, followUpNoticeText, nameMentions, NEWS_MESSAGES, nudgeText, openTasksText, panelHeaderText, PREVIEW_CHARS, readResource, recoveryNoteText, reminderText, reportRelayText, retryText, shownNoticeText, stalledNoticeText, threadNewsText, ticketScope } from './lib/cards.mjs';
 import { checkTickets, isEmptyResponse, isTransient, requesterReminders, retryDelay } from './lib/watchdog.mjs';
-import { isLiveSubscriber, isPanelThread, isTopicThread, panelThreadKey, panelTopicOf, parseThreadKey, threadLabel, toThreadKey } from './lib/threads.mjs';
+import { addressedBot, isLiveSubscriber, isPanelThread, isTopicThread, panelThreadKey, panelTopicOf, parseThreadKey, threadLabel, toThreadKey } from './lib/threads.mjs';
 import { cleanDay, createMemory, dreamBotPrompt, dreamSquadPrompt, dreamTeamPrompt, isProjectScope, KINDS as MEMORY_KINDS, languageOf, looksSecret, parseJsonReply, reflectionPrompt, searchTickets, squadOf, squadScope } from './lib/memory.mjs';
 import { createTopics, rotationReason } from './lib/topics.mjs';
 import { createMobileGateway } from './lib/mobile.mjs';
@@ -71,6 +71,7 @@ import { askNote, createPush, idleSeconds, messageNote, notifiesOf, taskNote } f
 import { createImages, IMAGE_TYPES, idList, imageId, imageNoteText, imageView, MAX_MESSAGE_IMAGES, refsInContent } from './lib/images.mjs';
 import { fileNoteText, fileRefs, MAX_MESSAGE_FILES, pickerFiles, resolveFile, resolveFiles } from './lib/files.mjs';
 import { attachmentHeader, deliveredKey, deliveredOf, deliveredRefs, deliveredView, pickDelivered } from './lib/delivered.mjs';
+import { answeredText, askNoticeText, notAnsweredText, pickOptions, whichAskText } from './lib/asks.mjs';
 import { chatMessageRef, createDiscussions, forkPoint, messageRef, seqByTime } from './lib/discussions.mjs';
 import { CLI_AGENTS, cliAgent, createCliAdapter, createCliSessions } from './lib/cli-agents.mjs';
 import { createToolBridge } from './lib/cli-bridge.mjs';
@@ -657,6 +658,11 @@ export function apply(ctx, config, deps = {}) {
   /** Whether a Session waits for the person to allow a tool (Bots 0.17.2). */
   const approvalIn = (sessionId) => Boolean(sessionId) && [...asks.values()].some((a) => a.sessionId === sessionId && a.approval);
   /** What a task's conversation waits for from the person, for the bot that asked for it, or '' (Bots 0.17.2). */
+  /** Where the person answers what a task waits for, for the bot that tells them. */
+  function answerThere(t) {
+    const a = t?.sessionId && !t.ended ? [...asks.values()].find((x) => x.sessionId === t.sessionId) : undefined;
+    return a?.chats?.length ? 'it was posted in the chat the task came from: tell the person to reply to it there, with the number of an option or their own words (the Bots panel shows it on the task too)' : 'tell the person to answer it there (the Bots panel shows it on the task)';
+  }
   function waitingFor(t) {
     const a = t?.sessionId && !t.ended ? [...asks.values()].find((x) => x.sessionId === t.sessionId) : undefined;
     if (!a) return '';
@@ -4606,7 +4612,15 @@ export function apply(ctx, config, deps = {}) {
     running: (sessionId) => agents()?.get?.(sessionId)?.status === 'running',
     newTopic: (bot) => newTopic(bot, 'manual'),
     homeKey: (sessionId) => discussions.bySession(sessionId)?.key,
+    // A message in a chat where a bot's question waits may be its answer (Bots 0.29).
+    takeAnswer: (owner, msg) => chatAnswer(owner, msg),
     onSent: ({ tag, appKey, chatId, ids }) => {
+      // The message a question was posted as: a reply to it is the answer.
+      if (tag?.ask) {
+        const ask = asks.get(tag.ask);
+        if (ask) ask.posts = new Set([...(ask.posts ?? []), ...ids.map((id) => chatMessageRef(appKey, chatId, id))]);
+        return;
+      }
       for (const id of ids) discussions.anchor(chatMessageRef(appKey, chatId, id), tag);
     },
     ...(deps.loadConnector ? { loadConnector: deps.loadConnector } : {}),
@@ -5086,7 +5100,7 @@ export function apply(ctx, config, deps = {}) {
     }
   });
 
-  // --- questions a bot asks (Harness's ask_user_question), answered from the panel too --------------
+  // --- questions a bot asks (Harness's ask_user_question), answered from the panel or its chat too ---
   /** The code of a user-questions error (`UserQuestionError`, or one a Client sent back as plain data). */
   const codeOf = (error) => (error && typeof error === 'object' && typeof error.code === 'string' ? error.code : '');
   /** One question as the panel shows it; an approval or a plan review only by its text (the conversation answers it). */
@@ -5107,17 +5121,90 @@ export function apply(ctx, config, deps = {}) {
   }
   /** A waiting question in state (`asks`). */
   const askView = (a) => ({ id: a.id, botId: a.botId, sessionId: a.sessionId, ...(a.ticketId ? { ticketId: a.ticketId } : {}), at: a.at, ...(a.native ? { native: true } : {}), ...(a.approval ? { approval: a.approval } : {}), ...(a.continued ? { continued: true } : {}), questions: a.questions });
-  /** The chats the asking turn came from (a home's), or the chat its task came from, hear once that it waits for an answer in Harness. */
+  /** The bot whose chat app a chat target belongs to (its key is `botId/appId`). */
+  const frontOf = (target) => store.get(String(target?.key ?? target?.appKey ?? '').split('/')[0]);
+  /** What a chat hears of a waiting question: the one of its questions that is next there. */
+  const askTextFor = (ask, bot, target) =>
+    askNoticeText(bot, ask.questions, { approval: ask.approval, native: ask.native, at: ask.said?.length ?? 0, direct: target?.direct === true || !(target?.rootId || target?.replyTo || target?.chatTitle), front: frontOf(target)?.handle ?? '' });
+  /**
+   * The chats the asking turn came from (a home's), or the chat its task came from, hear once that it
+   * waits for them. A question is answered there too (`chatAnswer`): the ask keeps where it was posted
+   * (`chats`) and, as the chat app tells them, the ids of those messages (`posts`).
+   */
   function askNotice(ask, bot) {
     const targets = ask.ticketId ? [channels.resolveReply(ask.sessionId, { ticket: ask.ticketId })] : channels.current(ask.sessionId);
     for (const target of targets) {
       if (!target || target.kind === 'panel' || !target.chatId) continue;
       try {
-        channels.replyTo(ask.sessionId, target, askNoticeText(bot, ask.questions, { approval: ask.approval }));
+        channels.replyTo(ask.sessionId, target, askTextFor(ask, bot, target), ask.native ? undefined : { ask: ask.id });
+        if (!ask.native) noteAskChat(ask, target);
       } catch (error) {
         ctx.logger?.info?.(`bots: question notice: ${error?.message ?? error}`);
       }
     }
+  }
+  function noteAskChat(ask, { key, appKey, chatId, threadKey }) {
+    ask.chats ??= [];
+    const app = String(key ?? appKey ?? '');
+    if (!ask.chats.some((c) => c.app === app && c.chatId === String(chatId) && c.threadKey === threadKey)) ask.chats.push({ app, chatId: String(chatId), threadKey });
+  }
+  /**
+   * A person's message in a chat where a question waits: taken as its answer, or null for the usual
+   * routing (Bots 0.29). It answers when it replies to the question itself, or names one of its options
+   * (its words or its number) on its Thread or in a new message of a group. Other words are the
+   * person's own answer only while one question waits on that Thread and nothing else was said there
+   * since it was asked (`moved`), so an unrelated request is not swallowed; `@handle` first is always a request, unless it names the bot that asks
+   * and one of the options. With several waiting, a number alone does not say which: the chat is asked.
+   * Several questions of one call are asked one after another. Whoever the chat app paired may answer,
+   * as they may write to the task. Approvals and plan reviews are never answered from a chat.
+   * @param {object} owner - the bot the chat belongs to
+   * @param {{text: string, plain: boolean, place: object, refs: string[]}} msg - `plain`: words alone, no command,
+   *   card reference or file; `place`: the chat target to answer; `refs`: ids of the messages it replies to
+   * @returns {Promise<{sessionId: string, text: string, tag?: object, working?: boolean} | null>} what to say there
+   */
+  async function chatAnswer(owner, { text: said, plain, place, refs = [] }) {
+    const chatId = String(place.chatId);
+    const asked = (a) => a.questions[a.said?.length ?? 0];
+    const near = (a) => a.chats.some((c) => c.threadKey === place.threadKey);
+    const here = pendingAsks().filter((a) => !a.native && asked(a) && a.chats?.some((c) => c.app === place.key && c.chatId === chatId));
+    if (!here.length) return null;
+    const pass = () => {
+      for (const a of here) if (near(a)) a.moved = true;
+      return null;
+    };
+    if (!plain) return pass();
+    const named = addressedBot(said, store.list());
+    const words = String(named ? named.text : said).trim();
+    const quoted = here.find((a) => refs.some((id) => a.posts?.has(chatMessageRef(place.key, chatId, id))));
+    // What is said in another thread of the chat belongs there; a message that opens one of its own may name an option.
+    const opens = Boolean(place.rootId) && place.rootId === place.replyTo;
+    const pool = (quoted ? [quoted] : here.filter((a) => opens || near(a))).filter((a) => !named || a.botId === named.bot.id);
+    if (!pool.length || !words) return pass();
+    let ask = null;
+    let picked = null;
+    if (pool.length === 1) {
+      [ask] = pool;
+      picked = pickOptions(asked(ask), words);
+      if (!picked && !(quoted || (!named && near(ask) && !ask.moved))) return pass();
+    } else {
+      const hits = pool.map((a) => ({ a, p: pickOptions(asked(a), words) })).filter((x) => x.p);
+      const byWords = hits.filter((x) => x.p.by === 'label');
+      if (byWords.length === 1) [{ a: ask, p: picked }] = byWords;
+      else if (hits.length) return { sessionId: '', text: whichAskText(owner, pool.map((a) => ({ bot: store.get(a.botId) ?? owner, question: asked(a).question }))) };
+      else return pass();
+    }
+    const bot = store.get(ask.botId) ?? owner;
+    ask.said = [...(ask.said ?? []), { id: asked(ask).id, selected: picked?.selected ?? [], ...(picked ? {} : { custom: words }) }];
+    noteAskChat(ask, place);
+    ask.moved = false;
+    if (asked(ask)) return { sessionId: ask.sessionId, text: askTextFor(ask, bot, place), tag: { ask: ask.id } };
+    const answers = ask.said;
+    const r = await answerAsk(ask.id, { answers }, { via: place.kind, who: place.who, thread: place.threadKey });
+    if (!r.ok) {
+      ask.said = [];
+      return { sessionId: ask.sessionId, text: notAnsweredText(bot, r.reason) };
+    }
+    return { sessionId: ask.sessionId, text: answeredText(bot, ask.questions, answers), working: true };
   }
   /**
    * One `user-questions/request` (the Agent-scoped waterfall `ctx.userQuestions.ask` runs). A request
@@ -5288,9 +5375,10 @@ export function apply(ctx, config, deps = {}) {
   }
   /**
    * POST /asks/:id/answer `{answers}`: the panel answers a waiting question; the timeline shows what was
-   * answered. An approval takes `{outcome}`: 'allowed-once' or 'rejected' (Bots 0.17.2).
+   * answered. An approval takes `{outcome}`: 'allowed-once' or 'rejected' (Bots 0.17.2). `chat`: the chat it
+   * was answered from (`{via, who, thread}`, see `chatAnswer`), for the timeline.
    */
-  async function answerAsk(id, body) {
+  async function answerAsk(id, body, chat = null) {
     const ask = asks.get(String(id ?? ''));
     if (!ask) return { ok: false, reason: 'no such question: it was answered already or is no longer waiting' };
     if (ask.approval) {
@@ -5321,7 +5409,7 @@ export function apply(ctx, config, deps = {}) {
       const a = items.find((x) => x.id === q.id);
       return `${q.question}\n→ ${[...a.selected, ...(a.custom ? [a.custom] : [])].join(', ')}`;
     };
-    store.log({ from: 'user', to: ask.botId, text: ask.questions.map(said).join('\n\n'), kind: 'user', ...(ask.ticketId ? { ticket: ask.ticketId } : { thread: panelThreadKey(ask.sessionId) }) });
+    store.log({ from: 'user', to: ask.botId, text: ask.questions.map(said).join('\n\n'), kind: 'user', ...(chat ? { via: chat.via, ...(chat.who ? { who: chat.who } : {}), thread: chat.thread } : {}), ...(ask.ticketId ? { ticket: ask.ticketId } : chat ? {} : { thread: panelThreadKey(ask.sessionId) }) });
     return { ok: true };
   }
 
@@ -6333,7 +6421,7 @@ export function apply(ctx, config, deps = {}) {
           const after = reportsGoDirect(next) ? `${handleOf(next.botId)} answers the person ${isPanelThread(next.showIn ?? next.origin?.threadKey) ? 'in the panel' : 'in the chat'} itself` : `${handleOf(next.botId)}'s report will arrive here by itself`;
           const need = routing ? needOf(next) : undefined;
           // A task held up by the person (Bots 0.17.2): adding more does not move it; they have to answer.
-          const held = waitingFor(next) ? ` It waits for ${waitingFor(next)}: tell the person to answer it there; your message reaches it after that.` : '';
+          const held = waitingFor(next) ? ` It waits for ${waitingFor(next)}: ${answerThere(next)}; your message reaches it after that.` : '';
           return { ok: true, text: `Added to task ${next.id} (${stageOf(next)}${waits}).${carries(added, addedFiles)}${held} ${after}; do not wait for it.${needText(need)}`, ticket: row(next), ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(target), from: face(sender) };
         }
         if (!named) throw new Error(mine ? 'say which bot with `to`, or leave it out and give a `status` to report on your task' : 'say which bot with `to`');
@@ -6537,7 +6625,7 @@ export function apply(ctx, config, deps = {}) {
         } else if (!t.startedAt) {
           said = `Task ${t.id} (${bot}) is queued: it has not started yet.`;
         } else if (waitingFor(t)) {
-          said = `Task ${t.id} (${bot}) waits for ${waitingFor(t)}. Tell the person to answer it there (the Bots panel shows it on the task); it goes on once they do. Messages to it wait until then, so do not repeat them.`;
+          said = `Task ${t.id} (${bot}) waits for ${waitingFor(t)}. ${answerThere(t).replace(/^./, (c) => c.toUpperCase())}; it goes on once they do. Messages to it wait until then, so do not repeat them.`;
         } else if (parkedOf(t).length > 0) {
           said = `Task ${t.id} (${bot}) waits for a free worker slot; the messages for it are handed over then, and its report arrives here by itself.`;
         } else if (agentStatusOf(t.sessionId) === 'running') {

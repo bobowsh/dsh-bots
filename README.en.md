@@ -100,7 +100,8 @@ Open a card to see the result and it moves to **Done**. Cards you mark done your
 
 Add **Feishu / Lark**, **Telegram**, **Slack** or **Discord** under **Apps** and connect it to the dispatcher: what
 you send the chat bot goes to the team as if you typed it in the panel, and the result comes back to the chat you
-asked in. Harness connects out to each of them, so the computer needs no public address, and only the people you
+asked in; when a bot needs you to choose, it asks there too, and you reply with a number, away from the computer.
+Harness connects out to each of them, so the computer needs no public address, and only the people you
 paired can talk to it. The setup steps for each app (Feishu scopes, the Slack manifest) are in the
 [guide](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#message-your-team-from-feishu-telegram-slack-or-discord).
 

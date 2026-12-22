@@ -348,9 +348,20 @@ Bots 每 5 分钟按固定规则检查一遍进行中的任务，不靠模型判
 
 bot 可以停下来问你一道选择题（Harness 的 `ask_user_question`）。问题会以卡片的形式出现在输入框上方，
 bot 的聊天页和任务详情页都有，同时这个 bot 或任务会被标为需要你处理。点一个选项，或者输入自己的回答即可；
-在 Harness 的会话里回答也行，先到的那个回答生效。如果这件事是从聊天应用里发起的，bot 还会在那个聊天里说一声：
-它正在 DeepSeek Harness 里等你回答。回答要在 Harness 里给，不能在聊天里直接答。计划审阅仍在会话里处理，
-卡片上有入口。Harness 重启后，还没回答的问题不会保留。
+在 Harness 的会话里回答也行，先到的那个回答生效。计划审阅仍在会话里处理，卡片上有入口。
+Harness 重启后，还没回答的问题不会保留。
+
+如果这件事是从聊天应用里发起的（飞书、Telegram、Slack、Discord、GitHub issue），问题和编好号的选项会发到那个聊天里，
+**直接在那里回答就行，不用回到电脑前**：
+
+- 回编号（`2`、`第二个`）、选项的文字，或者你自己的答案。可以多选的题，用 `1、3` 这样回。bot 会告诉你它收到的是哪个答案。
+- 一次问了几道题，就一道一道问，答完一道再问下一道。
+- 在群里，回复那条提问（或者 @ 机器人）再写答案。
+- 问题还没回答，但你想先说别的事，就用 `@atlas` 这样的 @handle 开头。你在这个聊天里说过别的事之后，要用编号、选项的文字，
+  或者回复那条提问来回答；别的话会照常交给调度员。
+- 同一个聊天里有几个问题在等你时，回复（引用）你要回答的那一条；只回一个编号，bot 会问你是哪一个。
+
+只有配对过的人能回答。
 
 ### 工具等你批准
 
@@ -592,9 +603,11 @@ App 里地址填 `frp.example.com`，SSH 端口填 `6022`。这样一来谁都�
 
 飞书走长连接：由 Harness 主动连到飞书，电脑不需要公网地址。国际版 Lark 步骤相同，面板会自己判断应用属于哪一边。
 
-1. 打开开发者后台 https://open.feishu.cn/app （Lark：https://open.larksuite.com/app），创建应用，类型选「智能体」。
+1. 打开开发者后台 https://open.feishu.cn/app （Lark：https://open.larksuite.com/app），在「创建飞书智能体应用」那一栏点
+   **立即创建**，起个名字、选个头像，再点 **立即创建**。
    机器人能力、所需权限、长连接收消息都已配好，不用再手动开权限、订阅事件或发布版本。
-2. 在「凭证与基础信息」复制 App ID 和 App Secret，在「应用」里添加飞书，填上它们、连到调度员并保存，长连接会上线。
+2. 创建好的页面上就有 App ID 和 App Secret（以后在应用的「凭证与基础信息」里也能找到），复制下来。
+   在「应用」里添加 **飞书**（团队与办公，不是「飞书开放平台」），填上它们、连到调度员并保存，长连接会上线。
 3. 在飞书里打开和机器人的单聊（搜索应用名，或点面板里的「在飞书中打开」），发送配对码。群聊里先把机器人拉进群，再 @ 它。
 
 <details>
@@ -605,7 +618,8 @@ App 里地址填 `frp.example.com`，SSH 端口填 `6022`。这样一来谁都�
 1. 「添加应用能力」→ 添加「机器人」。
 2. 「权限管理」开通权限（可用「批量导入/导出权限」粘贴下方 JSON）：
    - 必需：`im:message.p2p_msg:readonly`、`im:message.group_at_msg:readonly`、`im:message:send_as_bot`
-   - 可选：`contact:contact.base:readonly` + `contact:user.base:readonly`（显示姓名），
+   - 可选：`contact:user.basic_profile:readonly`（显示姓名；没有这一项时，用 `contact:contact.base:readonly` + `contact:user.base:readonly`，
+     并让通讯录权限范围包含这些人），
      `im:message.reactions:write_only`（处理中显示表情），`im:chat:readonly`（显示群名），
      `im:message:readonly`（读取你发的图片和文件，以及下文说的聊天上下文：你回复的那条消息、转发给 Bot 的聊天记录，连同其中的图片和文件），
      `im:resource`（把 bot 交出的图片和文件发给你），
@@ -616,7 +630,7 @@ App 里地址填 `frp.example.com`，SSH 端口填 `6022`。这样一来谁都�
 6. 「版本管理与发布」→ 创建版本，可用范围包含要使用的人 → 发布（可能需要管理员审核）。
 
 ```json
-{"scopes":{"tenant":["im:message.p2p_msg:readonly","im:message.group_at_msg:readonly","im:message:send_as_bot","im:message.reactions:write_only","contact:contact.base:readonly","contact:user.base:readonly","im:chat:readonly","im:message:readonly","im:resource"],"user":[]}}
+{"scopes":{"tenant":["im:message.p2p_msg:readonly","im:message.group_at_msg:readonly","im:message:send_as_bot","im:message.reactions:write_only","contact:user.basic_profile:readonly","im:chat:readonly","im:message:readonly","im:resource"],"user":[]}}
 ```
 
 </details>

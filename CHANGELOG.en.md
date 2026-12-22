@@ -5,6 +5,20 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.29.0 — 2026-12-22
+
+- **Answer a bot's question right in the chat.** When work you sent from Feishu, Telegram, Slack, Discord or a GitHub
+  issue makes a bot ask you to choose, the question is posted in that chat with its options numbered. Reply with a
+  number, an option's words or your own answer, and the bot goes on; no need to go back to the computer and open
+  Harness. Several questions at once come one at a time; when questions from several tasks wait, reply to (quote) the
+  one you mean. Tool approvals are still decided in Harness or the mobile app. See
+  [When a bot asks you a question](docs/guide.en.md#when-a-bot-asks-you-a-question).
+- **Feishu knows your name.** Without the contact permissions, a task's source and your messages showed a code such as
+  "user bcb1ef". Bots now asks for the name alone first, which the app's contact range does not limit, and a lookup
+  that fails for a moment no longer replaces a name it already knows.
+- **A task's From line is in your language**: the Chinese panel says 飞书 rather than Feishu.
+- The Feishu steps in the guide and in the app's settings follow the developer console as it is now.
+
 ## 0.28.0 — 2026-12-22
 
 - **The board’s new To review column shows completed requests whose results you haven’t opened yet.** The sidebar counts **To review** and **Waiting for you** separately. Click **Only show results to review** to filter across all pages.

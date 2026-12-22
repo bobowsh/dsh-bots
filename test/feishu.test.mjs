@@ -100,6 +100,8 @@ function fakePlatform({ apps = { feishu: { [APP_ID]: SECRET }, lark: {} }, route
     }
     if (!tokens.has(call.auth.replace(/^Bearer /, ''))) return reply(400, { code: 99991663, msg: 'Invalid access token for authorization.' });
     if (key === 'GET /open-apis/bot/v3/info') return reply(200, { code: 0, msg: 'ok', bot: { activate_status: 2, app_name: 'Acme Team', open_id: BOT } });
+    // Off unless a test gives it: the app has no permission for names alone.
+    if (key === 'POST /open-apis/contact/v3/users/basic_batch') return reply(400, { code: 99991672, msg: 'Access denied. One of the following scopes is required: [contact:user.basic_profile:readonly]' });
     if (/^GET \/open-apis\/contact\/v3\/users\//.test(key)) {
       const id = decodeURIComponent(call.path.split('/').pop());
       return reply(200, { code: 0, data: { user: { open_id: id, name: id === MAY ? 'May' : 'Kada Liao' } } });
@@ -569,6 +571,27 @@ test('groups: mentions decide, the group name is looked up; no contact permissio
   assert.equal(platform.of('GET', /^\/open-apis\/im\/v1\/chats\//).length, 1, 'the group name is cached');
   assert.equal(h.logs.filter((l) => /contact:user\.base:readonly/.test(l)).length, 1);
   await h.c.stop();
+});
+
+test('names: the names-only lookup comes first, the contact lookup only where it gives none; a stand-in is marked', async () => {
+  const platform = fakePlatform({ routes: { 'POST /open-apis/contact/v3/users/basic_batch': (call) => reply(200, { code: 0, data: { users: call.body.user_ids[0] === KADA ? [{ user_id: KADA, name: 'Kada' }] : [] } }) } });
+  const h = harness({ platform });
+  await online(h);
+  h.last().push(eventFrame(receive({ text: 'hi' })));
+  await flush(30);
+  assert.deepEqual([h.messages[0].userName, h.messages[0].unnamed], ['Kada', undefined]);
+  const [asked] = platform.of('POST', '/open-apis/contact/v3/users/basic_batch');
+  assert.deepEqual([asked.search, asked.body], ['?user_id_type=open_id', { user_ids: [KADA] }]);
+  assert.equal(platform.of('GET', /^\/open-apis\/contact\/v3\/users\//).length, 0);
+  await h.c.stop();
+  // Neither may be asked: a stand-in, marked as one; the names-only lookup is not tried again for each person.
+  const none = harness({ platform: fakePlatform({ routes: { 'GET /open-apis/contact/v3/users/*': () => reply(400, { code: 41050, msg: 'no user authority error' }) } }) });
+  await online(none);
+  none.last().push(eventFrame(receive({ text: 'hi' })));
+  none.last().push(eventFrame(receive({ text: 'and I', from: MAY })));
+  await flush(30);
+  assert.deepEqual(none.messages.map((m) => [m.userName, m.unnamed]), [[`user ${KADA.slice(-6)}`, true], [`user ${MAY.slice(-6)}`, true]]);
+  await none.c.stop();
 });
 
 test('a slow name lookup does not hold messages up, and messages keep their order', async () => {

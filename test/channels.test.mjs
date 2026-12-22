@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import {
   CODE_TTL_MS,
   PRIVATE_TEXT,
-  askNoticeText,
   channelEntry,
   channelIssue,
   contextText,
@@ -21,6 +20,7 @@ import {
   splitText,
   toPlainText,
 } from '../lib/channels.mjs';
+import { askNoticeText } from '../lib/asks.mjs';
 import { catalog } from '../lib/apps.mjs';
 
 const TOKEN = '123456789:AAHsecret-telegram-token-value_xyz';
@@ -1015,7 +1015,7 @@ test('a chat hears a tool waiting for approval in the bot\'s language, and that 
     askNoticeText({ name: 'Forge', handle: 'forge' }, questions, { approval }),
     'Forge (@forge) is waiting for your approval in DeepSeek Harness:\n\nWrite SKILL.md outside the workspace\n\nAllow or reject it in DeepSeek Harness (the Bots panel has it too); a reply here does not count.',
   );
-  // Without text by language, the question's own; a question is unchanged.
+  // Without text by language, the question's own; a question is answered in the chat.
   assert.match(askNoticeText({ name: 'Builder 开发', handle: 'builder' }, [{ id: 'c1', question: 'Run the tool "bash"' }], { approval: { tool: 'bash' } }), /等你批准：\n\nRun the tool "bash"\n/);
-  assert.match(askNoticeText({ name: 'Forge', handle: 'forge' }, [{ id: 'db', question: 'Which database?' }]), /^Forge \(@forge\) is waiting for your answer/);
+  assert.match(askNoticeText({ name: 'Forge', handle: 'forge' }, [{ id: 'db', question: 'Which database?' }]), /^Forge \(@forge\) asks you:\n\nWhich database\?\n\nReply with your answer\.$/);
 });
