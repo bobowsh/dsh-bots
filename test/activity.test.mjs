@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { clipLine, createActivity, scrub, summarizeCall } = await import('../lib/activity.mjs');
+const { MAX_STEPS, clipLine, createActivity, scrub, summarizeCall } = await import('../lib/activity.mjs');
 
 test('a tool call reads as what it works on: a command, a file, a search, a page, the bot work goes to', () => {
   assert.deepEqual(summarizeCall('bash', JSON.stringify({ command: 'cd app\nnpm test -- --watch=false' })), { tool: 'bash', detail: 'cd app' });
@@ -75,4 +75,103 @@ test('activity follows a turn: thinking, a tool with its summary, thinking again
   assert.deepEqual(a.get('s2'), { kind: 'tool', tool: 'bot_send_message', detail: '@forge', startedAt: 12000, stepAt: 12000, steps: 1 });
   a.clear('s2');
   assert.equal(a.get('s2'), undefined);
+});
+
+test('trace records stages, rapid consecutive calls, parallel tools, duplicates, redaction, cap, isolation, and turn cleanup', () => {
+  let now = 1000;
+  const secrets = ['SUPER_SECRET_CHANNEL_TOKEN'];
+  const a = createActivity({ now: () => now, secrets: () => secrets, maxSteps: 6 });
+  const ev = (sid, type, data = {}) => a.note(sid, { type, data });
+
+  assert.equal(a.trace('s1'), undefined);
+  assert.equal(MAX_STEPS, 100);
+
+  // Start turn + step/start merge into one thinking entry instead of duplicating.
+  ev('s1', 'turn/start', { turn: 1 });
+  now = 1100;
+  ev('s1', 'step/start', { turn: 1, step: 1 });
+  assert.equal(a.trace('s1').items.length, 1);
+  assert.deepEqual(a.trace('s1').items[0], { id: 's1', kind: 'thinking', step: 1, startedAt: 1000 });
+
+  // Rapid consecutive calls at the exact same timestamp keep distinct IDs and order, with secrets scrubbed.
+  now = 2500;
+  ev('s1', 'tool/call', { callId: 'c1', name: 'bash', arguments: JSON.stringify({ command: 'API_KEY=sk-12345678901234567890 echo SUPER_SECRET_CHANNEL_TOKEN' }) });
+  // Duplicate assistant/message carrying reasoning + the same tool call: reasoning is never kept, call is not duplicated.
+  ev('s1', 'assistant/message', {
+    message: {
+      content: [
+        { type: 'thinking', thinking: 'INTERNAL CHAIN OF THOUGHT MUST STAY PRIVATE' },
+        { type: 'tool-call', id: 'c1', name: 'bash', argsRaw: '{"command":"API_KEY=sk-12345678901234567890 echo SUPER_SECRET_CHANNEL_TOKEN"}' },
+      ],
+    },
+  });
+  ev('s1', 'tool/result', { message: { toolCallId: 'c1', content: [{ type: 'text', text: 'RAW TOOL RESULT SECRET' }] } });
+  // Late duplicate assistant/message for already-finished c1 must not re-add it.
+  ev('s1', 'assistant/message', { message: { content: [{ type: 'tool-call', id: 'c1', name: 'bash', argsRaw: '{"command":"npm test"}' }] } });
+
+  const afterC1 = a.trace('s1');
+  const serialized = JSON.stringify(afterC1);
+  assert.doesNotMatch(serialized, /INTERNAL CHAIN OF THOUGHT/);
+  assert.doesNotMatch(serialized, /RAW TOOL RESULT SECRET/);
+  assert.doesNotMatch(serialized, /sk-1234567890/);
+  assert.doesNotMatch(serialized, /SUPER_SECRET_CHANNEL_TOKEN/);
+  assert.equal(afterC1.items.filter((x) => x.kind === 'tool').length, 1);
+  assert.deepEqual(afterC1.items[0], { id: 's1', kind: 'thinking', step: 1, startedAt: 1000, endedAt: 2500 });
+  assert.deepEqual(afterC1.items[1], { id: 's2', kind: 'tool', tool: 'bash', detail: 'API_KEY=<redacted> echo <token>', step: 1, startedAt: 2500, endedAt: 2500 });
+  assert.equal(afterC1.items[2].kind, 'thinking');
+  assert.equal(afterC1.items[2].endedAt, undefined);
+
+  // Parallel tool calls: c3 finishes first while c2 remains running; duplicate tool/result for c3 must not finish c2.
+  now = 4000;
+  ev('s1', 'step/start', { turn: 1, step: 2 });
+  ev('s1', 'tool/call', { callId: 'c2', name: 'read', arguments: JSON.stringify({ path: '/repo/index.js' }) });
+  now = 4200;
+  ev('s1', 'tool/call', { callId: 'c3', name: 'web_search', arguments: JSON.stringify({ query: 'dsh bots' }) });
+  now = 5000;
+  ev('s1', 'tool/result', { message: { toolCallId: 'c3' } });
+  // Duplicate result for c3: ignored, c2 stays running.
+  assert.equal(ev('s1', 'tool/result', { message: { toolCallId: 'c3' } }), false);
+  const midParallel = a.trace('s1');
+  const c2Item = midParallel.items.find((x) => x.tool === 'read');
+  const c3Item = midParallel.items.find((x) => x.tool === 'web_search');
+  assert.equal(c2Item.endedAt, undefined, 'c2 is still running');
+  assert.deepEqual([c3Item.startedAt, c3Item.endedAt], [4200, 5000]);
+  assert.equal(a.get('s1').detail, 'index.js', 'live activity falls back to the still-running call');
+
+  // Session isolation: s2 runs independently and mutating a snapshot does not corrupt internal state.
+  now = 5500;
+  ev('s2', 'turn/start', { turn: 1 });
+  ev('s2', 'tool/call', { callId: 'x1', name: 'edit', arguments: JSON.stringify({ path: '/repo/client.js' }) });
+  const snap2 = a.trace('s2');
+  snap2.items[0].detail = 'MUTATED';
+  assert.equal(a.trace('s2').items[0].detail, undefined);
+  assert.equal(a.trace('s2').items[1].detail, 'client.js');
+
+  // Bounded cap (maxSteps = 6): oldest completed entries are evicted while running c2 is kept.
+  now = 6000;
+  ev('s1', 'tool/call', { callId: 'c4', name: 'grep', arguments: JSON.stringify({ pattern: 'WorkingRow' }) });
+  ev('s1', 'tool/result', { message: { toolCallId: 'c4' } });
+  ev('s1', 'tool/call', { callId: 'c5', name: 'write', arguments: JSON.stringify({ path: '/repo/notes.md' }) });
+  ev('s1', 'tool/result', { message: { toolCallId: 'c5' } });
+  const capped = a.trace('s1');
+  assert.equal(capped.items.length, 6);
+  assert.equal(capped.truncated, true);
+  assert.ok(capped.dropped >= 1);
+  assert.ok(capped.items.some((x) => x.tool === 'read' && x.endedAt === undefined), 'active parallel call is never evicted before completed ones');
+
+  // Finish c2 -> writing -> turn/end clears s1 without affecting s2.
+  now = 7000;
+  ev('s1', 'tool/result', { message: { toolCallId: 'c2' } });
+  now = 8000;
+  ev('s1', 'step/start', { turn: 1, step: 3 });
+  ev('s1', 'assistant/message', { message: { content: [{ type: 'text', text: 'Done.' }] } });
+  assert.equal(a.trace('s1').items.at(-1).kind, 'writing');
+  ev('s1', 'turn/end', { turn: 1 });
+  assert.equal(a.trace('s1'), undefined);
+  assert.equal(a.get('s1'), undefined);
+  assert.equal(a.trace('s2').items.at(-1).detail, 'client.js', 's2 stays intact');
+
+  // clear() also removes trace.
+  a.clear('s2');
+  assert.equal(a.trace('s2'), undefined);
 });

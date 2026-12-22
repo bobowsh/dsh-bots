@@ -6571,9 +6571,15 @@ test('live words: each kind of tool reads as what it does, in English and Chines
   const { en, zh } = seen.locale.dict;
   const acts = Object.keys(en).filter((k) => k.startsWith('act_'));
   assert.ok(acts.length >= 30);
-  for (const k of [...acts, 'workingPlain', 'liveTotal', 'elapsedS', 'elapsedM', 'elapsedH', 'avatarDrawing', 'setChat', 'setBotMessages', 'botMessages_line', 'botMessages_short', 'botMessages_full', 'setBotMessagesHint_line', 'setBotMessagesHint_short', 'setBotMessagesHint_full']) {
+  for (const k of [...acts, 'workingPlain', 'liveTotal', 'liveStepsShow', 'liveStepsHide', 'liveStepsEmpty', 'liveStepsEnded', 'liveStepsFailed', 'liveStepsTruncated', 'elapsedSubS', 'elapsedS', 'elapsedM', 'elapsedH', 'avatarDrawing', 'setChat', 'setBotMessages', 'botMessages_line', 'botMessages_short', 'botMessages_full', 'setBotMessagesHint_line', 'setBotMessagesHint_short', 'setBotMessagesHint_full']) {
     assert.ok(zh[k] && zh[k] !== en[k], `zh ${k}`);
     if (/\{detail\}/.test(en[k])) assert.match(zh[k], /\{detail\}/, `zh ${k} keeps the detail`);
+  }
+  const enLocale = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8'));
+  const zhLocale = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8'));
+  for (const k of ['liveStepsShow', 'liveStepsHide', 'liveStepsEmpty', 'liveStepsEnded', 'liveStepsFailed', 'liveStepsTruncated', 'elapsedSubS']) {
+    assert.equal(enLocale[k], en[k], `locale/en.json ${k}`);
+    assert.equal(zhLocale[k], zh[k], `locale/zh.json ${k}`);
   }
   // Every kind of tool the client names has its words.
   for (const id of ['run', 'read', 'edit', 'write', 'find', 'search', 'fetch', 'helper', 'skill', 'memory', 'recall']) assert.ok(en[`act_${id}`] && en[`act_${id}_bare`], id);

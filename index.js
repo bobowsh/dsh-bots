@@ -4033,6 +4033,7 @@ export function apply(ctx, config, deps = {}) {
     const wasOpen = !t.ended;
     const next = tickets.end(t.id, { by, outcome, ...(error ? { error } : {}) });
     if (next.sessionId) {
+      activity.clear(next.sessionId);
       try {
         agents()?.get?.(next.sessionId)?.cancel?.(by === 'user' ? { kind: 'user' } : { kind: 'hook', reason: `bots: task ${t.id} ${outcome === 'done' ? 'closed' : outcome}` });
       } catch {
@@ -7705,6 +7706,84 @@ export function apply(ctx, config, deps = {}) {
     for (const b of store.list()) bots[b.id] = { status: botStatus(b), ...liveOf(b) };
     return { ok: true, at: nowMs(), bots, taskActivity: taskActivity(), answering: answeringThreads() };
   }
+  /**
+   * GET /activity/steps: on-demand observable steps of the current running turn for one bot's home,
+   * one open task, or one active panel thread. Validates target and session ownership; arbitrary
+   * non-Bots sessions cannot be queried, and ended or idle targets return `{active: false, items: []}`.
+   */
+  function activityStepsView(url) {
+    const q = url?.searchParams;
+    const botId = (q?.get('bot') ?? '').trim();
+    const ticketId = (q?.get('ticket') ?? '').trim();
+    const topicId = (q?.get('topic') ?? '').trim();
+    const sessionParam = (q?.get('session') ?? '').trim();
+    if (!botId && !ticketId && !topicId) return { ok: false, reason: 'specify a bot, task or thread' };
+    if (ticketId && topicId) return { ok: false, reason: 'specify either a task or a thread' };
+    let sessionId = '';
+    if (ticketId) {
+      const t = tickets.get(ticketId);
+      if (!t) return { ok: false, reason: 'no such task' };
+      if (botId) {
+        const b = store.get(botId);
+        if (!b) return { ok: false, reason: 'no such bot' };
+        if (t.botId !== b.id) return { ok: false, reason: 'that task does not belong to this bot' };
+      }
+      if (!store.get(t.botId)) return { ok: false, reason: 'no such bot' };
+      if (t.ended || t.archivedAt || !t.sessionId) {
+        if (sessionParam && sessionParam !== (t.sessionId ?? '')) return { ok: false, reason: 'that session does not belong to this task' };
+        return { ok: true, at: nowMs(), active: false, items: [] };
+      }
+      const owner = ticketOf(t.sessionId);
+      if (!owner || owner.id !== t.id) return { ok: false, reason: 'that session does not belong to this task' };
+      sessionId = t.sessionId;
+    } else if (topicId) {
+      let bot = null;
+      if (botId) {
+        bot = store.get(botId);
+        if (!bot) return { ok: false, reason: 'no such bot' };
+      }
+      const m = store.message(topicId);
+      const matches = discussions.list().filter((x) => x.rootId === topicId);
+      if (!bot && matches.length > 1) return { ok: false, reason: 'specify a bot for this thread' };
+      const d = bot ? matches.find((x) => x.botId === bot.id) : matches[0];
+      if (!d && !m) return { ok: false, reason: 'no such thread' };
+      if (bot) {
+        if (!d && matches.length > 0) return { ok: false, reason: 'that thread does not belong to this bot' };
+        if (!d && m && !inChat(m, bot.id)) return { ok: false, reason: 'that thread does not belong to this bot' };
+      } else if (d && !store.get(d.botId)) {
+        return { ok: false, reason: 'no such bot' };
+      }
+      if (!d || d.archivedAt || !d.sessionId) {
+        if (sessionParam && sessionParam !== (d?.sessionId ?? '')) return { ok: false, reason: 'that session does not belong to this thread' };
+        return { ok: true, at: nowMs(), active: false, items: [] };
+      }
+      const owner = discussions.bySession(d.sessionId);
+      if (!owner || owner.key !== d.key || (bot && owner.botId !== bot.id)) return { ok: false, reason: 'that session does not belong to this thread' };
+      sessionId = d.sessionId;
+    } else {
+      const b = store.get(botId);
+      if (!b) return { ok: false, reason: 'no such bot' };
+      if (!b.sessionId) {
+        if (sessionParam) return { ok: false, reason: 'that session does not belong to this bot' };
+        return { ok: true, at: nowMs(), active: false, items: [] };
+      }
+      const owner = store.bySession(b.sessionId);
+      if (!owner || owner.id !== b.id) return { ok: false, reason: 'that session does not belong to this bot' };
+      sessionId = b.sessionId;
+    }
+    if (sessionParam && sessionParam !== sessionId) return { ok: false, reason: 'that session does not belong to this target' };
+    const trace = activity.trace(sessionId);
+    if (!trace) return { ok: true, at: nowMs(), active: false, items: [] };
+    const { items, truncated, dropped, ...current } = trace;
+    return {
+      ok: true,
+      at: nowMs(),
+      active: true,
+      activity: current,
+      items,
+      ...(truncated ? { truncated: true, dropped } : {}),
+    };
+  }
   /** The panel threads a bot is answering in now, by bot: `{botId: [rootId, …]}` (the phone's chat follows them, Bots 0.24). */
   function answeringThreads() {
     const out = {};
@@ -9190,6 +9269,8 @@ export function apply(ctx, config, deps = {}) {
     usage: { get: (url) => usageReport(url) },
     // The live part of `state`, cheap enough to poll every second or two while bots work.
     activity: { get: () => activityView() },
+    // On-demand observable steps of the current turn when the user expands a working row.
+    'activity/steps': { get: (url) => activityStepsView(url) },
     prices: {
       get: () => pricesView(),
       post: (body) => {

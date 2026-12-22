@@ -16,6 +16,8 @@
 
 Windows 上「运行命令与代码」现在同时覆盖 `bash` 与 `pwsh`；从旧版升级、之前关闭过该能力的 bot 需要重新关闭一次（或手动拒绝 `pwsh`），见[能力](docs/guide.md#充分利用-harness-已有的能力)。
 
+bot 思考或执行工具时，点开聊天、讨论串或任务详情里的实时状态行即可展开查看本轮执行步骤与耗时，见[实时状态](docs/guide.md#任务分派出去的工作各有各的会话)。
+
 bot 分派工作时多带了汇报用的状态（有的模型会把参数全填上），现在会忽略状态、照常派出，见[原理](docs/guide.md#原理)。
 
 The Chinese version is now [README.md](README.md); the English one is [README.en.md](README.en.md).

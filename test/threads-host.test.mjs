@@ -629,3 +629,39 @@ test('0.22: a file handed over in a thread shows in that thread, not in the main
   assert.deepEqual(chat.threads[offer.id].last, { from: forge.id, text: 'tokens.py' });
   env.dispose();
 });
+
+test('activity/steps validates thread ownership and isolates discussion turns from the bot home and other bots', async () => {
+  const env = await forgeChat();
+  const { api, h, forge, offer } = env;
+  const atlas = api.store.primary();
+  const r = await sendPanel(api, forge, '查一下部署状态', offer.id);
+  const dSid = r.sessionId;
+  const ev = (sessionId, type, data = {}) => h.emit('session/event', { id: sessionId }, { type, data });
+
+  // Run activity in the discussion session only.
+  ev(dSid, 'turn/start', { turn: 1 });
+  ev(dSid, 'step/start', { turn: 1, step: 1 });
+  ev(dSid, 'tool/call', { callId: 'dc1', name: 'web_search', arguments: JSON.stringify({ query: 'deploy health' }) });
+
+  // Valid owner query returns the thread's steps.
+  const ok = await api.request('GET', `/__dsh_bots/activity/steps?bot=${forge.id}&topic=${offer.id}`);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.active, true);
+  assert.equal(ok.activity.detail, 'deploy health');
+  assert.equal(ok.items.at(-1).detail, 'deploy health');
+
+  // Forge's home session stays inactive (isolated from its thread fork).
+  const home = await api.request('GET', `/__dsh_bots/activity/steps?bot=${forge.id}`);
+  assert.deepEqual([home.ok, home.active, home.items], [true, false, []]);
+
+  // Another bot or mismatched session cannot read Forge's thread.
+  assert.equal((await api.request('GET', `/__dsh_bots/activity/steps?bot=${atlas.id}&topic=${offer.id}`)).ok, false);
+  assert.equal((await api.request('GET', `/__dsh_bots/activity/steps?bot=${forge.id}&topic=${offer.id}&session=${forge.sessionId}`)).ok, false);
+  assert.equal((await api.request('GET', `/__dsh_bots/activity/steps?bot=${forge.id}&topic=punknown99`)).ok, false);
+
+  // Ending the thread turn (or Agent idle) clears its steps.
+  h.emit('agent/status', { agent: { session: { id: dSid } }, status: 'idle' });
+  const ended = await api.request('GET', `/__dsh_bots/activity/steps?bot=${forge.id}&topic=${offer.id}`);
+  assert.deepEqual([ended.ok, ended.active, ended.items], [true, false, []]);
+  env.dispose();
+});

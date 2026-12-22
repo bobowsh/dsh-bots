@@ -54,6 +54,7 @@ itself ([Abilities and tool limits](#abilities-and-tool-limits)).
 |---|---|---|---|
 | GET | `state` | – | `State` |
 | GET | `activity` | – | `{ ok, at, bots: { [botId]: { status, activity?, avatarPending? } }, taskActivity, answering }`: the live part of `state`, cheap to poll; the panel polls it every 1.5 s while anything runs. `answering` (Bots 0.24): `{ [botId]: [rootId, …] }`, the panel threads each bot is answering in now, by their first message's id |
+| GET | `activity/steps` | `?bot=<id>` \| `?ticket=<id>[&bot=<id>]` \| `?bot=<id>&topic=<rootId>` (optional `&session=<sessionId>`) | `{ ok: true, at, active: boolean, activity?: Activity, items: ActivityStep[], truncated?: true, dropped?: number }`, or `{ ok: false, reason }`: on-demand observable steps of the current running turn when the user expands a working row, keeping `activity` lightweight. Checks that the bot, task, thread and optional `session` match and belong to Bots; arbitrary non-Bots sessions cannot be read, and idle, ended or archived targets answer `{ ok: true, at, active: false, items: [] }` |
 | GET | `catalog` | – | `Catalog` |
 | GET | `unfurl` | `?url=` | a link preview: `{ ok: true, kind: 'youtube' \| 'x' \| 'x-profile' \| 'page' \| 'image', url, … }` or `{ ok: false, url, reason }`. YouTube: the video id with oEmbed's title and channel; X posts and profiles through the public fxtwitter API; anything else: the page's OpenGraph / Twitter-card meta, `<title>` and icon. Pages are fetched only from public addresses (no loopback, LAN, link-local or cloud metadata, however the address is written: IPv4-mapped and NAT64 IPv6 count as the IPv4 address inside, and only global unicast IPv6 is public; checked on every redirect and again on the address the connection uses; behind a fake-IP proxy, an address in 198.18.0.0/15, only over HTTPS, a plain-HTTP link or redirect being upgraded), with a size and time cap; results are cached in memory |
 
@@ -110,6 +111,14 @@ characters, only for tools the Host knows: a shell command's first line (`bash`,
 Channel tokens and anything shaped or named like a key, token or password are replaced with `<redacted>`; tool
 results are never read. `startedAt`: the turn's start; `stepAt`: the current activity's; `steps`: model calls so far
 in the turn. The panel words it from `tool`, `detail` and its own dictionary.
+
+`ActivityStep` is one entry in `GET activity/steps`'s `items`: `{ id, kind: 'thinking' | 'tool' | 'writing', tool?,
+detail?, step, startedAt, endedAt? }`. Entries without `endedAt` are still running (parallel tool calls stay open until
+each call's result arrives). Tool entries reuse the same scrubbed, clipped `tool` and `detail` summaries as `Activity`;
+tool return contents and internal model reasoning text are never stored or returned. Steps live in memory for the
+current running turn only (capped at the latest 100 entries per Session; when older completed entries are evicted,
+`truncated: true` and `dropped` report how many were omitted) and are cleared when the turn ends, the Agent goes idle,
+the task stops or closes, or the Session is rotated, archived or removed.
 
 ```ts
 Catalog = {

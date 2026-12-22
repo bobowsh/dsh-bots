@@ -993,6 +993,28 @@ a.dshb-lc:hover{border-color:${C.border};background:${C.layer2}}
 .dshb-liveline-words{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshb-liveline .dshb-act-code{background:none;padding:0}
 .dshb-live-time{color:${C.faint};font-variant-numeric:tabular-nums;white-space:nowrap}
+.dshb-working{display:flex;flex-direction:column;min-width:0;padding:6px 0 2px}
+.dshb-card .dshb-working{padding:2px 0}
+.dshb-workhead{display:flex;align-items:center;gap:10px;width:calc(100% + 12px);min-width:0;padding:4px 6px;margin:0 -6px;border:none;border-radius:8px;background:transparent;color:inherit;font:inherit;text-align:left}
+button.dshb-workhead{cursor:pointer;transition:background .12s}
+button.dshb-workhead:hover{background:${C.hover}}
+button.dshb-workhead:focus-visible{outline:2px solid ${C.label};outline-offset:1px}
+.dshb-workchev{flex:none;display:inline-flex;align-items:center;justify-content:center;color:${C.faint};transition:transform .15s,color .12s}
+button.dshb-workhead:hover .dshb-workchev{color:${C.muted}}
+.dshb-workchev[data-open=true]{transform:rotate(0deg)}
+.dshb-workchev[data-open=false]{transform:rotate(-90deg)}
+.dshb-worksteps{margin:6px 0 4px 40px;padding:6px 0;border:1px solid ${C.border1};border-radius:10px;background:${C.layer1};max-height:240px;overflow-y:auto;scrollbar-width:thin}
+.dshb-card .dshb-worksteps{background:${C.layer2};margin:6px 0 2px 40px}
+.dshb-workstep{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 10px;font-size:${SMALL};line-height:1.4;color:${C.muted}}
+.dshb-workstep[data-state=running]{color:${C.primary}}
+.dshb-workstep-mark{width:14px;flex:none;display:inline-flex;align-items:center;justify-content:center}
+.dshb-workstep-dot{width:5px;height:5px;border-radius:50%;background:${C.faint};opacity:.65}
+.dshb-workstep-body{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dshb-workstep-body .dshb-act-code{font-size:.88em}
+.dshb-workstep-time{flex:none;margin-left:auto;padding-left:8px;font-size:${TINY};color:${C.faint};font-variant-numeric:tabular-nums;white-space:nowrap}
+.dshb-workstep[data-state=running] .dshb-workstep-time{color:${C.ok};font-weight:550}
+.dshb-worknote{padding:6px 10px;font-size:${TINY};color:${C.faint}}
+.dshb-worknote-head{padding:4px 10px 6px;border-bottom:1px solid ${C.border1};margin-bottom:4px;font-size:${TINY};color:${C.faint}}
 .dshb-dots{display:inline-flex;gap:3px;align-items:center;flex:none;align-self:center}
 .dshb-dots i{width:4px;height:4px;border-radius:50%;background:${C.faint};animation:dshb-blink 1.2s infinite}
 .dshb-dots i:nth-child(2){animation-delay:.2s}
@@ -3858,7 +3880,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const workspaceDraft = useRef(null);
       const outputs = useWorkspace(env, [...index.main].reverse(), bot.sessionId, workspaceDraft, 'chat');
       // A thread answering now, or work the bot handed itself: the chat shows the bot at work at its end, where the answer will be.
-      const answering = !running && [...index.roots.values()].some((r) => threadFacts(r).answering);
+      const answeringRoot = !running ? ([...index.roots.entries()].find(([, r]) => threadFacts(r).answering)?.[0] ?? '') : '';
+      const answering = Boolean(answeringRoot);
       let ownWork = null;
       // The message that handed the bot this work (its task's conversation is the one the chat shows).
       let ownWorkMsg = null;
@@ -4168,7 +4191,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   empty: null,
                 })
               : null,
-            facts.running ? h('div', { 'data-dsh-bots-thread-working': rootId, style: { fontSize: TINY, color: C.label, padding: '6px 0 0 40px' } }, t('threadRunning')) : null,
+            facts.answering
+              ? h('div', { 'data-dsh-bots-thread-working': rootId, style: { paddingTop: 2 } }, h(WorkingRow, { t, bot, a: null, attr: `thread:${rootId}`, target: { bot: bot.id, topic: rootId } }))
+              : facts.running
+                ? h('div', { 'data-dsh-bots-thread-working': rootId, style: { fontSize: TINY, color: C.label, padding: '6px 0 0 40px' } }, t('threadRunning'))
+                : null,
           ),
         ),
         h(
@@ -4438,51 +4465,224 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         h('span', { className: 'dshb-live-time' }, `· ${time}`),
       );
     }
+    /** Build the on-demand route for one working target's current-turn steps, or ''. */
+    function activityStepsPath(target) {
+      if (!target || typeof target !== 'object') return '';
+      const q = new URLSearchParams();
+      if (target.ticket) q.set('ticket', target.ticket);
+      if (target.bot) q.set('bot', target.bot);
+      if (target.topic) q.set('topic', target.topic);
+      return q.toString() ? `activity/steps?${q.toString()}` : '';
+    }
+    /** Duration of one step in the expanded trace: ticking while running, `<1s` for sub-second completed steps. */
+    function fmtStepDuration(t, item, now) {
+      const start = Number(item?.startedAt) || now;
+      if (item?.endedAt === undefined || item?.endedAt === null) return fmtElapsed(t, now - start);
+      const ms = Math.max(0, (Number(item.endedAt) || start) - start);
+      return ms < 1000 ? t('elapsedSubS') : fmtElapsed(t, ms);
+    }
     /**
-     * The working row of a chat or a task: the bot, what it does now (ticking), then the step and
-     * the turn's time so far. Without an activity yet (an older Host, the first poll) it says the bot works.
-     * Given `onToggle` it is the button that unfolds the run behind it (issue #93), its words unchanged.
+     * The working row of a chat, thread or task: the bot, what it does now (ticking), then the step and
+     * the turn's time so far. With `target`, clicking expands the current turn's observable steps in place
+     * and keeps them updated until collapsed, switched away, or the turn ends.
      */
-    function WorkingRow({ t, bot, a, attr, onToggle = null, open = false, live = true }) {
-      useTick(live && Boolean(a));
+    function WorkingRow({ t, bot, a, attr, target, onToggle = null, expanded = false, live = true }) {
+      useTick(true);
+      const path = activityStepsPath(target);
+      const targetKey = path ? `${target.ticket ?? ''}:${target.bot ?? ''}:${target.topic ?? ''}:${target.session ?? ''}` : '';
+      const [openKey, setOpenKey] = useState('');
+      const open = Boolean(path) && openKey === targetKey;
+      const [traceState, setTraceState] = useState({ key: '', turn: 0, data: null, loading: false, error: false });
+      const reqRef = useRef(0);
+      const inflightRef = useRef(false);
+      const timerRef = useRef(null);
+      const stepsBoxRef = useRef(null);
+      const stepsPinnedRef = useRef(true);
+      const propTurn = Number(a?.startedAt) || 0;
+      const sameTarget = traceState.key === targetKey;
+      const sameTurn = !propTurn || !traceState.turn || traceState.turn === propTurn;
+      const trace = sameTarget && sameTurn ? traceState.data : null;
+      const loading = sameTarget && sameTurn ? traceState.loading : open;
+      const error = sameTarget && sameTurn ? traceState.error : false;
+      const fetchSteps = (initial) => {
+        if (!path || (!initial && inflightRef.current)) return;
+        const seq = reqRef.current;
+        inflightRef.current = true;
+        if (initial) {
+          setTraceState((prev) =>
+            prev.key === targetKey && prev.data && (!propTurn || !prev.turn || prev.turn === propTurn)
+              ? { ...prev, loading: true, error: false }
+              : { key: targetKey, turn: propTurn, data: null, loading: true, error: false },
+          );
+        }
+        Promise.resolve()
+          .then(() => getJson(path))
+          .then((r) => {
+            if (seq !== reqRef.current) return;
+            if (r && r.ok === true) {
+              if (Number.isFinite(r.at)) store.skew = r.at - Date.now();
+              const turn = propTurn || Number(r.activity?.startedAt) || 0;
+              setTraceState({ key: targetKey, turn, data: r, loading: false, error: false });
+              if (r.active === false) void refreshLive();
+            } else {
+              setTraceState((prev) => (prev.key === targetKey && prev.data ? { ...prev, loading: false } : { key: targetKey, turn: propTurn, data: null, loading: false, error: true }));
+            }
+          })
+          .catch(() => {
+            if (seq !== reqRef.current) return;
+            setTraceState((prev) => (prev.key === targetKey && prev.data ? { ...prev, loading: false } : { key: targetKey, turn: propTurn, data: null, loading: false, error: true }));
+          })
+          .then(() => {
+            if (seq === reqRef.current) inflightRef.current = false;
+          });
+      };
+      useEffect(() => {
+        reqRef.current += 1;
+        inflightRef.current = false;
+        if (timerRef.current) {
+          clearInterval(timerRef.current);
+          timerRef.current = null;
+        }
+        if (!open || !path) {
+          setTraceState((prev) => (prev.data || prev.loading || prev.error ? { key: '', turn: 0, data: null, loading: false, error: false } : prev));
+          return undefined;
+        }
+        stepsPinnedRef.current = true;
+        fetchSteps(true);
+        try {
+          timerRef.current = setInterval(() => {
+            if (visible()) fetchSteps(false);
+          }, LIVE_POLL_MS);
+          timerRef.current?.unref?.();
+        } catch {
+          timerRef.current = null;
+        }
+        return () => {
+          reqRef.current += 1;
+          inflightRef.current = false;
+          if (timerRef.current) {
+            clearInterval(timerRef.current);
+            timerRef.current = null;
+          }
+        };
+      }, [open, path, targetKey, propTurn]);
+      const liveTick = a ? `${Number(a.stepAt) || 0}:${Number(a.steps) || 0}:${a.kind ?? ''}:${a.tool ?? ''}` : '';
+      const lastLiveTick = useRef(liveTick);
+      useEffect(() => {
+        if (lastLiveTick.current === liveTick) return;
+        lastLiveTick.current = liveTick;
+        if (open && path) fetchSteps(false);
+      }, [open, path, targetKey, liveTick]);
+      const items = Array.isArray(trace?.items) ? trace.items : [];
+      const lastItem = items[items.length - 1];
+      useEffect(() => {
+        const el = stepsBoxRef.current;
+        if (open && el && stepsPinnedRef.current) el.scrollTop = el.scrollHeight;
+      }, [open, items.length, lastItem?.id, lastItem?.endedAt]);
+
       const now = hostNow();
+      const shown = a ?? (trace?.active && trace.activity && typeof trace.activity === 'object' ? trace.activity : null);
       const name = bot ? bot.name || `@${bot.handle}` : '';
-      const inner = [
-        h('div', { key: 'face', style: { width: 30, flex: 'none', display: 'flex', justifyContent: 'center' } }, bot ? h(Avatar, { avatar: bot.avatar, name, size: 24, working: live }) : null),
+      const headerBody = [
+        h('div', { key: 'av', style: { width: 30, flex: 'none', display: 'flex', justifyContent: 'center' } }, bot ? h(Avatar, { avatar: bot.avatar, name, size: 24, working: true }) : null),
         h(
           'div',
-          { key: 'words', style: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: 1, fontSize: SMALL } },
+          { key: 'info', style: { display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0, flex: 1, fontSize: SMALL } },
           name ? h('span', { style: { fontWeight: 650, color: C.primary, flex: 'none' } }, name) : null,
-          a
+          shown
             ? h(
                 'span',
                 { className: 'dshb-live', 'data-dsh-bots-live': 'working', style: { color: C.primary, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                h(ActivityWords, { t, a }),
-                h('span', { className: 'dshb-live-time' }, ` · ${fmtElapsed(t, now - (Number(a.stepAt) || now))}`),
+                h(ActivityWords, { t, a: shown }),
+                h('span', { className: 'dshb-live-time' }, ` · ${fmtElapsed(t, now - (Number(shown.stepAt) || now))}`),
               )
             : h('span', { style: { color: C.muted } }, t('workingPlain')),
           live ? h('span', { className: 'dshb-dots', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')) : null,
           // The step and the turn's time, once they say more than the current activity's time does.
-          a && (Number(a.steps) > 1 || (Number(a.stepAt) || 0) - (Number(a.startedAt) || 0) > 2000)
-            ? h('span', { 'data-dsh-bots-live-total': true, style: { marginLeft: 'auto', paddingLeft: 12, flex: 'none', color: C.faint, fontSize: TINY, fontVariantNumeric: 'tabular-nums' } }, t('liveTotal', { n: Math.max(1, Number(a.steps) || 1), time: fmtElapsed(t, now - (Number(a.startedAt) || now)) }))
+          shown && (Number(shown.steps) > 1 || (Number(shown.stepAt) || 0) - (Number(shown.startedAt) || 0) > 2000)
+            ? h('span', { 'data-dsh-bots-live-total': true, style: { marginLeft: 'auto', paddingLeft: 12, flex: 'none', color: C.faint, fontSize: TINY, fontVariantNumeric: 'tabular-nums' } }, t('liveTotal', { n: Math.max(1, Number(shown.steps) || 1), time: fmtElapsed(t, now - (Number(shown.startedAt) || now)) }))
             : null,
         ),
+        path ? h('span', { key: 'chev', className: 'dshb-workchev', 'data-open': open ? 'true' : 'false', 'aria-hidden': 'true' }, Icon.chevron(12)) : null,
       ];
-      if (!onToggle) return h('div', { 'data-dsh-bots-working': attr ?? true, className: 'dshb-fade', style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0 2px', minWidth: 0 } }, inner);
+      // Issue #93 keeps the chat line working: without a `target` the caller owns the unfolded body,
+      // so the row is its own button (`onToggle`) exactly as it was, its words unchanged.
+      if (!path && onToggle) {
+        return h(
+          'button',
+          {
+            type: 'button',
+            'data-dsh-bots-working': attr ?? true,
+            'data-dsh-bots-run-toggle': attr ?? true,
+            'aria-expanded': expanded,
+            title: t(expanded ? 'taskProcessHide' : 'taskProcessShow'),
+            className: 'dshb-fade dshb-runline',
+            onClick: onToggle,
+            style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0 2px', minWidth: 0, width: '100%', border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
+          },
+          ...headerBody,
+          h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', flex: 'none', color: C.faint, transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)),
+        );
+      }
+      const onStepsScroll = (e) => {
+        const el = e.currentTarget;
+        stepsPinnedRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+      };
+      const stepMark = (item) => {
+        if (item.endedAt === undefined || item.endedAt === null) return h(StatusDot, { status: 'running', size: 6 });
+        if (item.kind === 'tool') return h('span', { style: { color: C.ok, display: 'inline-flex' } }, Icon.check(11));
+        return h('span', { className: 'dshb-workstep-dot' });
+      };
       return h(
-        'button',
-        {
-          type: 'button',
-          'data-dsh-bots-working': attr ?? true,
-          'data-dsh-bots-run-toggle': attr ?? true,
-          'aria-expanded': open,
-          title: open ? t('taskProcessHide') : t('taskProcessShow'),
-          className: 'dshb-fade dshb-runline',
-          onClick: onToggle,
-          style: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0 2px', minWidth: 0, width: '100%', border: 'none', background: 'transparent', color: 'inherit', font: 'inherit', textAlign: 'left', cursor: 'pointer' },
-        },
-        inner,
-        h('span', { 'aria-hidden': 'true', style: { display: 'inline-flex', flex: 'none', color: C.faint, transform: open ? 'rotate(180deg)' : 'none', transition: 'transform .12s' } }, Icon.chevron(11)),
+        'div',
+        { 'data-dsh-bots-working': attr ?? true, 'data-expanded': open ? 'true' : undefined, className: 'dshb-fade dshb-working' },
+        path
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'dshb-workhead',
+                'data-dsh-bots-working-toggle': attr ?? true,
+                'aria-expanded': open ? 'true' : 'false',
+                title: t(open ? 'liveStepsHide' : 'liveStepsShow'),
+                onClick: () => setOpenKey((k) => (k === targetKey ? '' : targetKey)),
+              },
+              ...headerBody,
+            )
+          : h('div', { className: 'dshb-workhead' }, ...headerBody),
+        open
+          ? h(
+              'div',
+              { className: 'dshb-worksteps', 'data-dsh-bots-working-steps': attr ?? true, ref: stepsBoxRef, onScroll: onStepsScroll },
+              trace?.truncated && Number(trace.dropped) > 0
+                ? h('div', { className: 'dshb-worknote-head', 'data-dsh-bots-steps-truncated': trace.dropped }, t('liveStepsTruncated', { shown: items.length, dropped: trace.dropped }))
+                : null,
+              loading && !trace
+                ? h('div', { className: 'dshb-worknote', style: { display: 'flex', alignItems: 'center', gap: 6 } }, h('span', { className: 'dshb-spinner' }), t('loading'))
+                : error && !trace
+                  ? h('div', { className: 'dshb-worknote', 'data-dsh-bots-steps-error': true }, t('liveStepsFailed'))
+                  : trace?.active === false
+                    ? h('div', { className: 'dshb-worknote', 'data-dsh-bots-steps-ended': true }, t('liveStepsEnded'))
+                    : items.length === 0
+                      ? h('div', { className: 'dshb-worknote', 'data-dsh-bots-steps-empty': true }, t('liveStepsEmpty'))
+                      : items.map((item) => {
+                          const isRunning = item.endedAt === undefined || item.endedAt === null;
+                          return h(
+                            'div',
+                            {
+                              key: item.id,
+                              className: 'dshb-workstep',
+                              'data-dsh-bots-step': item.id,
+                              'data-kind': item.kind,
+                              'data-state': isRunning ? 'running' : 'done',
+                            },
+                            h('span', { className: 'dshb-workstep-mark', 'aria-hidden': 'true' }, stepMark(item)),
+                            h('span', { className: 'dshb-workstep-body', title: activityLine(t, item) }, h(ActivityWords, { t, a: item })),
+                            h('span', { className: 'dshb-workstep-time' }, fmtStepDuration(t, item, now)),
+                          );
+                        }),
+            )
+          : null,
       );
     }
     /** A working task's stage chip, alive: what its conversation does now and for how long. */
@@ -4615,7 +4815,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             proc?.truncated ? h('div', { style: { fontSize: TINY, color: C.faint } }, t('taskProcessMore', { n: Math.max(0, Number(proc.count) - steps.length) })) : null,
           ));
       const row = live
-        ? h(WorkingRow, { t, bot, a, attr, onToggle: toggle, open, live: true })
+        ? h(WorkingRow, { t, bot, a, attr, onToggle: toggle, expanded: open, live: true })
         : h(
             'button',
             {
@@ -4875,7 +5075,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } },
-          h('div', { style: { flex: 1, minWidth: 0 } }, h(WorkingRow, { t, bot, a: live, attr: id })),
+          h('div', { style: { flex: 1, minWidth: 0 } }, h(WorkingRow, { t, bot, a: live, attr: id, target: { ticket: id, bot: v.botId, session: v.sessionId || '' } })),
           // The process view is the task's own conversation, so it needs one: without a Session
           // there is nothing to unfold.
           !hasSession
@@ -14463,6 +14663,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         working: '{name} is working…',
         workingPlain: 'Working…',
         liveTotal: 'step {n} · {time} so far',
+        liveStepsShow: 'Show this turn’s steps',
+        liveStepsHide: 'Hide this turn’s steps',
+        liveStepsEmpty: 'No steps recorded for this turn yet.',
+        liveStepsEnded: 'This turn has ended.',
+        liveStepsFailed: 'Could not load this turn’s steps.',
+        liveStepsTruncated: 'Showing the latest {shown} steps ({dropped} earlier hidden)',
+        elapsedSubS: '<1s',
         elapsedS: '{s}s',
         elapsedM: '{m}m {s}s',
         elapsedH: '{h}h {m}m',
@@ -16041,6 +16248,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         working: '{name} 正在工作…',
         workingPlain: '工作中…',
         liveTotal: '第 {n} 步 · 已用 {time}',
+        liveStepsShow: '展开本轮执行过程',
+        liveStepsHide: '收起本轮执行过程',
+        liveStepsEmpty: '本轮还没有记录到步骤。',
+        liveStepsEnded: '这一轮已结束。',
+        liveStepsFailed: '暂时无法加载本轮执行过程。',
+        liveStepsTruncated: '仅显示最近 {shown} 条步骤（已省略更早的 {dropped} 条）',
+        elapsedSubS: '<1 秒',
         elapsedS: '{s} 秒',
         elapsedM: '{m} 分 {s} 秒',
         elapsedH: '{h} 小时 {m} 分',

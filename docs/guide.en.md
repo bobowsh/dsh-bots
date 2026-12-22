@@ -364,12 +364,15 @@ for you. You don't open tasks yourself: you ask the dispatcher (or any bot), and
   sets how much of them shows, the same on every device: **One line** (the default: who hands what to whom, its
   stage and time; a click opens the task), **Short** (and the first two lines of the message) or **Full** (the whole
   message, with the task's card). The bot's replies to you read like the main conversation, without a box.
-- **Live status**: while a bot works, its chat says what it is doing right now and for how long ("Running
-  `npm test` · 42s", "Thinking · 8s", then the step and the time since it started), and so do the bot's line in
-  the list, its tasks in **Tasks** and on the task's page, and a hand-off whose task is running ("Searching for
-  “indoor venues” · 12s"). It moves on its own: the panel checks every second or two while something runs. Only the
-  tool and a short, clipped summary of what it works on show (a command's first line, a file's name, the words
-  searched for), with keys and tokens taken out; never what a tool returned.
+- **Live status**: while a bot works, its chat, open thread, and task detail page show what it is doing right now and
+  for how long ("Running `npm test` · 42s", "Thinking · 8s", then the step and the time since it started); click that
+  working row to expand the current turn's execution steps in place—seeing completed stages, active or parallel tool
+  calls, and each step's duration updating live without opening the Harness conversation. The bot's line in the list,
+  its rows in **Tasks**, and any running hand-off update alongside it every second or two. Expanded steps are kept in
+  memory for the current running turn only (capped at the latest 100 entries per session) and cleared once the turn
+  ends, the task stops, or the session changes; only observable stages and the same scrubbed, clipped tool summaries
+  show (a command's first line, a file's name, the words searched for, with keys and tokens taken out)—never tool
+  return contents or raw internal model reasoning.
 - **Progress is looked up before it is told**: a task that shows **Working** is not finished, but its conversation may
   have stopped. When you ask how work is going, or the dispatcher is about to say so itself, it first looks whether
   each task is running right now; for one that stopped without a report, it tells you so and asks its bot for a
