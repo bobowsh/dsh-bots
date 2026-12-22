@@ -7411,6 +7411,7 @@ export function apply(ctx, config, deps = {}) {
         LlmError: llmModule?.LlmError,
         bridge: cliBridge,
         sessions: createCliSessions(join(dir, 'cli-sessions.json'), { now: nowMs }),
+        windows: createCliSessions(join(dir, 'cli-windows.json'), { now: nowMs }),
         folderOf: sessionFolder,
         // Pictures of a conversation: their bytes go to the CLI with the message; an older one is named by its saved file.
         readImage: async (ref) => attachmentStore()?.readImage?.(ref),

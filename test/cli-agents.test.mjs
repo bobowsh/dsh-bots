@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { createToolBridge } from '../lib/cli-bridge.mjs';
-import { acpAllows, acpMode, allowedAbilities, blockText, bridgedTools, chainHash, chainOf, claudeArgs, cliAgent, createCliAdapter, createCliSessions, envFor, failureCode, findBinary, hostPreamble, imageNote, MAX_PROMPT_IMAGES, parseAgyModels, planTurn, renderLog, systemOf } from '../lib/cli-agents.mjs';
+import { acpAllows, acpMode, allowedAbilities, blockText, bridgedTools, chainHash, chainOf, claudeArgs, claudeWindow, cliAgent, createCliAdapter, createCliSessions, envFor, failureCode, findBinary, hostPreamble, imageNote, MAX_PROMPT_IMAGES, parseAgyModels, planTurn, renderLog, systemOf } from '../lib/cli-agents.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'bots-cli-'));
 const text = (t) => [{ type: 'text', text: t }];
@@ -161,6 +161,7 @@ test('small parsers: the model list, a failure in the CLI\'s own words, the prog
   assert.equal(failureCode('Not logged in · Please run /login'), 'AUTH');
   assert.equal(failureCode('Authentication required'), 'AUTH');
   assert.equal(failureCode('Claude usage limit reached. Your limit will reset at 3pm.'), 'QUOTA');
+  assert.equal(failureCode('Prompt is too long'), 'CONTEXT_WINDOW_EXCEEDED');
   assert.equal(failureCode('something else'), 'UNKNOWN');
   const isFile = (p) => p === '/home/k/.local/bin/agy' || p === '/usr/bin/claude';
   assert.equal(findBinary('claude', { env: { PATH: '/bin:/usr/bin' }, home: '/home/k', platform: 'linux', isFile }), '/usr/bin/claude');
@@ -282,7 +283,10 @@ function message(blocks, stop) {
   ev({ type: 'message_stop' });
 }
 async function turn(text) {
-  out({ type: 'system', subtype: 'init' });
+  out({ type: 'system', subtype: 'init', model: 'claude-main' });
+  const window = Number(text.match(/window=(\\d+)/)?.[1]);
+  const modelUsage = window ? { 'claude-side': { contextWindow: 64000 }, 'claude-main': { contextWindow: window } } : undefined;
+  if (text.includes('too-long')) return out({ type: 'result', subtype: 'success', is_error: true, result: 'Prompt is too long', modelUsage: { 'claude-side': { contextWindow: 64000 } } });
   if (text.includes('fail-auth')) return out({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' });
   if (text.includes('use-tool') && server) {
     message([{ text: 'Working. ' }, { id: 'toolu_own', name: 'Bash', input: { command: 'ls' } }, { id: 'toolu_1', name: 'mcp__harness__bot_reply', input: { text: 'hi' } }], 'tool_use');
@@ -294,7 +298,7 @@ async function turn(text) {
   }
   const file = arg('--append-system-prompt-file');
   message([{ text: JSON.stringify({ prompt: text, resume: arg('--resume'), session: arg('--session-id'), model: arg('--model'), effort: arg('--effort'), off: arg('--disallowedTools'), mode: arg('--permission-mode'), tools: arg('--tools'), system: file ? readFileSync(file, 'utf8') : '', cwd: process.cwd(), pictures }) }], 'end_turn');
-  out({ type: 'result', subtype: 'success', is_error: false, result: 'done' });
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'done', modelUsage });
 }
 let buf = '';
 let started = false;
@@ -568,6 +572,49 @@ test('a picture reaches both programs as its bytes, with a message and in a tool
   } finally {
     h.end();
   }
+});
+
+test('the context window is what Claude Code last reported for the model, 1M until it has', async () => {
+  const file = join(tmp(), 'cli-windows.json');
+  const h = setup({ windows: createCliSessions(file) });
+  const windowOf = async (adapter, model, route = 'claude-code') => (await adapter.resolveModel(route, model)).context.contextWindow;
+  const run = (model, t) => step(h.adapter, { provider: 'claude-code', model, messages: [user('m1', t)] });
+  try {
+    for (const m of await h.adapter.listModels('claude-code')) assert.equal(await windowOf(h.adapter, m.id), 1_000_000, m.id);
+    await run('opus', 'window=200000');
+    assert.equal(await windowOf(h.adapter, 'opus'), 200_000, 'the run\'s own model, not the side call\'s');
+    assert.equal(await windowOf(h.adapter, 'sonnet'), 1_000_000, 'other models keep theirs');
+    assert.equal(await windowOf(h.adapter, 'opus', 'antigravity'), 1_000_000, 'another CLI keeps its own');
+    const again = setup({ windows: createCliSessions(file) });
+    assert.equal(await windowOf(again.adapter, 'opus'), 200_000, 'kept over a restart');
+    again.end();
+    await run('opus', 'an older CLI that reports none');
+    assert.equal(await windowOf(h.adapter, 'opus'), 200_000);
+    await run('opus', 'window=1000000');
+    assert.equal(await windowOf(h.adapter, 'opus'), 1_000_000, 'a later report replaces it');
+    await assert.rejects(run('opus', 'too-long'), { code: 'CONTEXT_WINDOW_EXCEEDED' });
+    assert.equal(await windowOf(h.adapter, 'opus'), 1_000_000, 'a failed run with only another model\'s row changes nothing');
+    for (const window of [0, -1, 1.5, '200000', true, null]) {
+      writeFileSync(file, JSON.stringify({ opus: { window } }));
+      const bad = setup({ windows: createCliSessions(file) });
+      assert.equal(await windowOf(bad.adapter, 'opus'), 1_000_000, `a broken file: ${window}`);
+      bad.end();
+    }
+  } finally {
+    h.end();
+  }
+});
+
+test('the window is read from the row of the run\'s model; anything unclear is left out', () => {
+  const side = { contextWindow: 200_000 };
+  const main = { contextWindow: 1_000_000 };
+  assert.equal(claudeWindow({ side, main }, 'main'), 1_000_000);
+  assert.equal(claudeWindow({ side, 'main[1m]': { ...main, canonicalModel: 'main' } }, 'main'), 1_000_000);
+  assert.equal(claudeWindow({ main }, undefined), 1_000_000, 'the only model there is');
+  assert.equal(claudeWindow({ side, main }, 'other'), undefined);
+  assert.equal(claudeWindow({ side }, 'main'), undefined, 'only the model a resumed session was on before');
+  for (const contextWindow of [undefined, 0, -1, 1.5, '200000']) assert.equal(claudeWindow({ main: { contextWindow } }, 'main'), undefined);
+  assert.equal(claudeWindow(undefined, 'main'), undefined);
 });
 
 test('each CLI lists its models: Claude Code by alias, Antigravity from `agy models`', async () => {
