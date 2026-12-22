@@ -6515,7 +6515,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { id: 'done', status: 'done', title: t('needsDone'), empty: t('needsDoneEmpty') },
       ].map((g) => ({ ...g, rows: items.filter((r) => needGroupOf(r) === g.id).sort(byCardNumber) }));
       // A status filter hides the other columns; the folded group stays hidden unless that is the one asked for.
-      const columns = allColumns.filter((g) => !view.status || g.id === view.status);
+      // A status filter hides the other columns; what awaits review shows anyway while that filter is on.
+      const columns = allColumns.filter((g) => !view.status || g.id === view.status || (view.review && g.id === 'review'));
       const stopped = view.status && view.status !== 'stopped' ? [] : items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
       const done = allColumns.find((g) => g.id === 'done');
       const doneCount = done.rows.length;
@@ -6581,7 +6582,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           style: { flex: '1 1 180px', maxWidth: 280, width: 'auto', height: 26, fontSize: SMALL },
         }),
         !view.archived && (view.review || store.state?.needs?.review > 0)
-          ? h('button', { type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-review': true, 'data-active': view.review, 'aria-pressed': view.review, onClick: () => look({ review: !view.review }) }, t('boardReviewOnly'))
+          ? h('button', { type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-review': true, 'data-active': view.review, 'aria-pressed': view.review, onClick: () => look({ review: !view.review, ...(view.review ? {} : { status: '' }) }) }, t('boardReviewOnly'))
           : null,
         filtering || filter
           ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '', review: false })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
@@ -7185,7 +7186,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                             { key: `${r.at}-${i}`, 'data-dsh-bots-need-report': r.ticket ?? i, style: { display: 'flex', flexDirection: 'column', gap: 5 } },
                             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, color: C.muted, flexWrap: 'wrap' } }, h(BotFace, { id: r.botId, size: 16 }), h('span', { style: { fontWeight: 600, color: C.primary } }, botName(t, r.botId)), h('span', { style: { color: C.muted } }, t(`report_${r.status ?? 'progress'}`)), h('span', { title: fmtDate(toMs(r.at)) }, fmtAgo(t, r.at))),
                             h('div', { style: { padding: '8px 12px', borderRadius: '4px 14px 14px 14px', background: C.layer2, border: `1px solid ${C.border1}`, fontSize: FONT, minWidth: 0 } }, h(Clamp, { t, text: str(r.text), lines: 10 })),
-                            h(DeliveredFiles, { t, files: r.files, onPreview: env?.previewHere }),
+                            h(DeliveredFiles, { t, files: r.files, onPreview: outputs.preview }),
                           ),
                         ),
                       ),
