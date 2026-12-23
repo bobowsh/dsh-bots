@@ -1234,6 +1234,158 @@ test('#145: a Host where the plugin cannot load @deepseek-ai/dsh-scope still lis
   env.dispose();
 });
 
+test('#164: with every bot offline (no live Agent), catalog leases the default preset scope so preset toolkits are listed and available', async () => {
+  // Web profile of Harness 0.3: only team/global leftovers are global; files, shell, web, document_* and
+  // the rest mount on the `standard` preset's scope. Fresh after start no bot has a session yet, so there
+  // is no live Agent to read through. Uses this build's real `visible`/`names` API (no `definitions`).
+  const GLOBAL = ['team_task_create', 'team_task_get', 'team_task_list', 'team_task_update'];
+  const PRESET = [
+    'read', 'write', 'edit', 'glob', 'grep', 'read_image', 'working_directory',
+    'pwsh', 'job_list', 'job_output', 'job_kill', 'load_workspace_dependencies',
+    'schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view',
+    'ask_user_question', 'present', 'plugin_manager',
+  ];
+  // Included via `AgentToolRegistry`: `visible(presetKey)` hides them and `restrictable` omits the preset's
+  // own layer, but `ToolLayer.names()` lists them (unscoped `getAll()`) into `names(presetKey).known`.
+  const GATED = ['web_search', 'web_fetch', 'document_render', 'document_convert', 'document_recalculate'];
+  const ALL = [...GLOBAL, ...PRESET, ...GATED];
+  const presetKey = { preset: 'standard' };
+  const acquired = [];
+  let released = 0;
+  const env = boot({
+    services: {
+      agentPresets: {
+        async acquireScope(id) {
+          acquired.push(id);
+          return {
+            key: presetKey,
+            [Symbol.asyncDispose]: async () => {
+              released += 1;
+            },
+          };
+        },
+      },
+    },
+    pre: (h) => {
+      delete h.ctx.tools.definitions;
+      h.ctx.tools.visible = (scope) => {
+        const names = scope === undefined ? GLOBAL : [...GLOBAL, ...PRESET];
+        return new Map(names.map((name) => [name, { name, description: `${name} does work. More detail.` }]));
+      };
+      h.ctx.tools.names = (scope) => {
+        const restrictable = new Set(scope === undefined || scope === presetKey ? GLOBAL : ALL);
+        const known = new Set(scope === undefined ? GLOBAL : ALL);
+        return { restrictable, known };
+      };
+    },
+  });
+  const { h, api } = env;
+  assert.equal(h.agentsById.size, 0, 'cold start: no Agent exists yet');
+  const cat = await api.request('GET', '/__dsh_bots/catalog');
+  assert.deepEqual(cat.tools.map((t) => t.name).sort(), [...ALL].sort());
+  assert.equal(cat.tools.find((t) => t.name === 'read').description, 'read does work.');
+  const available = Object.fromEntries(cat.abilities.map((a) => [a.id, a.available]));
+  assert.deepEqual(available.web, ['web_search', 'web_fetch']);
+  assert.deepEqual(available.office, ['document_render', 'document_convert', 'document_recalculate']);
+  assert.ok(available.files.includes('read') && available.files.includes('write'));
+  assert.ok(available.code.includes('pwsh') && available.code.includes('job_list'));
+  assert.equal(available.schedule.length, 4);
+  assert.deepEqual(available.ask, ['ask_user_question']);
+  assert.deepEqual(available.deliver, ['present']);
+  assert.deepEqual(available.plugins, ['plugin_manager']);
+  // Genuinely absent from this Harness (Images plugin not installed): still empty, marked "not installed".
+  assert.deepEqual(available.images, []);
+  assert.deepEqual(acquired, [undefined], 'leases the default preset');
+  assert.equal(released, 1, 'preset scope lease is released');
+  assert.equal(h.agentsById.size, 0, 'reading the catalog started no Agent');
+  env.dispose();
+});
+
+test('#164: catalog still answers when agentPresets is missing, leasing fails, or releasing throws (and falls back to lease.dispose)', async () => {
+  const make = (agentPresets) =>
+    boot({
+      services: agentPresets ? { agentPresets } : {},
+      pre: (h) => {
+        delete h.ctx.tools.definitions;
+        h.ctx.tools.visible = (scope) =>
+          new Map((scope === undefined ? ['team_task_create'] : ['team_task_create', 'read']).map((name) => [name, { name, description: name }]));
+        h.ctx.tools.names = (scope) => ({ restrictable: new Set(scope === undefined ? ['team_task_create'] : ['team_task_create', 'read']) });
+      },
+    });
+  const noRegistry = make(undefined);
+  const cat1 = await noRegistry.api.request('GET', '/__dsh_bots/catalog');
+  assert.deepEqual(cat1.tools.map((t) => t.name), ['team_task_create']);
+  assert.deepEqual(cat1.abilities.find((a) => a.id === 'web').available, []);
+  noRegistry.dispose();
+
+  const brokenLease = make({
+    async acquireScope() {
+      throw new Error('default preset is broken');
+    },
+  });
+  const cat2 = await brokenLease.api.request('GET', '/__dsh_bots/catalog');
+  assert.deepEqual(cat2.tools.map((t) => t.name), ['team_task_create']);
+  brokenLease.dispose();
+
+  let disposed = 0;
+  const throwingRelease = make({
+    async acquireScope() {
+      return {
+        key: {},
+        async dispose() {
+          disposed += 1;
+          throw new Error('release failed');
+        },
+      };
+    },
+  });
+  const cat3 = await throwingRelease.api.request('GET', '/__dsh_bots/catalog');
+  assert.deepEqual(cat3.tools.map((t) => t.name), ['read', 'team_task_create']);
+  assert.equal(disposed, 1, 'plain dispose() fallback ran');
+  throwingRelease.dispose();
+});
+
+test('#164: a live Agent from a narrower preset does not hide the default preset\'s tools, and Agent-only tools are kept', async () => {
+  const GLOBAL = ['team_task_create'];
+  const PRESET = ['read', 'web_search', 'pwsh', 'document_render'];
+  const presetKey = { preset: 'standard' };
+  let released = 0;
+  const env = boot({
+    services: {
+      agentPresets: {
+        async acquireScope() {
+          return {
+            key: presetKey,
+            [Symbol.asyncDispose]: async () => {
+              released += 1;
+            },
+          };
+        },
+      },
+    },
+    pre: (h) => {
+      delete h.ctx.tools.definitions;
+      h.ctx.tools.visible = (scope) => {
+        const names = scope === presetKey ? [...GLOBAL, ...PRESET] : scope === undefined ? GLOBAL : [...GLOBAL, 'web_search', 'live_only_tool'];
+        return new Map(names.map((name) => [name, { name, description: `${name}.` }]));
+      };
+      h.ctx.tools.names = (scope) => {
+        const names = scope === presetKey ? [...GLOBAL, ...PRESET] : scope === undefined ? GLOBAL : [...GLOBAL, 'web_search'];
+        return { restrictable: new Set(names) };
+      };
+      // Only live Agent belongs to a narrower preset (e.g. a main-window chat-preset session), not a bot.
+      h.addAgent('unrelated-live-session');
+    },
+  });
+  const cat = await env.api.request('GET', '/__dsh_bots/catalog');
+  const names = cat.tools.map((t) => t.name);
+  for (const n of [...GLOBAL, ...PRESET, 'live_only_tool']) assert.ok(names.includes(n), n);
+  assert.equal(new Set(names).size, names.length, 'deduplicated');
+  assert.deepEqual(cat.abilities.find((a) => a.id === 'office').available, ['document_render']);
+  assert.equal(released, 1);
+  env.dispose();
+});
+
 test('0.10.1: a teammate\'s message to the Router opens no task: it goes into the Router\'s conversation, and an answer goes to the task it came from', async () => {
   const env = boot();
   const { h, api, call } = env;

@@ -726,12 +726,21 @@ export function apply(ctx, config, deps = {}) {
     }
     return names;
   }
-  /** The tools `scope` would have with no limits: what it sees, and the names a limit hides (Harness `restrictableNames`). */
+  /**
+   * The tools `scope` would have with no limits: what it sees, the names a limit hides (Harness
+   * `restrictable`), and its scope layer's known names (`tools.names(scope).known`). `known` matters on
+   * a preset's own scope key, where `restrictable` covers inherited layers only: `AgentToolRegistry`
+   * tools included there (`web_search`, `document_*`, …) list every registration through their unscoped
+   * `getAll()` in `ToolLayer.names()` (into `known`), though `visible()` hides them until an Agent enables
+   * them — catalogs must still list them before any Agent runs (#164).
+   */
   function unlimitedTools(scope) {
     const names = new Set(noteTools(scope));
     try {
       const hidden = restrictableOf(scope);
       if (hidden) for (const n of hidden) names.add(n);
+      const named = typeof ctx.tools?.names === 'function' ? ctx.tools.names(scope) : undefined;
+      if (named?.known instanceof Set) for (const n of named.known) names.add(n);
     } catch {
       // A Harness without the view lists what the scope sees.
     }
@@ -7176,21 +7185,43 @@ export function apply(ctx, config, deps = {}) {
   }
 
   async function catalog() {
-    const toolRows = [];
+    const rows = new Map();
+    const addScopeTools = (scope) => {
+      // Before the scope's own limits (a router home's would hide what Router mode turns off, 0.10.1).
+      for (const name of unlimitedTools(scope)) {
+        if (typeof name !== 'string' || TOOL_NAMES.includes(name) || name.startsWith('mcp__') || name === 'run_code') continue;
+        if (!rows.has(name)) rows.set(name, { name, description: toolInfo.get(name) ?? '' });
+      }
+    };
     try {
-      // Preset tools live in an Agent's scope: read them through a live bot (or any live Agent).
+      // The unscoped view holds whatever the host registers globally (and covers Harness without presets).
+      addScopeTools(undefined);
+      // A live Agent (a live bot first, else any live Agent) adds what only its own scope offers.
       const live = agents();
       const sample = store.list().map((b) => (b.sessionId ? live?.get?.(b.sessionId) : undefined)).find(Boolean) ?? live?.list?.()?.[0];
-      const scope = agentScope(sample);
-      // Before the sample's limits (a router home's would hide what Router mode turns off, 0.10.1).
-      for (const name of unlimitedTools(scope)) {
-        if (TOOL_NAMES.includes(name) || name.startsWith('mcp__') || name === 'run_code') continue;
-        toolRows.push({ name, description: toolInfo.get(name) ?? '' });
-      }
+      if (sample) addScopeTools(agentScope(sample));
     } catch {
       // No registry view.
     }
-    toolRows.sort((a, b) => a.name.localeCompare(b.name));
+    // Preset tools (`read`, `pwsh`, `web_search`, `document_*`, …) are registered on the preset's scope.
+    // A bot's session is lazy: right after a start every bot is still offline and no Agent is live, so
+    // the views above see only global tools and mark nearly every toolkit unavailable (#164). Lease the
+    // default preset's scope directly (Harness 0.3 `agentPresets.acquireScope`) and release it when done.
+    try {
+      const presets = service(ctx, 'agentPresets');
+      if (typeof presets?.acquireScope === 'function') {
+        const lease = await presets.acquireScope();
+        try {
+          if (lease?.key !== undefined) addScopeTools(lease.key);
+        } finally {
+          const release = lease?.[Symbol.asyncDispose] ?? lease?.dispose;
+          if (typeof release === 'function') await release.call(lease);
+        }
+      }
+    } catch {
+      // No preset registry, or its default preset cannot mount: keep the views read above.
+    }
+    const toolRows = [...rows.values()].sort((a, b) => a.name.localeCompare(b.name));
     const models = [];
     try {
       const llm = service(ctx, 'llm');
