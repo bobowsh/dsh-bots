@@ -229,6 +229,7 @@ class TaskChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     if (row.asking) return Tag(row.askingApproval ? l.approvalChip : l.askingChip, color: warnColor(context), icon: Icons.help_outline);
+    if (row.triage) return Tag(l.triageChip, color: Theme.of(context).colorScheme.primary);
     return StageChip(row.stage);
   }
 }

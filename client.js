@@ -2561,7 +2561,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             : added
               ? h(Badge, { color: C.muted, title: t('addedToTaskHint'), 'data-dsh-bots-added': ticketId }, t('addedToTask'))
               : delegation
-                ? view?.asking
+                ? view?.asking || view?.triage
                   ? h(TaskChip, { t, row: view })
                   : live && (!stage || stage === 'working')
                     ? h(LiveChip, { t, a: live })
@@ -2604,7 +2604,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             { className: 'dshb-tline', title: fullInfo, style: { cursor: 'default' } },
             who,
             h('span', { style: { flex: 1 } }),
-            delegation ? (view?.asking ? h(TaskChip, { t, row: view }) : live ? h(LiveChip, { t, a: live }) : null) : chip,
+            delegation ? (view?.asking || view?.triage ? h(TaskChip, { t, row: view }) : live ? h(LiveChip, { t, a: live }) : null) : chip,
             ticketId && !delegation ? h('button', { type: 'button', className: 'dshb-link', [taskAttr]: ticketId, onClick: () => openTicket(ticketId), style: { fontSize: TINY, flex: 'none' } }, t('openTask')) : null,
             open && level !== 'full' ? h('button', { type: 'button', className: 'dshb-link', onClick: () => setOpen(false), style: { fontSize: TINY, flex: 'none' } }, t('showLess')) : null,
             timeEl,
@@ -5020,8 +5020,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const runningTaskCount = (bot) => ['working', 'question', 'stalled'].reduce((n, k) => n + (Number(bot?.tickets?.[k]) || 0), 0);
     const queuedTaskCount = (bot) => Number(bot?.tickets?.queued) || 0;
     const DONE_PAGE = 20;
-    // A task whose conversation waits for your answer to its question (`asking`) needs you too.
-    const groupOf = (row) => (row?.asking || NEEDS_YOU.includes(row?.stage) ? 'needs' : FINISHED.includes(row?.stage) ? 'done' : 'progress');
+    // A task whose conversation waits for your answer to its question (`asking`) needs you too; one in trouble does not
+    // while the bot that asked deals with that (`triage`, #68), or when what it was for is over (`moot`, #78).
+    const groupOf = (row) => (row?.asking || (NEEDS_YOU.includes(row?.stage) && !row.triage && !row.moot) ? 'needs' : row?.triage ? 'progress' : row?.moot || FINISHED.includes(row?.stage) ? 'done' : 'progress');
     /**
      * The status filter the tasks list offers (DB-9, DB-37, DB-45): 全部 / 运行中 / 排队 / 暂停 / 取消 / 失败 / 已完成.
      * Every stage maps to exactly one bucket, so no task is reachable only under 全部:
@@ -5057,8 +5058,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       if (!STAGE_COLOR[stage]) return null;
       return h(Badge, { color: STAGE_COLOR[stage], 'data-dsh-bots-stage': stage }, stage === 'working' ? h(StatusDot, { status: 'running', size: 6 }) : null, t(`stage_${stage}`));
     }
-    /** A task's stage, or that it waits for your answer to its question. */
-    const TaskChip = ({ t, row }) => (row?.asking ? h(Badge, { color: C.warn, 'data-dsh-bots-task-asking': row.id }, Icon.question(11), t(row.askingApproval ? 'approvalChip' : 'askingChip')) : h(StageChip, { t, stage: row?.stage }));
+    /** A task's stage, that it waits for your answer to its question, or that the bot that asked deals with its trouble (#68). */
+    const TaskChip = ({ t, row }) => (row?.asking ? h(Badge, { color: C.warn, 'data-dsh-bots-task-asking': row.id }, Icon.question(11), t(row.askingApproval ? 'approvalChip' : 'askingChip')) : row?.triage ? h(Badge, { color: C.label, title: `${t(`stage_${row.stage}`)} · ${t('triageHint')}`, 'data-dsh-bots-task-triage': row.id }, h(StatusDot, { status: 'running', size: 6 }), t('triageChip')) : h(StageChip, { t, stage: row?.stage }));
     const ReportChip = ({ t, status }) => (REPORT_COLOR[status] ? h(Badge, { color: REPORT_COLOR[status], 'data-dsh-bots-report': status }, t(`report_${status}`)) : null);
     /** Who asked for a task: you (also a card you handed to a bot on the board), or a bot (the dispatcher, or the bot of a parent task). */
     const requesterBot = (row) => {
@@ -5981,7 +5982,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             h(TaskNeedTag, { need: cardNeed }),
           ),
         ),
-        h(StageChip, { t, stage: v?.stage ?? stage }),
+        v?.triage ? h(TaskChip, { t, row: v }) : h(StageChip, { t, stage: v?.stage ?? stage }),
         h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
       ));
     }
@@ -16936,6 +16937,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         groupUnfold: 'Show this team',
         groupBusy: '{n} at work',
         askingChip: 'Asks you',
+        triageChip: 'Bot on it',
+        triageHint: 'The bot that handed it out is dealing with it. You hear of it if that does not help.',
         approvalChip: 'Needs your approval',
         tasksInProgress: '{n} in progress',
         // requests (needs, Bots 0.11)
@@ -18582,6 +18585,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         groupUnfold: '展开这个团队',
         groupBusy: '{n} 个在忙',
         askingChip: '在问你',
+        triageChip: '派发 bot 处理中',
+        triageHint: '派出它的 bot 正在处理，处理不了会找你。',
         approvalChip: '等你批准',
         tasksInProgress: '{n} 个进行中',
         // requests (needs, Bots 0.11)

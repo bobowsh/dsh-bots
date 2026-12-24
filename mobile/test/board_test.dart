@@ -165,6 +165,7 @@ void main() {
       expect(taskGroupOf(row('stalled')), TaskGroup.needs);
       expect(taskGroupOf(row('queued')), TaskGroup.progress);
       expect(taskGroupOf(row('stopped')), TaskGroup.done);
+      expect(taskGroupOf(TicketRow.parse({'id': 't', 'stage': 'failed', 'triage': true})!), TaskGroup.progress, reason: 'the bot that asked deals with it first');
     });
 
     test('a task view: its card, its relations, its usage from the runs when the Host gives no total', () {

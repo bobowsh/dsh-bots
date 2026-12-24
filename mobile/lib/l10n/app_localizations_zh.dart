@@ -844,6 +844,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get askingChip => '在问你';
 
   @override
+  String get triageChip => '派发 bot 处理中';
+
+  @override
   String get approvalChip => '等你批准';
 
   @override

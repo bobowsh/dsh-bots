@@ -54,14 +54,14 @@ import { createPrApprovals } from './lib/pr-approvals.mjs';
 import { isLogoName, withLogo } from './lib/logos.mjs';
 import { SECRET_MASK, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
 import { clipLine, createActivity, scrub, summarizeCall } from './lib/activity.mjs';
-import { describeTiming, dmBody, dmHeader, isNoReply, NO_REPLY, noWaitReason, personaText, cleanOptimizedPersona, personaOptimizePrompt, reportsGoDirect, ROUTER_DENY, textOf, timingFrom, timingOfEntry } from './lib/prompt.mjs';
+import { describeTiming, dmBody, dmHeader, isNoReply, NO_REPLY, noWaitReason, personaText, cleanOptimizedPersona, personaOptimizePrompt, reportsGoDirect, ROUTER_DENY, textOf, timingFrom, timingOfEntry, troubleGoesToRequester } from './lib/prompt.mjs';
 import { MAX_TEAMS, createSettings, normalizeTeamMeta } from './lib/settings.mjs';
 import { createPriceCatalog, priceOf } from './lib/prices.mjs';
 import { createLedger, promptTokens, report, ticketUsage, todayByBot, usageRow } from './lib/usage.mjs';
-import { createSlots, createTickets, normalizeReportOptions, parkedOf, REPORT_STATUSES, sessionIdOf, stageOf } from './lib/tickets.mjs';
+import { createSlots, createTickets, normalizeReportOptions, MAX_TRIAGE, parkedOf, REPORT_STATUSES, sessionIdOf, stageOf, triaging } from './lib/tickets.mjs';
 import { clampNeedTitle, createNeeds, MAX_AFTER, MAX_DESCRIPTION, NEED_ID_RE, needStatus } from './lib/needs.mjs';
 import { CARD_REF_RE, createProjects, PROJECT_ID_RE } from './lib/projects.mjs';
-import { assignmentText, clip, discussionNoteText, failedNoticeText, followUpNoticeText, nameMentions, NEWS_MESSAGES, nudgeText, openTasksText, panelHeaderText, PREVIEW_CHARS, readResource, recoveryNoteText, reminderText, reportRelayText, retryText, shownNoticeText, stalledNoticeText, threadNewsText, ticketScope } from './lib/cards.mjs';
+import { assignmentText, clip, discussionNoteText, failedNoticeText, followUpNoticeText, nameMentions, NEWS_MESSAGES, nudgeText, openTasksText, panelHeaderText, PREVIEW_CHARS, readResource, recoveryNoteText, reminderText, reportRelayText, retryText, shownNoticeText, stalledNoticeText, threadNewsText, ticketScope, triageText, troubleText } from './lib/cards.mjs';
 import { checkTickets, isEmptyResponse, isTransient, requesterReminders, retryDelay } from './lib/watchdog.mjs';
 import { addressedBot, isLiveSubscriber, isPanelThread, isTopicThread, panelThreadKey, panelTopicOf, parseThreadKey, threadLabel, toThreadKey } from './lib/threads.mjs';
 import { cleanDay, createMemory, dreamBotPrompt, dreamSquadPrompt, dreamTeamPrompt, isProjectScope, KINDS as MEMORY_KINDS, languageOf, looksSecret, parseJsonReply, reflectionPrompt, searchTickets, squadOf, squadScope } from './lib/memory.mjs';
@@ -2950,6 +2950,8 @@ export function apply(ctx, config, deps = {}) {
       ...(t.board ? { board: true } : {}),
       // Its conversation waits for the person's answer to a question (state `asks`): it needs you.
       ...(askingIn(t.sessionId) ? { asking: true, ...(approvalIn(t.sessionId) ? { askingApproval: true } : {}) } : {}),
+      // The bot that asked deals with its trouble; the person need not (#68).
+      ...(triaging(t) ? { triage: true } : {}),
       // What its conversation does right now (lib/activity.mjs), while it runs.
       ...(!t.ended && activity.get(t.sessionId) ? { activity: activity.get(t.sessionId) } : {}),
       // Its own conversation, for a list to open it.
@@ -3220,7 +3222,8 @@ export function apply(ctx, config, deps = {}) {
    * A task's stage as its card counts it: one whose conversation waits on a question card or a tool
    * approval the person has not answered waits for them, as one that reported a question does (0.27.2).
    */
-  const needStageOf = (t) => (!t.ended && askingIn(t.sessionId) ? 'question' : stageOf(t));
+  // Trouble the bot that asked is dealing with is no news for the person yet (#68): the request goes on.
+  const needStageOf = (t) => (!t.ended && askingIn(t.sessionId) ? 'question' : triaging(t) ? 'working' : stageOf(t));
   const needStatusOf = (n) => needStatus(n, needTasks(n), needStageOf);
   /** The question card or approval a waiting task's conversation shows, as a card's latest word, or undefined. */
   function pendingAskOf(list) {
@@ -3812,8 +3815,11 @@ export function apply(ctx, config, deps = {}) {
       slots.release(t.id);
       // Stopped while it was starting: it stays as the person left it.
       if (tickets.get(t.id)?.ended) return false;
+      const mine = beginTriage(t, 'failed');
       const failed = tickets.end(t.id, { by: 'system', outcome: 'failed', error: `did not start: ${reason}` });
-      if (failed && !quietFailures.has(t.id)) void notifyRequester(failed, `[Failed] Task ${t.id} (${handleOf(t.botId)}: ${t.title}) could not start: ${reason}`, { key: `failed:${t.id}:${failed.ended.at}` });
+      if (failed && !quietFailures.has(t.id)) void tellTrouble(failed, [`[Failed] Task ${t.id} (${handleOf(t.botId)}: ${t.title}) could not start: ${reason}`, triageText(failed)].filter(Boolean).join('\n'), `failed:${t.id}:${failed.ended.at}`);
+      // The tool call opening it says so in a turn that runs now: what that turn does about it counts.
+      else if (failed && mine) tickets.patch(t.id, { triage: { ...failed.triage, session: failed.requester.sessionId, readAt: nowMs() } });
       return false;
     }
   }
@@ -3923,7 +3929,7 @@ export function apply(ctx, config, deps = {}) {
   }
 
   /** A notice for the requester's Session (steered; `inject` for one that need not wake it). */
-  async function notifyRequester(t, text, { key, mode = 'steer' } = {}) {
+  async function notifyRequester(t, text, { key, mode = 'steer', triage = false } = {}) {
     try {
       const r = t.requester ?? {};
       // A sub-task telling a parent task something (a report, a stall): deliver it through the parent's
@@ -3938,11 +3944,118 @@ export function apply(ctx, config, deps = {}) {
       }
       const agent = await requesterAgent(t);
       if (!agent) return false;
+      // Whose turn deals with the trouble, and the message it reads of it in (`triageIdle`).
+      if (triage && triaging(tickets.get(t.id))) tickets.patch(t.id, { triage: { ...tickets.get(t.id).triage, session: agent.session.id, key: `${MESSAGE_PREFIX}${key}` } });
       await sendTo(agent, { content: [{ type: 'text', text }], source: { kind: 'agent-message', form: 'relay', ...(t.sessionId ? { senderSessionId: t.sessionId } : {}) }, mode, key });
       return true;
     } catch (error) {
       ctx.logger?.warn?.(`bots: a notice about task ${t.id} did not reach its requester: ${error?.message ?? error}`);
       return false;
+    }
+  }
+
+  // --- trouble goes to the bot that asked first (#68) --------------------------------------------
+  /**
+   * A task was blocked, failed or stalled: whether the bot that asked deals with it before the person
+   * hears of it. Set before the ticket changes, so nothing reads it as failed in between. False: the
+   * person handed it out themselves, nobody is there to ask, or it had its {@link MAX_TRIAGE} goes.
+   */
+  function beginTriage(t, kind) {
+    if (!troubleGoesToRequester(t)) return false;
+    const parent = t.requester.ticketId ? tickets.get(t.requester.ticketId) : undefined;
+    if (t.requester.ticketId ? !parent || parent.ended : !store.get(t.requester.botId)) return false;
+    return tickets.beginTriage(t.id, kind);
+  }
+
+  /** Whether a ticket is a sub-task: its trouble is its parent task's, and never posted in a chat by itself. */
+  const isSubTask = (t) => Boolean(t.parentId || t.requester?.ticketId);
+
+  /** Tell whoever asked that a task failed or stalled; the person too, when that bot is not (or no longer) the one to deal with it. */
+  async function tellTrouble(t, text, key) {
+    if (t.requester?.kind !== 'session') return;
+    if (!triaging(t)) {
+      // It had its goes at this one: the person hears of it now, and the bot only reads that they did.
+      if (troubleGoesToRequester(t) && !isSubTask(t) && store.get(t.requester.botId) && (await escalate(t.id))) return;
+      await notifyRequester(t, text, { key });
+      return;
+    }
+    if (!(await notifyRequester(t, text, { key, triage: true }))) await escalate(t.id);
+  }
+
+  /** Whether the bot that asked said something itself, since it read of the trouble, where the task came from. */
+  function spokeOf(t) {
+    const key = t.showIn || t.origin?.threadKey;
+    const since = t.triage?.readAt;
+    if (!key || !since) return false;
+    const main = isPanelThread(key) && !panelTopicOf(key);
+    return store.messages({ bot: t.requester.botId, limit: 200 }).some((m) => m.kind === 'reply' && m.from === t.requester.botId && Number(m.at) >= since && !m.notSent && !m.error && (m.thread ? m.thread === key : main));
+  }
+
+  /**
+   * The person hears of a task's trouble, once per problem: the report (or the error) goes where the
+   * task came from, and the task needs them from now on. `asked`: the bot that asked passes it on
+   * itself; else it gets a note that does not wake it. Returns `{where}` when it was shown there.
+   */
+  async function escalate(id, { asked = false } = {}) {
+    const t = tickets.get(id);
+    if (!t || (t.triage?.escalatedAt && !triaging(t))) return null;
+    const stage = stageOf(t);
+    if (stage !== 'failed' && stage !== 'stalled') {
+      if (triaging(t)) tickets.patch(id, { triage: { ...t.triage, open: false } });
+      return null;
+    }
+    const at = nowMs();
+    const base = t.triage ?? { at, kind: stage };
+    const last = t.reports.at(-1);
+    const blocked = !t.ended && last?.status === 'blocked' && stage === 'failed';
+    // An error the bot told of in its own words is not posted again; what a blocked worker wrote always is.
+    const spoken = !blocked && !asked && spokeOf(t);
+    const report = blocked ? last : { at, status: 'blocked', text: troubleText(t, { zh: zhBot(store.get(t.botId) ?? {}) }) };
+    const shown = isSubTask(t) || spoken ? null : showReport(t, report);
+    tickets.patch(id, { triage: { ...base, open: false, rounds: MAX_TRIAGE, escalatedAt: at, ...(shown || spoken ? { told: true } : {}) } });
+    if (shown && !asked) await notifyRequester(t, shownNoticeText(t, report, { ...cardCtx(), where: shown.where }), { mode: 'inject', key: `shown:${t.id}:trouble:${at}` });
+    return shown;
+  }
+
+  /**
+   * Work opened since the bot read of a task's trouble, for the same request (or by the same parent
+   * task): it may stand in for the task, or find out what it lacks.
+   */
+  function standIns(t) {
+    const since = t.triage?.readAt;
+    // Read from the tool call that opened it, the same turn may simply hand out other parts.
+    if (!since || !t.triage.key) return [];
+    if (isSubTask(t)) return tickets.children(t.requester.ticketId ?? t.parentId).filter((x) => x.id !== t.id && x.createdAt >= since);
+    const need = needOfTicket(t)?.id;
+    return need ? tickets.list({}).filter((x) => x.id !== t.id && x.createdAt >= since && x.requester?.botId === t.requester.botId && needOfTicket(x)?.id === need) : [];
+  }
+
+  /** Look at a task whose trouble its requester has: leave it while other work for it goes on, end one that was replaced, else tell the person. */
+  async function settleTriage(t) {
+    const others = standIns(t);
+    if (others.some((x) => !x.ended && !['failed', 'stalled'].includes(stageOf(x)))) return;
+    if (t.ended && others.some((x) => x.ended?.outcome === 'done')) {
+      endTicket(t, { by: 'requester', outcome: 'stopped' });
+      return;
+    }
+    await escalate(t.id);
+  }
+
+  /** The conversation of a bot that asked went idle: what it read about and did not deal with goes to the person. */
+  function triageIdle(sessionId) {
+    if (!sessionId) return;
+    for (const t of tickets.list({ archived: false })) {
+      if (triaging(t) && t.triage.readAt && t.triage.session === sessionId) void settleTriage(t).catch((error) => ctx.logger?.warn?.(`bots: trouble of task ${t.id}: ${error?.message ?? error}`));
+    }
+  }
+
+  /** The watchdog's part: trouble nobody dealt with within `minutes` goes to the person. */
+  async function triageOverdue(minutes, now) {
+    for (const t of tickets.list({ archived: false })) {
+      if (!triaging(t) || now - t.triage.at < minutes * 60_000) continue;
+      // A parent task still at work may go on without the sub-task.
+      if (isSubTask(t) && agentStatusOf(tickets.get(t.requester.ticketId)?.sessionId) === 'running') continue;
+      await settleTriage(t);
     }
   }
 
@@ -4204,7 +4317,11 @@ export function apply(ctx, config, deps = {}) {
     const parent = next.requester?.ticketId ? tickets.get(next.requester.ticketId) : undefined;
     const unread = !wasOpen ? 'ended' : next.requester?.ticketId && (!parent || parent.ended) ? 'parent' : '';
     // Bots 0.9: the person reads it as it is, where the task came from; whoever asked is told without waking.
-    const shown = status !== 'progress' && !unread && reportsGoDirect(next) ? showReport(next, report, completed) : null;
+    // A blocked one goes to the bot that asked first (#68), and to the person when that bot had its goes at it.
+    const inTriage = status === 'blocked' && !unread && beginTriage(next, 'blocked');
+    const pastTriage = status === 'blocked' && !unread && !inTriage && troubleGoesToRequester(next) && !isSubTask(next);
+    let shown = status !== 'progress' && !unread && !inTriage && (reportsGoDirect(next) || pastTriage) ? showReport(next, report, completed) : null;
+    if (pastTriage) tickets.patch(next.id, { triage: { ...(next.triage ?? { at: report.at, kind: 'blocked' }), open: false, rounds: MAX_TRIAGE, escalatedAt: report.at, ...(shown ? { told: true } : {}) } });
     if (shown) {
       relayed = true;
       if (next.requester?.kind === 'session') {
@@ -4218,7 +4335,8 @@ export function apply(ctx, config, deps = {}) {
         // (its `user/message`, see RELAY_KINDS below), not here: a turn ending in between would lose it.
         const relayKey = `report:${next.id}:${index}:${report.at}`;
         if (completed) rememberRelayedCompletion(`${MESSAGE_PREFIX}${relayKey}`, { ...completed, ticket: next.id, threadKey: next.origin?.threadKey || '' });
-        relayed = await notifyRequester(next, reportRelayText(next, report, cardCtx()), { key: relayKey });
+        relayed = await notifyRequester(next, reportRelayText(next, report, cardCtx()), { key: relayKey, triage: inTriage });
+        if (!relayed && inTriage) shown = await escalate(next.id);
         if (!relayed && completed) relayedCompletions.delete(`${MESSAGE_PREFIX}${relayKey}`);
       }
     }
@@ -4424,8 +4542,8 @@ export function apply(ctx, config, deps = {}) {
     const stalled = tickets.patch(t.id, { stalledAt: now, ...(reason ? { error: reason } : {}) });
     store.log({ from: t.botId, to: t.requester?.botId ?? 'user', text: orphaned ? `Task ${t.id} stalled: its conversation is gone and it never reported.` : `Task ${t.id} stalled: no report after a status check.`, kind: 'dm', ticket: t.id, status: 'stalled', ...topicFieldsOf(t) });
     if (slots.release(t.id)) void pump();
-    // A ticket the user asked for has no Session to tell: the panel shows it (attention).
-    if (stalled.requester?.kind === 'session') await notifyRequester(stalled, stalledNoticeText(stalled, cardCtx()), { key: `stalled:${t.id}:${now}` });
+    // The bot that asked hears first (#68); the person reads it once that bot had its goes (triage).
+    await tellTrouble(stalled, stalledNoticeText(stalled, cardCtx()), `stalled:${t.id}:${now}`);
   }
 
   /**
@@ -4462,6 +4580,7 @@ export function apply(ctx, config, deps = {}) {
     // forced, and no network: the watchdog does not fetch (that stays to the explicit action and startup).
     ensureProjectsOnMain({ fetch: false });
     const stallMinutes = settings.get().tickets.stallMinutes;
+    await triageOverdue(stallMinutes, now);
     const open = tickets.open();
     const items = [];
     for (const t of open) {
@@ -4488,6 +4607,7 @@ export function apply(ctx, config, deps = {}) {
           tickets.patch(t.id, { nudgedAt: now });
           await toTicket(t, { content: [{ type: 'text', text: nudgeText(t) }], source: sourceFrom(t.requester), key: `nudge:${t.id}:${now}` });
         } else {
+          beginTriage(t, 'stalled');
           await stallTicket(t, now, { orphaned: action.orphaned === true });
         }
       } catch (error) {
@@ -4507,7 +4627,8 @@ export function apply(ctx, config, deps = {}) {
       return { status: agents()?.get?.(sessionId) ? agentStatusOf(sessionId) : 'offline', reportedAt, remindedAt };
     };
     // A task that answers the person itself (Bots 0.9) leaves its requester nothing to pass on.
-    const relayed = all.filter((t) => !reportsGoDirect(t));
+    // Nor does one whose trouble the person was told of (#68).
+    const relayed = all.filter((t) => !reportsGoDirect(t) && !(t.triage?.told && ['failed', 'stalled'].includes(stageOf(t))));
     for (const r of requesterReminders(relayed.map((t) => ({ ticket: t, stage: stageOf(t) })), facts, now)) {
       const list = r.ticketIds.map((id) => tickets.get(id)).filter(Boolean);
       if (!list.length) continue;
@@ -4561,11 +4682,12 @@ export function apply(ctx, config, deps = {}) {
       retryTimers.set(t.id, timer);
       return;
     }
+    beginTriage(t, 'failed');
     const failed = tickets.end(t.id, { by: 'system', outcome: 'failed', error: reason });
     if (!failed) return;
     store.log({ from: failed.botId, to: failed.requester?.botId ?? 'user', text: `Task ${failed.id} failed: ${reason}`, kind: 'dm', ticket: failed.id, status: 'failed', ...topicFieldsOf(failed) });
     ticketEnded(failed);
-    if (failed.requester?.kind === 'session') void notifyRequester(failed, failedNoticeText(failed, cardCtx()), { key: `failed:${failed.id}:${failed.ended.at}` });
+    void tellTrouble(failed, failedNoticeText(failed, cardCtx()), `failed:${failed.id}:${failed.ended.at}`);
   }
   ctx.on('agent/error', (payload) => {
     try {
@@ -4688,6 +4810,8 @@ export function apply(ctx, config, deps = {}) {
   // Only tickets already working at startup need recovery. New work can arrive before the timer fires.
   const workingAtStartup = tickets.open().filter((t) => stageOf(t) === 'working').map((t) => t.id);
   for (const id of workingAtStartup) slots.acquire(id);
+  // Trouble a bot was dealing with when Harness went down: that turn is gone, so the person hears of it (#68).
+  const triagedAtStartup = tickets.list({ archived: false }).filter(triaging).map((t) => t.id);
   /** The startup pass, once: recovery notes, then the queue. Resolves when done (tests wait on it). */
   let startupDone = null;
   const startup = () => (startupDone ??= recoverTickets()
@@ -4699,6 +4823,9 @@ export function apply(ctx, config, deps = {}) {
     .catch((error) => ctx.logger?.warn?.(`bots: orphan tasks at startup: ${error?.message ?? error}`))
     .then(() => ensureProjectsOnMain())
     .then(() => pump())
+    .then(async () => {
+      for (const id of triagedAtStartup) if (triaging(tickets.get(id))) await escalate(id);
+    })
     .catch(() => {}));
   ctx.effect(() => {
     const timer = setTimer(() => void startup(), deps.startupPumpMs ?? STARTUP_PUMP_MS);
@@ -5117,7 +5244,11 @@ export function apply(ctx, config, deps = {}) {
       bot = botOfSession(session?.id);
       if (!bot || !event) return;
       ticket = ticketOf(session.id);
-      if (event.type === 'user/message') noteDelivered(session.id, event.data?.id);
+      if (event.type === 'user/message') {
+        noteDelivered(session.id, event.data?.id);
+        const id = String(event.data?.id ?? '');
+        if (/^bots:(?:report|failed|stalled):/.test(id)) for (const t of relayTickets(event.data)) if (triaging(t) && t.triage.key === id) tickets.patch(t.id, { triage: { ...t.triage, readAt: nowMs() } });
+      }
       if (ticket) {
         // A ticket Session talks to no one directly: its reports go through bot_send_message, its
         // plain text stays in it (no timeline reply, nothing to a chat app).
@@ -5379,6 +5510,7 @@ export function apply(ctx, config, deps = {}) {
       if (sid && payload.status === 'idle' && openTasks.has(sid)) settleSoon(sid, 300);
       else if (sid && payload.status === 'idle' && memoStale.delete(sid)) memoText.delete(sid);
       if (sid && payload.status === 'idle') ticketIdle(ticketOf(sid));
+      if (sid && payload.status === 'idle') triageIdle(sid);
     } catch {
       // Ignored.
     }
@@ -6894,7 +7026,7 @@ export function apply(ctx, config, deps = {}) {
             : 'Its report will arrive here by itself; never wait or poll for it — go on with other work or end your turn.';
           const said =
             stage === 'failed'
-              ? `Task ${t.id} for ${who} could not start: ${t.error ?? 'unknown error'}.${ignored}`
+              ? `Task ${t.id} for ${who} could not start: ${t.error ?? 'unknown error'}.${ignored}${triageText(t) ? `\n${triageText(t)}` : ''}`
               : `Opened task ${t.id} for ${who} (${stage === 'queued' ? 'queued: it starts when another task finishes' : stage}).${carries(ownImages, ownFiles)} ${answer}${needText(need)}${ignored}`;
           return { ok: stage !== 'failed', text: said, ticket: row(t), stage, ...(need ? { need: { id: need.id, title: need.title } } : {}), to: face(named), from: face(sender), ...unreported };
         }
@@ -7012,10 +7144,10 @@ export function apply(ctx, config, deps = {}) {
     defineTool({
       name: 'bot_ticket',
       description:
-        'Act on a task (ticket) you asked for: `cancel` it (the work is given up on purpose: it stops, shows "canceled", and is not retried), `stop` it (its work is stopped and shows "stopped"), `close` it as done, `retry` it (its bot takes it up again from the assignment), or `status` (asks its bot for a report when it is idle; the report arrives here by itself, never wait for it). From a task conversation you can act only on the sub-tasks it opened.',
+        'Act on a task (ticket) you asked for: `cancel` it (the work is given up on purpose: it stops, shows "canceled", and is not retried), `stop` it (its work is stopped and shows "stopped"), `close` it as done, `retry` it (its bot takes it up again from the assignment), `status` (asks its bot for a report when it is idle; the report arrives here by itself, never wait for it), or `escalate` one that is blocked, failed or stalled when only the person can settle it: they see its report where the request came from, so do not repeat it. From a task conversation you can act only on the sub-tasks it opened.',
       parameters: {
         id: { type: 'string', required: true, description: 'The task id (t…), as on its card.' },
-        action: { type: 'string', required: true, enum: ['cancel', 'stop', 'close', 'retry', 'status'] },
+        action: { type: 'string', required: true, enum: ['cancel', 'stop', 'close', 'retry', 'status', 'escalate'] },
       },
       output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ ticket: v.ticket }) },
       execute: async (args, exec) => {
@@ -7024,7 +7156,7 @@ export function apply(ctx, config, deps = {}) {
         const sender = caller.bot ?? null;
         const id = String(args.id ?? '').trim().replace(/^(?:ticket|task)\//, '');
         const action = String(args.action ?? '').trim().toLowerCase();
-        if (!['cancel', 'stop', 'close', 'retry', 'status'].includes(action)) throw new Error('action is one of cancel, stop, close, retry, status');
+        if (!['cancel', 'stop', 'close', 'retry', 'status', 'escalate'].includes(action)) throw new Error('action is one of cancel, stop, close, retry, status, escalate');
         const t = tickets.get(id);
         if (!t) throw new Error(`no task ${id}. bot_recall {"ref":"tickets"} lists them.`);
         const mine = ticketOf(sessionId);
@@ -7045,6 +7177,12 @@ export function apply(ctx, config, deps = {}) {
         } else if (action === 'stop' || action === 'close') {
           next = endTicket(t, { by, outcome: action === 'stop' ? 'stopped' : 'done' });
           said = action === 'stop' ? `Stopped task ${t.id} (${bot}).` : `Closed task ${t.id} (${bot}) as done.`;
+        } else if (action === 'escalate') {
+          if (mine) throw new Error(`the person hears of trouble on your own task: report on it with bot_send_message ("question" for what only they can settle, else "blocked")`);
+          if (!['failed', 'stalled'].includes(stageOf(t))) throw new Error(`task ${t.id} is ${stageOf(t)}: there is no trouble to pass on`);
+          const before = t.triage?.escalatedAt;
+          const shown = await escalate(t.id, { asked: true });
+          said = before && !shown ? `The person knows of the trouble on task ${t.id} already.` : `${shown ? `Shown to the person, in ${shown.where}` : 'It waits for the person in the panel'}: task ${t.id} needs them now. Do not repeat it; their answer goes to the task.`;
         } else if (action === 'retry') {
           next = await retryTicket(t, sender ? { sender, senderSessionId: sessionId } : {});
           said = `Task ${t.id} (${bot}) is ${stageOf(next)} again; its report will arrive here by itself.`;
@@ -7061,6 +7199,8 @@ export function apply(ctx, config, deps = {}) {
         } else {
           const who = sender ? `@${sender.handle}` : 'The user';
           const ask = `[Status request] ${who} asks how task ${t.id} ("${t.title}") stands. Report now with bot_send_message: "progress" with what is done and what is left, "done" with the result if it is finished, "blocked" or "question" if you are stuck.`;
+          // Asking a stalled one is dealing with it: the watchdog looks at it afresh.
+          if (sender && stageOf(t) === 'stalled') tickets.touch(t.id, { requester: true });
           // A person's question may take the extra slot; a bot's waits for a free one.
           const { parked } = await toTicket(t, { content: [{ type: 'text', text: ask }], source: sender && sessionId ? { kind: 'agent-message', form: 'relay', senderSessionId: sessionId } : { kind: 'user' }, key: `status:${t.id}:${nowMs()}`, human: !sender });
           said = parked ? `Every worker slot is taken: ${bot} gets the status request on task ${t.id} when one frees; the report arrives here by itself, do not wait for it.` : `Asked ${bot} for a status report on task ${t.id}; it arrives here by itself, do not wait for it.`;
@@ -7880,7 +8020,8 @@ export function apply(ctx, config, deps = {}) {
       const troubled = new Map();
       for (const t of tickets.list({ archived: false })) {
         const stage = stageOf(t);
-        if (stage !== 'failed' && stage !== 'stalled') continue;
+        // While the bot that asked deals with it, it is no news; it is once that did not help (#68).
+        if ((stage !== 'failed' && stage !== 'stalled') || triaging(t)) continue;
         const key = `${stage}:${t.ended?.at ?? t.stalledAt ?? ''}:${t.reports.at(-1)?.at ?? ''}`;
         troubled.set(t.id, key);
         if (notified.tasks.get(t.id) !== key) freshTasks.push({ t, stage });
@@ -8041,6 +8182,7 @@ export function apply(ctx, config, deps = {}) {
    */
   const ATTENTION = new Set(['question', 'failed', 'stalled']);
   const needsPerson = (t) => {
+    if (triaging(t)) return false;
     if (ATTENTION.has(stageOf(t))) return true;
     if (t.requester?.kind === 'session') return false;
     const last = t.reports.at(-1);

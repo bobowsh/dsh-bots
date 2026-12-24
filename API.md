@@ -93,7 +93,7 @@ State = {
   oldLeads: { id, name, handle, team }[],       // see Teams: changes made at start
   leadOffers: LeadOffer[],
   teams: TeamView[],                            // hired template teams, then your own
-  attention: TicketRow[],                       // tasks that need a person (question, failed, stalled, waiting on a question or approval), newest change first, ≤ 50
+  attention: TicketRow[],                       // tasks that need a person (question, failed, stalled, waiting on a question or approval; not those in `triage`), newest change first, ≤ 50
   asks: Ask[],                                  // see Tasks: questions and approvals
   taskActivity: { [ticketId]: Activity & { botId, title } },   // open tasks whose Session runs now
   display: { botMessages: 'line' | 'short' | 'full' },
@@ -840,7 +840,7 @@ What the dispatcher (or any bot that asked for a task) reads besides people's me
 | `Report from @bot on task t… — status: …` | yes | a report it asked for (`report_to: 'me'`, or the report could not be shown), ≤ 600 characters with a pointer to the rest, the task card and the next step |
 | `[Shown] @bot's report on task …` | no | the report went to the person as it is, where the task came from; it needs no reply, and the bot leaves the task out of its next answer, which goes to whoever wakes it |
 | `[follow_up] …` | no | a person's follow-up went straight to the task |
-| `[Failed]`, `[Stalled]` | yes | the task failed or stalled; decide what to do |
+| `[Failed]`, `[Stalled]` | yes | the task failed or stalled; deal with it before the person hears of it ([Trouble](#trouble)) |
 | `[Reminder] …` | yes | every task it waited for settled and it has said nothing since |
 | `[Closed]`, `[Stopped]` | no | the person closed or stopped one of its tasks |
 | `[Board] …` | no | the person handed a card to a teammate themselves |
@@ -892,6 +892,7 @@ Ticket = {
   lastHumanAt?, lastRequesterAt?,      // latest message from a person / from the requester
   nudgedAt?, stalledAt?, remindedAt?,  // watchdog
   retries: number,                     // "continue"s sent after temporary errors in a row
+  triage?: { at, kind: 'blocked' | 'failed' | 'stalled', rounds, open, session?, key?, readAt?, escalatedAt?, told? },  // Trouble
   parked?: { key, content, source, at, human? }[],  // messages waiting for a worker slot, oldest first
   error?: string,
   ended?: { at, by: 'worker' | 'requester' | 'user' | 'system', outcome: 'done' | 'stopped' | 'failed' },
@@ -937,7 +938,8 @@ back to the shared `workdir` when the handle has no usable folder, as does a pro
 ### Reports
 
 `bot_send_message { …, report_to?: 'thread' | 'me' }` on a new task. A task with an origin Thread that is no sub-task
-and was not opened with `report_to: 'me'` answers the person itself: its `done`, `question` and `blocked` reports are
+and was not opened with `report_to: 'me'` answers the person itself: its `done` and `question` reports (and `blocked`
+ones the requester does not get first, see [Trouble](#trouble)) are
 logged as replies in its panel thread (or the panel), or posted to its chat Thread through that chat's app (signed
 `【Name】` when the worker is not the bot the chat belongs to; quoting the message that started it). The requester gets
 a `[Shown]` note injected, which is no input of its turn. When the chat cannot be reached, and for every other task,
@@ -949,12 +951,34 @@ parked for a slot): the report is passed on as usual, the task stays open (`addR
 the worker's tool result says the message comes next and to report again. A report from a task that has ended, or from
 a sub-task whose parent has ended, is only recorded.
 
+### Trouble
+
+A task asked for by a bot (not one the person handed out from the board) that is blocked, fails (a failed start too) or
+stalls goes to the requester first. `triage.open` is set, and the report, `[Failed]` or `[Stalled]` note is steered to
+the requester (a start that fails in the `bot_send_message` call opening it is told in that call's result only). The
+stage is as in the table above, but while `triage.open` the row has `triage: true`, `attention`, the badge and
+notifications leave the task out, and its need counts it as `working`.
+
+The requester deals with it by adding to the task, `retry`, `stop` / `close`, or `status` on a stalled one; adding,
+`retry` and `status` count a round. A sub-task's trouble goes to its parent task. The person hears of it (`escalatedAt`) when:
+- the requester calls `bot_ticket` `escalate` (not from a task conversation);
+- the requester's turn that read it ends with nothing done. While work it opened since for the same need (or
+  sub-tasks of the same parent) goes on, the task waits; a failed one is stopped once such work is done;
+- `stallMinutes` pass, at the next watchdog pass; at a restart; or the requester cannot be reached;
+- trouble comes back after 2 rounds: it skips the requester.
+
+Then the blocked report as written, or the error in the language of the task's bot, is posted like a direct report with
+`status: 'blocked'`, once per problem, and the requester gets a `[Shown]` note. An error the requester told of itself
+in that chat is not posted again, and a sub-task's is never posted; both still show in `attention`. A person's message
+to the task or a `done` report clears `triage`.
+
 ### Routes
 
 ```ts
 TicketRow = { id, title, botId, stage, requester: { kind: 'bot', botId } | { kind: 'user' }, via?, board?: true,
   sessionId? /* its conversation, once it has one */, createdAt, updatedAt, lastReport?: { status, preview /* ≤ 200 characters */ },
   activity?: Activity /* while its Session runs */, asking?: true, askingApproval?: true,
+  triage?: true /* the bot that asked deals with its trouble; not in `attention` */,
   need?: { id, title, ref? } /* the request/card this task serves, if any */ }
 TicketView = TicketRow & {
   text, parentId?, children: string[], requesterSessionId: string | null, origin,
@@ -1095,7 +1119,7 @@ NeedHistoryItem =
 ```
 
 Status (first match): closed → `done` with `outcome: 'done'`, else `stopped`; `todo` with no task → `todo`; a task in
-`question`, or open with an unanswered `blocked` → `waiting`; a task open → `working`; all ended with one `done` →
+`question`, or open with an unanswered `blocked` → `waiting` (one in [Trouble](#trouble)'s `triage` counts as open and working); a task open → `working`; all ended with one `done` →
 `done`; one `failed` → `failed`; else `stopped`. Work handed out (a task counted toward it, a start, or a merge into
 it) takes a card out of To do and makes a closed one live again. `state.needs` counts `waiting` (with `failed`),
 `working` and `review` separately.
@@ -1411,12 +1435,13 @@ was. Both are left out for a task that has ended or is `queued`, and on the card
 
 The stages, the board, the worker slots and the watchdog do not depend on it.
 
-### `bot_ticket { id, action: 'stop' | 'close' | 'retry' | 'status' }`
+### `bot_ticket { id, action: 'stop' | 'close' | 'retry' | 'status' | 'escalate' }`
 
 On a task this conversation asked for (the router home and conversations of no bot: any task; a task Session: only
 its sub-tasks). `stop` ends it as stopped and `close` as done, both cancelling its running turn; `retry` opens it again
 with the assignment (a bot cannot retry one the user stopped); `status` asks an idle working task for a report (or says
-what it waits for). Result `{ ok, text, ticket: TicketRow }`.
+what it waits for); `escalate` passes a blocked, failed or stalled one on to the person ([Trouble](#trouble)), not from a
+task Session. Result `{ ok, text, ticket: TicketRow }`.
 
 ### `bot_need { need, action, title?, into?, project?, after?, start_with? }`
 

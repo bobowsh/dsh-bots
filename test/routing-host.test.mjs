@@ -692,7 +692,9 @@ test('the watchdog: a quiet worker gets one status check, then is stalled and it
   assert.equal(told[0].mode, 'steer');
   assert.match(told[0].message.id, new RegExp(`^bots:stalled:${t.id}:`));
   assert.match(textOfMsg(told[0].message), new RegExp(`^\\[Stalled\\] Task ${t.id} \\(Forge: Fix the login bug\\.\\)`));
-  assert.ok(api.state().attention.some((x) => x.id === t.id && x.stage === 'stalled'));
+  // The bot that asked deals with it first (#68): the person need not yet.
+  assert.ok(!api.state().attention.some((x) => x.id === t.id));
+  assert.equal((await api.request('GET', `/__dsh_bots/tickets/${t.id}`)).triage, true);
   assert.equal(api.slots.holds(t.id), false, 'a stalled task gives its slot back');
   // Every task it waited for settled and the Router said nothing since: one reminder, once.
   clock.t += 2 * 60_000;
@@ -701,6 +703,13 @@ test('the watchdog: a quiet worker gets one status check, then is stalled and it
   await api.ticketUpkeep(clock.t + 60_000);
   const reminders = router.deliveries.slice(beforeReminder).filter((d) => /^\[Reminder\]/.test(textOfMsg(d.message)));
   assert.equal(reminders.length, 1);
+  // Nobody dealt with it in time: now it is the person's, once.
+  clock.t += 20 * 60_000;
+  await api.ticketUpkeep(clock.t);
+  await api.ticketUpkeep(clock.t);
+  // Nobody dealt with it in time: now it is the person's.
+  assert.ok(api.state().attention.some((x) => x.id === t.id && x.stage === 'stalled'));
+  assert.equal(api.store.messages({}).filter((m) => m.kind === 'reply' && m.ticket === t.id && /is stuck/.test(m.text)).length, 1);
   env.dispose();
 });
 
@@ -725,7 +734,9 @@ test('a task whose worker Session is gone is stalled by the sweep (not left runn
   assert.equal(api.tickets.get(t.id).stalledAt, clock.t);
   assert.match(String(api.tickets.get(t.id).error), /conversation stopped/);
   assert.equal(api.slots.holds(t.id), false, 'a stalled task gives its slot back');
-  assert.ok(api.state().attention.some((x) => x.id === t.id && x.stage === 'stalled'));
+  // The bot that asked deals with it first (#68): the person need not yet.
+  assert.ok(!api.state().attention.some((x) => x.id === t.id && x.stage === 'stalled'));
+  assert.equal(api.tickets.get(t.id).triage?.open, true);
   // Its requester heard once, with a stalled notice.
   assert.ok(h.agentsById.get(sid).deliveries.some((d) => new RegExp(`^bots:stalled:${t.id}:`).test(d.message.id)));
   // Retry recovers it: open again, a fresh Session created, the assignment handed over.
@@ -1484,7 +1495,7 @@ test('personas: a worker home in router mode expects reports; hands-on text is u
   assert.deepEqual(Object.keys(env.h.tools.get('bot_reply').parameters).sort(), ['files', 'text', 'thread', 'ticket']);
   assert.deepEqual(Object.keys(env.h.tools.get('bot_recall').parameters).sort(), ['offset', 'ref']);
   assert.deepEqual(Object.keys(env.h.tools.get('bot_ticket').parameters).sort(), ['action', 'id']);
-  assert.deepEqual(env.h.tools.get('bot_ticket').parameters.action.enum, ['cancel', 'stop', 'close', 'retry', 'status']);
+  assert.deepEqual(env.h.tools.get('bot_ticket').parameters.action.enum, ['cancel', 'stop', 'close', 'retry', 'status', 'escalate']);
   const router = personaText(atlas, roster, { dispatcher: 'router' });
   for (const name of [...router.matchAll(/`(bot_[a-z_]+)`/g)].map((m) => m[1])) assert.ok(env.h.tools.has(name), name);
   env.dispose();
@@ -3860,6 +3871,175 @@ test('board: a card that fails to start again is left as it was; a removed proje
   env.dispose();
 });
 
+// --- trouble goes to the bot that asked first (#68) --------------------------------------------------
+
+/** One task from Kada's Telegram chat, counted toward a need, and what the person sees of it. */
+async function troubled(deps) {
+  const env = boot(deps);
+  const { h, api } = env;
+  api.store.save({ name: 'Forge', bio: 'Engineer' });
+  api.store.save({ name: 'Scout', bio: 'Researcher' });
+  const tg = await withTelegram(env);
+  tg.say('42', 10, 'Deploy the site');
+  await settle();
+  const sid = api.store.find('atlas').sessionId;
+  const [a] = await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Deploy the site.', need: 'The site is live' } }] });
+  await settle();
+  tg.c.sent.length = 0;
+  const t = api.tickets.get(a.ticket.id);
+  const router = h.agentsById.get(sid);
+  return {
+    ...env, tg, sid, t, router, need: a.need.id,
+    needStatus: async () => (await api.request('GET', `/needs/${a.need.id}`)).status,
+    attention: () => api.state().attention.some((x) => x.id === t.id),
+    woken: () => router.inbox.nextStep.map(textOfMsg),
+    blocked: async (text) => {
+      const r = await env.call('bot_send_message', { status: 'blocked', text }, t.sessionId);
+      await settle();
+      return r;
+    },
+    fail: async () => {
+      h.emit('agent/error', { agent: h.agentsById.get(t.sessionId), turn: 1, step: 1, error: Object.assign(new Error('insufficient_quota'), { status: 429 }) });
+      await settle();
+    },
+  };
+}
+
+test('#68: a blocked task wakes the bot that asked, not the person; what it supplies gets the task going', async () => {
+  const s = await troubled();
+  const said = await s.blocked('Which branch is the release on?');
+  assert.match(said.text, /Reported "blocked" on task .* to @atlas/);
+  assert.deepEqual(s.tg.c.sent, [], 'the chat hears nothing');
+  assert.match(s.woken()[0], /status: blocked[\s\S]*The person has not been told: it is yours to deal with first/);
+  assert.equal(await s.needStatus(), 'working');
+  assert.equal(s.attention(), false);
+  assert.equal((await s.api.request('GET', `/tickets/${s.t.id}`)).triage, true);
+  await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { ticket: s.t.id, text: 'It is release/2.4.' } }], answer: 'NO_REPLY' });
+  await settle();
+  assert.deepEqual(s.tg.c.sent, []);
+  const row = await s.api.request('GET', `/tickets/${s.t.id}`);
+  assert.deepEqual([row.stage, row.triage], ['working', undefined]);
+  s.dispose();
+});
+
+test('#68: a blocker the bot that asked leaves alone goes to the chat as it was written, once', async () => {
+  const s = await troubled();
+  await s.blocked('The server refuses the key.');
+  await s.h.step(s.sid, { answer: 'NO_REPLY' });
+  await settle();
+  assert.deepEqual(s.tg.c.sent.map((m) => m.text), ['【Forge】\nThe server refuses the key.']);
+  assert.equal(await s.needStatus(), 'waiting');
+  assert.equal(s.attention(), true);
+  assert.equal(s.router.deliveries.at(-1).mode, 'inject', 'the bot is told without waking');
+  await s.h.step(s.sid, { answer: 'NO_REPLY' });
+  await s.api.ticketUpkeep(Date.now() + 60 * 60_000);
+  await settle();
+  assert.equal(s.tg.c.sent.length, 1);
+  // The person's answer starts the count anew.
+  await s.api.request('POST', `/tickets/${s.t.id}/message`, { text: 'Try the new key.' });
+  await s.blocked('The new key works, but the disk is full.');
+  assert.equal(s.tg.c.sent.length, 1);
+  assert.equal((await s.api.request('GET', `/tickets/${s.t.id}`)).triage, true);
+  s.dispose();
+});
+
+test('#68: escalate passes trouble on at once; the third time in a row goes straight to the person', async () => {
+  const s = await troubled();
+  const [r] = await (async () => {
+    await s.blocked('It needs a paid plan.');
+    return s.h.step(s.sid, { calls: [{ name: 'bot_ticket', args: { id: s.t.id, action: 'escalate' } }], answer: 'NO_REPLY' });
+  })();
+  await settle();
+  assert.match(r.text, /Shown to the person/);
+  assert.deepEqual(s.tg.c.sent.map((m) => m.text), ['【Forge】\nIt needs a paid plan.']);
+  s.dispose();
+
+  const again = await troubled();
+  for (const n of [1, 2]) {
+    await again.blocked(`Attempt ${n} was refused.`);
+    await again.h.step(again.sid, { calls: [{ name: 'bot_send_message', args: { ticket: again.t.id, text: `Try way ${n}.` } }], answer: 'NO_REPLY' });
+    await settle();
+  }
+  assert.deepEqual(again.tg.c.sent, []);
+  await again.blocked('Attempt 3 was refused.');
+  assert.deepEqual(again.tg.c.sent.map((m) => m.text), ['【Forge】\nAttempt 3 was refused.']);
+  assert.equal(again.attention(), true);
+  await assert.rejects(again.call('bot_ticket', { id: again.t.id, action: 'nonsense' }, again.sid), /escalate/);
+  again.dispose();
+});
+
+test('#68: a failed task is retried or replaced without the person; left alone, they hear why once', async () => {
+  const s = await troubled();
+  await s.fail();
+  assert.equal(await s.needStatus(), 'working');
+  assert.equal(s.attention(), false);
+  assert.match(s.woken()[0], /^\[Failed\][\s\S]*yours to deal with first/);
+  // Replaced: the old one waits while the new one works, and is over when that is done.
+  const [made] = await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Deploy the site.', need: s.need } }], answer: 'NO_REPLY' });
+  await settle();
+  assert.deepEqual(s.tg.c.sent, []);
+  assert.equal(await s.needStatus(), 'working');
+  await s.call('bot_send_message', { status: 'done', text: 'Live.' }, s.api.tickets.get(made.ticket.id).sessionId);
+  await s.api.ticketUpkeep(Date.now() + 30 * 60_000);
+  await settle();
+  assert.equal((await s.api.request('GET', `/tickets/${s.t.id}`)).stage, 'stopped');
+  assert.equal(await s.needStatus(), 'done');
+  assert.deepEqual(s.tg.c.sent.map((m) => m.text), ['【Scout】\nLive.']);
+  s.dispose();
+
+  const alone = await troubled();
+  await alone.fail();
+  await alone.h.step(alone.sid, { answer: 'NO_REPLY' });
+  await settle();
+  assert.equal(alone.tg.c.sent.length, 1);
+  assert.match(alone.tg.c.sent[0].text, /"Deploy the site\.?" failed: insufficient_quota/);
+  assert.equal(await alone.needStatus(), 'failed');
+  alone.dispose();
+});
+
+test('#68: trouble still open at a restart, or with nobody to ask, goes to the person', async () => {
+  const s = await troubled();
+  await s.blocked('No access to the server.');
+  s.dispose();
+  const next = boot({ home: s.home });
+  await next.api.startup();
+  await settle();
+  const row = await next.api.request('GET', `/tickets/${s.t.id}`);
+  assert.deepEqual([row.stage, row.triage], ['failed', undefined]);
+  assert.ok(next.api.state().attention.some((x) => x.id === s.t.id));
+  next.dispose();
+
+  const lost = await troubled();
+  lost.h.agentsById.delete(lost.sid);
+  const controller = lost.h.services?.sessionController;
+  if (controller) controller.create = async () => { throw new Error('down'); };
+  lost.router.steer = () => { throw new Error('gone'); };
+  lost.h.agentsById.set(lost.sid, lost.router);
+  await lost.blocked('No access to the server.');
+  assert.deepEqual(lost.tg.c.sent.map((m) => m.text), ['【Forge】\nNo access to the server.']);
+  assert.equal(lost.attention(), true);
+  lost.dispose();
+});
+
+test('#68: a sub-task in trouble is its parent task\'s to deal with, and is never posted in the chat', async () => {
+  const s = await troubled();
+  const [sub] = await s.h.step(s.t.sessionId, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Find the server.' } }] });
+  await settle();
+  const child = s.api.tickets.get(sub.ticket.id);
+  await s.call('bot_send_message', { status: 'blocked', text: 'It is not listed.' }, child.sessionId);
+  await settle();
+  const parent = s.h.agentsById.get(s.t.sessionId);
+  assert.match(textOfMsg(parent.inbox.nextStep.at(-1)), /Deal with it now/);
+  assert.ok(!s.api.state().attention.some((x) => x.id === child.id));
+  await assert.rejects(s.call('bot_ticket', { id: child.id, action: 'escalate' }, s.t.sessionId), /report on it with bot_send_message/);
+  await s.h.step(s.t.sessionId, { answer: 'Hm.' });
+  await settle();
+  assert.deepEqual(s.tg.c.sent, []);
+  // Left alone in that turn it is still the parent task's, not the person's (#78): the request goes on.
+  assert.ok(!s.api.state().attention.some((x) => x.id === child.id));
+  s.dispose();
+});
+
 test('board: a task whose project folder is gone fails to start and says why', async () => {
   const env = boardBoot();
   const { api, folder } = env;
@@ -5188,12 +5368,24 @@ test('notifications: an approval and a bot’s answer reach a subscribed phone, 
     assert.equal(got.length, 2);
     assert.deepEqual(read(1), { title: atlas.name, body: 'Done The build is green.', kind: 'message', bot: atlas.id, msg: read(1).msg, badge: 1 });
 
+    // A failed task is no news while the bot that asked deals with it (#68); it is once that did not help.
+    const scout = api.store.save({ name: 'Scout' }).bot ?? api.store.find('scout');
+    const task = api.tickets.create({ title: 'Look it up', text: 'Look it up', botId: scout.id, requester: { kind: 'session', sessionId: sid, botId: atlas.id } });
+    api.tickets.beginTriage(task.id, 'failed');
+    api.tickets.end(task.id, { by: 'system', outcome: 'failed', error: 'no access' });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(got.length, 2);
+    api.tickets.patch(task.id, { triage: { ...api.tickets.get(task.id).triage, open: false } });
+    await wait(3);
+    assert.deepEqual([got.length, read(2).task, read(2).badge], [3, task.id, 2]);
+    api.tickets.archive(task.id);
+
     // At the computer: nothing.
     here = true;
     approve(h, h.agentsById.get(sid), { callId: 'call-2', displayReason: WRITE_SKILL });
     api.store.log({ from: atlas.id, to: 'user', kind: 'reply', chat: atlas.id, text: 'Seen at the desk.' });
     await new Promise((r) => setTimeout(r, 60));
-    assert.equal(got.length, 2);
+    assert.equal(got.length, 3);
     assert.equal(api.state().asks.length, 2, 'the second approval is there, only not pushed');
 
     // The phone leaves.

@@ -650,6 +650,7 @@
   "reportBlocked": "Blocked",
   "reportQuestion": "Question",
   "askingChip": "Asks you",
+  "triageChip": "Bot on it",
   "approvalChip": "Needs your approval",
   "askedByYou": "asked by you",
   "askedBy": "asked by {name}",

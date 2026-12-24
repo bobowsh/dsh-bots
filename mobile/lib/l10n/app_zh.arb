@@ -241,6 +241,7 @@
   "reportBlocked": "受阻",
   "reportQuestion": "提问",
   "askingChip": "在问你",
+  "triageChip": "派发 bot 处理中",
   "approvalChip": "等你批准",
   "askedByYou": "你发起",
   "askedBy": "{name} 发起",

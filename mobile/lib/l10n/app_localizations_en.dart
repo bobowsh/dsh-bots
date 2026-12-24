@@ -868,6 +868,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get askingChip => 'Asks you';
 
   @override
+  String get triageChip => 'Bot on it';
+
+  @override
   String get approvalChip => 'Needs your approval';
 
   @override

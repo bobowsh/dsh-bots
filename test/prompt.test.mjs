@@ -119,7 +119,12 @@ test('a ticket session frames the conversation as one task', () => {
 test('0.9/0.10: a task from the panel or a chat answers the person there itself, unless its requester asked for the reports', () => {
   const fromTopic = { ...ticket, origin: { threadKey: 'panel:s1:p1234abcd', who: 'the user' } };
   const text = personaText(coder, roster, { ticket: fromTopic, dispatcher: 'router' });
-  assert.match(text, /Your `done`, `question` and `blocked` reports are shown to the person as they are, in the panel, where the request came from/);
+  assert.match(text, /Your `done` and `question` reports are shown to the person as they are, in the panel, where the request came from/);
+  // A blocker goes to whoever asked first (#68); what only the person can settle is a question.
+  assert.match(text, /A `blocked` report goes to whoever asked first/);
+  const board = personaText(coder, roster, { ticket: { ...fromTopic, board: true }, dispatcher: 'router' });
+  assert.match(board, /Your `done`, `question` and `blocked` reports are shown to the person/);
+  assert.doesNotMatch(board, /goes to whoever asked first/);
   assert.match(text, /Put everything the person needs in the report/);
   assert.doesNotMatch(text, /Put everything the requester needs/);
   const fromChat = personaText(coder, roster, { ticket: { ...ticket, origin: { threadKey: 'slack:b/a:C1:1.2', via: 'slack', who: 'Kada' } }, channels: ['Slack'] });

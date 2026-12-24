@@ -345,12 +345,21 @@ for you. You don't open tasks yourself: you ask the dispatcher (or any bot), and
 
 - **Reports**: the bot doing a task reports with a status: **done** with the result, **question** when it needs an
   answer, **blocked** when it cannot go on, or **progress**, which is kept on the task without interrupting anyone.
-  Done, question and blocked go to you as they are, where the request came from (the main chat, a thread or a chat
+  Done and question go to you as they are, where the request came from (the main chat, a thread or a chat
   app; after you reply to one of them in the panel, in that thread), and the bot that asked
   gets a note that doesn't wake it. When the bot that asked wants the reports back (to put several results together),
   they reach it at once instead and it passes them on; so do a sub-task's reports, and those of a task that came from
   no chat (a scheduled run). A report from a task that has already ended, or from a sub-task whose task has ended, is
   only kept on the task. Anything else the working bot writes stays in the task's conversation.
+- **Trouble goes to the bot that asked first**: when a task is blocked, fails or gets stuck, the bot that handed it out is
+  woken. It can supply what is missing, retry the task, or give the work to another bot and stop the old task. Meanwhile
+  the request stays **In progress**, the task reads **Bot on it**, and it neither counts as waiting for you nor notifies
+  your phone. The report or error goes where the request came from, and the task moves to **Needs you**, once per problem,
+  when that bot passes it on; when its turn ends without dealing with it; when it takes longer than the "stuck after"
+  minutes; when Harness restarts before it is dealt with; or when trouble comes back after it dealt with it twice in a
+  row (a message from you starts the count anew). What only you can settle (an account, a permission, a payment, an
+  approval, a decision), the bot doing the task asks you directly. A sub-task's trouble is for the task that opened it
+  and is not posted in a chat by itself; a task you hand to a bot from the board yourself still comes straight to you.
 - **Sub-tasks**: a bot working on a task can ask a teammate for help; that opens a sub-task, whose report comes back
   to the task that asked for it.
 - **How many at once**: 4 tasks are worked on at the same time; more wait in line and start as others finish. A
@@ -462,10 +471,10 @@ Every 5 minutes Bots checks the tasks in progress by fixed rules; no model judge
 
 - A task whose conversation is idle, with nothing running in the background (commands, sub-agents, sub-tasks), and
   that has had no news for 20 minutes is asked once for a status report. With still no report 20 minutes later, it is
-  **Stuck**, and the bot that asked is told.
+  **Stuck**, and the bot that asked deals with it first.
 - After a step fails with a temporary error (HTTP 408, 429 or 5xx, a dropped or refused connection), the task is told
   to continue 15 seconds later, then 30, then 60. A fourth such failure in a row, or any other error, and it has
-  **Failed**; the bot that asked is told.
+  **Failed**; the bot that asked deals with it first.
 - When every task a bot asked for the reports of has settled (done, failed, stopped or stuck) and that bot has said
   nothing since (an answer marked **Not sent** doesn't count), it gets one reminder to tell whoever asked. Tasks that
   answered the person themselves need no reminder. A task that asked for
@@ -1077,7 +1086,7 @@ takes no more; send a new one.
   `bots_memory_forget` and `bots_memory_search`. `bot_reply` sends an answer to a named chat; `bot_recall` reads a
   task, its reports or its conversation, or a chat thread, a page at a time, so a bot looks things up
   instead of guessing; for a task that has not ended it also says whether its conversation is running right now, waits
-  for something or is idle, and when it last did something, and `bot_list` counts each bot's open tasks that way; `bot_ticket` stops, closes or retries a task the bot asked for, or asks it for a
+  for something or is idle, and when it last did something, and `bot_list` counts each bot's open tasks that way; `bot_ticket` stops, closes or retries a task the bot asked for, passes its trouble on to you, or asks it for a
   status report; `bot_need` lets the dispatcher rename, merge, drop, finish or file one of your requests (by its id or its card, `OPC-12`); `bot_hook` makes and lists [hooks](#hand-work-out-from-scripts-and-other-tools), which are enabled, and show their tokens, only in the panel. [API.md](https://github.com/kadaliao/dsh-bots/blob/main/API.md) lists their parameters. A sub-agent started in a bot's or a task's
   conversation uses them as that bot or task; one that cannot be traced back to where it started (that
   conversation is gone) is refused.

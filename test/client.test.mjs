@@ -4086,6 +4086,16 @@ const click = (tree, attr, value = true) => {
 };
 const confirmButton = (tree) => findAll(tree, (n) => n.type === 'button' && n.props.className === 'dshb-btn dshb-btn-primary dshb-btn-danger')[0];
 
+test('tasks: one whose trouble the bot that asked deals with is in progress, and says so (#68)', async () => {
+  const rows = [ticketRow('ttriage01', 'bot-b', 'failed', 'Deploy the site', { triage: true })];
+  await withTaskState({ state: { attention: rows } }, async () => {
+    const v = await openView('data-dsh-bots-tasks-entry');
+    const inGroup = (id) => findAll(findAll(v.tree, (n) => n.props['data-dsh-bots-task-group'] === id)[0], (n) => n.props['data-dsh-bots-task'] === 'ttriage01').length;
+    assert.deepEqual([inGroup('needs'), inGroup('progress')], [0, 1]);
+    assert.match(collect(findAll(v.tree, (n) => n.props['data-dsh-bots-task-triage'] === 'ttriage01')[0]).join(''), /Bot on it/);
+  });
+});
+
 test('tasks: the rail badge counts what needs you; the view groups needs you, in progress and recently done', async () => {
   await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
     const v = await openView('data-dsh-bots-tasks-entry');

@@ -99,7 +99,7 @@ String _signature(List<Message> items, Map<String, ThreadSummary> threads) {
   }
   for (final e in threads.entries) {
     final t = e.value;
-    b.write('|${e.key}:${t.count}:${t.lastAt}:${t.unread}:${t.running}:${t.answering}:${t.tickets.map((r) => '${r.id}${r.stage}${r.asking}').join()}');
+    b.write('|${e.key}:${t.count}:${t.lastAt}:${t.unread}:${t.running}:${t.answering}:${t.tickets.map((r) => '${r.id}${r.stage}${r.asking}${r.triage}').join()}');
   }
   return b.toString();
 }

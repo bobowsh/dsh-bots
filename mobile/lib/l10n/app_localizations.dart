@@ -1544,6 +1544,12 @@ abstract class AppLocalizations {
   /// **'Asks you'**
   String get askingChip;
 
+  /// No description provided for @triageChip.
+  ///
+  /// In en, this message translates to:
+  /// **'Bot on it'**
+  String get triageChip;
+
   /// No description provided for @approvalChip.
   ///
   /// In en, this message translates to:
