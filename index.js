@@ -1214,12 +1214,23 @@ export function apply(ctx, config, deps = {}) {
   async function optimizePersona(body) {
     const persona = String(body.persona ?? '');
     if (!persona.trim()) return { ok: false, reason: 'empty' };
-    let sel = body.model && typeof body.model === 'object' && typeof body.model.provider === 'string' && body.model.provider && typeof body.model.model === 'string' && body.model.model ? selectionOf(body.model) : null;
+    // Extract model selection — defensive against null/whitespace/provider issues
+    let sel = null;
+    if (body.model && typeof body.model === 'object' && !Array.isArray(body.model)) {
+      const p = String(body.model.provider ?? '').trim();
+      const m = String(body.model.model ?? '').trim();
+      if (p && m) sel = { provider: p, model: m, ...(body.model.reasoningEffort ? { reasoningEffort: String(body.model.reasoningEffort) } : {}) };
+    }
+    // Fallback to settings.memory.model
     if (!sel) sel = settings.get().memory.model ?? null;
+    // Fallback to Harness default agent model
     if (!sel) {
       try {
         const def = service(ctx, 'agentDefaultModel')?.currentSelection?.();
-        if (def?.provider && def?.model) sel = { provider: def.provider, model: def.model };
+        if (def?.provider && typeof def.provider === 'string' && def.provider.trim() &&
+            def?.model && typeof def.model === 'string' && def.model.trim()) {
+          sel = { provider: def.provider.trim(), model: def.model.trim() };
+        }
       } catch {
         // No default either.
       }
@@ -1236,7 +1247,13 @@ export function apply(ctx, config, deps = {}) {
     try {
       reply = await complete(sel, p.system, p.user, { purpose: 'bots-persona-optimize', sessionId: 'bots-persona-optimize', maxTokens: 1500, timeoutMs: 45_000 });
     } catch (error) {
-      return { ok: false, reason: String(error?.message ?? error) };
+      const msg = String(error?.message ?? error);
+      // Map low-level model/service errors to friendly "no-model" so frontend shows actionable hint.
+      const lower = msg.toLowerCase();
+      if (/invalid.*model|model.*not.*found|unknown.*model|no\s+(adapter|service)|no\s+adapter/i.test(lower)) {
+        return { ok: false, reason: 'no-model' };
+      }
+      return { ok: false, reason: msg };
     }
     const text = cleanOptimizedPersona(reply?.text);
     if (!text) return { ok: false, reason: 'empty-result' };
