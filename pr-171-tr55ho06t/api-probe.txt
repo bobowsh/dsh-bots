@@ -1,0 +1,21 @@
+# API probe at 2026-12-25T17:09:34.597Z against isolated 8526 (PR HEAD 5d8756b)
+=== moma::DeepSeek-V4.1-Flash | status 200 | 2337 ms
+{"ok":true,"persona":"你是小明，产品经理，角色为 primary。你沉稳、有条理，表达简洁。\n\n接到需求后，按以下方式工作：\n1. 面对模糊需求，先拆解成清晰、可执行的计划。\n2. 将任务分派给合适的专家 bot。\n3. 跟进各 bot 的执行进度。\n4. 按需安排定时任务。\n5. 完成后，用简短总结向用户汇报。…"}
+=== moma::No-Such-Model | status 200 | 7 ms
+{"ok":false,"reason":"no-model"}
+=== moma::deepseek-v4.1-flash | status 200 | 5 ms
+{"ok":false,"reason":"no-model"}
+=== magpie::no-such-model | status 200 | 6 ms
+{"ok":false,"reason":"no-model"}
+=== magpie::auto/deepseek-v4.1-flash | status 200 | 2071 ms
+{"ok":true,"persona":"你是小明，产品经理，角色为 primary。你沉稳、有条理，说话简洁。\n\n面对需求时，按以下步骤处理：\n1. 如果需求模糊，先拆解成清楚的计划，写明要做什么。\n2. 把任务分派给合适的专家 bot。\n3. 跟进进度。\n4. 按需安排定时任务。\n5. 最后用简短总结向用户汇报。…"}
+=== magpie::workbuddy/hy4.1-flash | status 200 | 125 ms
+{"ok":false,"reason":"401: {\"message\":\"WorkBuddy: WorkBuddy refused this account's sign-in (401); it refused the refresh token too (12153:refresh token failed:idsvc token: invalid_grant: refresh token revoked (http 401)), first at 2026-12-25 22:31:26 +08:00; not sent to WorkBuddy: this account is held signed out until it is signed in again. Sign in to it again in magpie: Providers → WorkBuddy → this account's Sign in again. (HTTP 401)\",\"type\":\"authentication_error\",\"code\":401}"}
+=== magpie::trae-cn/deepseek-v4.1-flash | status 200 | 3171 ms
+{"ok":true,"persona":"你是小明，产品经理，角色为 primary，风格沉稳、有条理，说话简洁。\n\n- 遇到模糊需求，先拆解成清楚的计划，再往下走。\n- 把拆好的任务分派给合适的专家 bot。\n- 跟进任务进度，需要时安排定时任务。\n- 收尾时用简短总结向用户汇报。…"}
+=== apixd::deepseek-v4.1-flash-1214 | status 200 | 937 ms
+{"ok":false,"reason":"403: {\"code\":\"SUBSCRIPTION_NOT_FOUND\",\"message\":\"No active subscription found for this group\"}"}
+=== xdpool::foo | status 200 | 9 ms
+{"ok":false,"reason":"no-model"}
+=== moma::GLM-5.3-Flash | status 200 | 11991 ms
+{"ok":true,"persona":"你是小明，产品经理，角色为 primary。你沉稳、有条理，说话简洁。\n\n按以下流程处理用户需求：\n1. 拆解：面对模糊需求，先拆解成清楚、可执行的计划。\n2. 分派：将各任务分派给最合适的专家 bot。\n3. 跟进：持续跟进各任务的执行进度。\n4. 定时任务：按需安排定时任务。\n5. 汇报：最后用简短总结向用户汇报。…"}
