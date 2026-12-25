@@ -10,10 +10,10 @@ process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-persona-route-'));
 const { apply } = await import('../index.js');
 
 /** Minimal Harness stand-in that lets `apply` mount its panel routes and inject `complete`. */
-function harness(deps = {}) {
+function harness(deps = {}, services = {}) {
   const emptyAgents = { list: () => [], get: () => undefined };
   const ctx = {
-    get: () => undefined,
+    get: (name) => services[name],
     on() {},
     effect() {},
     logger: { warn() {}, info() {}, error() {}, debug() {} },
@@ -156,4 +156,82 @@ test('persona/optimize only uses a well-formed model selection', async () => {
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'no-model');
   assert.equal(called, 0);
+});
+
+// --- Regression tests for the Issue #170 fix -------------------------------------------------------
+
+const llmError = (message, code) => Object.assign(new Error(message), { code });
+const defaultModel = { agentDefaultModel: { currentSelection: () => ({ provider: ' magpie ', model: ' auto/deepseek-v4.1-flash ' }) } };
+
+test('persona/optimize skips blank or malformed body.model and falls back to the default model, trimmed', async () => {
+  let seen;
+  const api = harness({ complete: async (req) => (seen = req, { text: 'ok' }) }, defaultModel);
+  for (const model of [{ provider: '   ', model: '   ' }, [], { provider: 'magpie', model: '' }, null]) {
+    seen = undefined;
+    const res = await api.request('POST', '/persona/optimize', { ...baseBody, model });
+    assert.equal(res.ok, true);
+    assert.equal(seen.provider, 'magpie');
+    assert.equal(seen.model, 'auto/deepseek-v4.1-flash');
+  }
+});
+
+test('persona/optimize skips a whitespace-only settings.memory.model and uses the default model', async () => {
+  let seen;
+  const api = harness({ complete: async (req) => (seen = req, { text: 'ok' }) }, defaultModel);
+  await api.request('POST', '/settings', { patch: { memory: { model: { provider: '   ', model: '   ' } } } });
+  try {
+    const res = await api.request('POST', '/persona/optimize', { ...baseBody, model: undefined });
+    assert.equal(res.ok, true);
+    assert.equal(seen.provider, 'magpie');
+    assert.equal(seen.model, 'auto/deepseek-v4.1-flash');
+  } finally {
+    await api.request('POST', '/settings', { patch: { memory: { model: null } } });
+  }
+});
+
+test('persona/optimize maps model-unavailable errors (LlmError code or Harness text) to no-model', async () => {
+  const errors = [
+    llmError('pi-ai provider "magpie" has no configured model "auto/deepseek-v4.1-flash"', 'UNKNOWN_MODEL'),
+    llmError('DeepSeek model "x" is not supported by DeepSeek Harness; current version is 1.2.3', 'MODEL_UNSUPPORTED'),
+    llmError('no adapter registered for provider "xdpool"', 'NO_ADAPTER'),
+    llmError('no model service in this Harness'),
+    llmError('provider rejected the request', 'UNKNOWN_MODEL'),
+  ];
+  for (const err of errors) {
+    const api = harness({ complete: async () => { throw err; } });
+    const res = await api.request('POST', '/persona/optimize', baseBody);
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, 'no-model');
+  }
+});
+
+test('persona/optimize keeps unrelated model errors raw instead of mapping them to no-model', async () => {
+  const api = harness({ complete: async () => { throw new Error('invalid model output: empty choices'); } });
+  const res = await api.request('POST', '/persona/optimize', baseBody);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'invalid model output: empty choices');
+});
+
+test('persona/optimize keeps the LlmError code of a llm.stream finish failure and maps it to no-model', async () => {
+  const llm = {
+    stream: async function* () {
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: 'provider rejected the request', code: 'UNKNOWN_MODEL' } } };
+    },
+  };
+  const api = harness({}, { llm });
+  const res = await api.request('POST', '/persona/optimize', baseBody);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'no-model');
+});
+
+test('persona/optimize maps pi-ai "does not own provider" finish failure without a code to no-model', async () => {
+  const llm = {
+    stream: async function* () {
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: 'pi-ai adapter does not own provider "magpie"' } } };
+    },
+  };
+  const api = harness({}, { llm });
+  const res = await api.request('POST', '/persona/optimize', baseBody);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'no-model');
 });

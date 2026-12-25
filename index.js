@@ -1157,6 +1157,18 @@ export function apply(ctx, config, deps = {}) {
 
   // --- models ----------------------------------------------------------------------------
   const selectionOf = (m) => ({ provider: m.provider, model: m.model, ...(m.reasoningEffort ? { reasoningEffort: m.reasoningEffort } : {}) });
+  /** A model selection with trimmed, non-empty provider and model; null for anything else. */
+  const normalizeSelection = (m) => {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+    const provider = typeof m.provider === 'string' ? m.provider.trim() : '';
+    const model = typeof m.model === 'string' ? m.model.trim() : '';
+    if (!provider || !model) return null;
+    const effort = typeof m.reasoningEffort === 'string' ? m.reasoningEffort.trim() : '';
+    return { provider, model, ...(effort ? { reasoningEffort: effort } : {}) };
+  };
+  /** LlmError codes (and a few message texts) that mean the chosen model cannot be used here. */
+  const MODEL_UNAVAILABLE_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'INVALID_CONFIG']);
+  const MODEL_UNAVAILABLE_TEXT = /no\s+adapter|does\s+not\s+own\s+provider|no\s+configured\s+model|no\s+model\s+service|is\s+not\s+supported\s+by|unknown\s+model|model\s+not\s+found/i;
   /** The model a bot runs on now: its own choice, its conversation's, else the Harness default. */
   function modelOfBot(bot) {
     if (bot?.model) return selectionOf(bot.model);
@@ -1199,9 +1211,14 @@ export function apply(ctx, config, deps = {}) {
     for await (const c of llm.stream({ provider: sel.provider, model: sel.model, system, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens, purpose, signal, sessionId })) {
       if (c?.type === 'text-delta') parts.set(c.index, (parts.get(c.index) ?? '') + c.text);
       else if (c?.type === 'usage') usage = c.usage;
-      else if (c?.type === 'finish' && (c.reason?.kind === 'error' || c.reason?.kind === 'aborted')) failure = c.reason.failure?.message ?? c.reason.kind;
+      else if (c?.type === 'finish' && (c.reason?.kind === 'error' || c.reason?.kind === 'aborted')) failure = c.reason.failure && typeof c.reason.failure === 'object' ? c.reason.failure : { message: String(c.reason.failure ?? c.reason.kind) };
     }
-    if (failure) throw new Error(String(failure));
+    if (failure) {
+      // Keep the LlmError code so callers can tell a model that cannot be used here from other failures.
+      const err = new Error(String(failure.message ?? failure));
+      if (failure.code) err.code = failure.code;
+      throw err;
+    }
     return { text: [...parts.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t).join(''), usage };
   }
 
@@ -1214,12 +1231,13 @@ export function apply(ctx, config, deps = {}) {
   async function optimizePersona(body) {
     const persona = String(body.persona ?? '');
     if (!persona.trim()) return { ok: false, reason: 'empty' };
-    let sel = body.model && typeof body.model === 'object' && typeof body.model.provider === 'string' && body.model.provider && typeof body.model.model === 'string' && body.model.model ? selectionOf(body.model) : null;
-    if (!sel) sel = settings.get().memory.model ?? null;
+    // The model the person is editing the bot on, else the memory model, else Harness's default.
+    // Every source goes through the same check, so a blank or malformed entry falls through.
+    let sel = normalizeSelection(body.model);
+    if (!sel) sel = normalizeSelection(settings.get().memory.model);
     if (!sel) {
       try {
-        const def = service(ctx, 'agentDefaultModel')?.currentSelection?.();
-        if (def?.provider && def?.model) sel = { provider: def.provider, model: def.model };
+        sel = normalizeSelection(service(ctx, 'agentDefaultModel')?.currentSelection?.());
       } catch {
         // No default either.
       }
@@ -1236,7 +1254,12 @@ export function apply(ctx, config, deps = {}) {
     try {
       reply = await complete(sel, p.system, p.user, { purpose: 'bots-persona-optimize', sessionId: 'bots-persona-optimize', maxTokens: 1500, timeoutMs: 45_000 });
     } catch (error) {
-      return { ok: false, reason: String(error?.message ?? error) };
+      const msg = String(error?.message ?? error);
+      // Unknown provider / model or no adapter is "pick another model", not a raw failure.
+      if (MODEL_UNAVAILABLE_CODES.has(String(error?.code ?? '')) || MODEL_UNAVAILABLE_TEXT.test(msg)) {
+        return { ok: false, reason: 'no-model' };
+      }
+      return { ok: false, reason: msg };
     }
     const text = cleanOptimizedPersona(reply?.text);
     if (!text) return { ok: false, reason: 'empty-result' };
