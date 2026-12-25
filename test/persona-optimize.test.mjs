@@ -157,3 +157,23 @@ test('persona/optimize only uses a well-formed model selection', async () => {
   assert.equal(res.reason, 'no-model');
   assert.equal(called, 0);
 });
+
+// --- New test cases for regression / fail-path coverage (Issue #170 fix) ----
+
+test('persona/optimize maps Harness "no configured model" error to no-model reason', async () => {
+  const api = harness({
+    complete: async () => { throw new Error('pi-ai provider "magpie" has no configured model "workbuddy/hy4.1-flash"'); },
+  });
+  const res = await api.request('POST', '/persona/optimize', baseBody);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'no-model');
+});
+
+test('persona/optimize maps Harness "model not supported" error to no-model reason', async () => {
+  const api = harness({
+    complete: async () => { throw new Error('DeepSeek model "xxx" is not supported by DeepSeek Harness'); },
+  });
+  const res = await api.request('POST', '/persona/optimize', baseBody);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'no-model');
+});

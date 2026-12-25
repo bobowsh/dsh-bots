@@ -1250,7 +1250,7 @@ export function apply(ctx, config, deps = {}) {
       const msg = String(error?.message ?? error);
       // Map low-level model/service errors to friendly "no-model" so frontend shows actionable hint.
       const lower = msg.toLowerCase();
-      if (/invalid.*model|model.*not.*found|unknown.*model|no\s+(adapter|service)|no\s+adapter/i.test(lower)) {
+      if (/invalid.*model|model.*not.*found|unknown.*model|no\s*(adapter|service|configured.*model)|is not supported|model.*not supported/i.test(lower)) {
         return { ok: false, reason: 'no-model' };
       }
       return { ok: false, reason: msg };
