@@ -1869,7 +1869,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         inlineBadge ? null : badge > 0 ? h('span', { style: { marginLeft: 'auto', display: 'inline-flex', flex: 'none' } }, h(NeedsBadge, { n: badge, label: badgeLabel, attr: badgeAttr })) : count > 0 ? h('span', { 'data-dsh-bots-nav-count': count, title: countLabel || undefined, style: { flex: 'none', marginLeft: 'auto', fontSize: TINY, color: C.muted, fontVariantNumeric: 'tabular-nums' } }, count > 99 ? '99+' : String(count)) : null,
       );
     };
-    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, onImportOld, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {}, prPending = 0, onExportImport }) {
+    function Rail({ t, bots, primaryId, selected, onSelect, onNew, onNewTeam, onEditTeam, onTeams, onImportOld, view, onActivity, messageCount, onUsage, onMemory, onApps, appCount = 0, onSettings, teamNotes, onTasks, onProjects, attention = 0, openTasks = 0, taskRunning = 0, taskQueued = 0, onNeeds, needCounts = {}, prPending = 0, onExportImport, onLeave = null }) {
       const needsWaiting = Number(needCounts?.waiting) || 0;
       // The two the person asked to see apart: To do cards (no task yet) and cards under way.
       const needsTodo = Number(needCounts?.todo) || 0;
@@ -1956,7 +1956,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           // --dsh-frame-leading-clearance (160px on macOS) while they do. The rail is too narrow to make room
           // beside them, so its head moves down below their 11–39px band; 0 when nothing is there.
           { 'data-dsh-bots-rail-head': true, 'data-window-drag': true, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '14px 14px 10px', paddingTop: 'calc(14px + min(var(--dsh-frame-leading-clearance, 0px), 32px))' } },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15 } }, h(BotsGlyph, { size: 18, active: true }), t('title')),
+          h(
+            'div',
+            { style: { display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15 } },
+            // In the glyph's place: at its narrowest the rail has no room for both.
+            onLeave ? h(Btn, { kind: 'ghost', size: 'sm', icon: Icon.back(16), title: t('backToHarness'), onClick: onLeave, 'data-dsh-bots-leave': true, style: { margin: '0 -4px' } }) : h(BotsGlyph, { size: 18, active: true }),
+            t('title'),
+          ),
           h(
             'div',
             { style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 4 } },
@@ -13159,6 +13165,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     };
     function SettingsModal({ t, catalog, bots = [], onClose, toast }) {
       const [form, setForm] = useState(null);
+      const [foldSidebar, setFoldSidebar] = useState(readFold);
+      const canFold = hostEnv?.canFoldSidebar() === true;
       const [busy, setBusy] = useState(false);
       useEffect(() => {
         void getJson('settings').then((r) => r?.settings && setForm({ ...r.settings, tickets: { ...TICKET_DEFAULTS, ...(r.settings.tickets ?? {}) }, display: { botMessages: 'line', ...(r.settings.display ?? {}) } }));
@@ -13173,6 +13181,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .then((r) => {
             if (r?.ok) {
               tookSettings(r.settings);
+              if (canFold && foldSidebar !== readFold()) hostEnv.foldSidebar(foldSidebar);
               toast(t('settingsSaved'));
               onClose();
             } else toast(r?.reason || t('saveFailed'), 'error');
@@ -13192,6 +13201,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         !form
           ? h('div', { style: { color: C.faint, fontSize: SMALL } }, t('loading'))
           : [
+              canFold
+                ? h(Section, { key: 'panel', title: t('setPanel') }, row(t('setFoldSidebar'), t('setFoldSidebarHint'), h(Switch, { on: foldSidebar, onChange: setFoldSidebar, title: t('setFoldSidebar'), 'data-dsh-bots-setting': 'foldSidebar' })))
+                : null,
               h(
                 Section,
                 { key: 'chat', title: t('setChat') },
@@ -14618,6 +14630,130 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    // --- Harness's sidebar while Bots is open (#74) ---------------------------------------------
+
+    /** Fold it while Bots is open: off until switched on in Settings, kept in this browser like the widths. */
+    const FOLD_KEY = 'dsh-bots:fold-sidebar';
+    function readFold() {
+      try {
+        return globalThis.localStorage?.getItem(FOLD_KEY) === '1';
+      } catch {
+        return false;
+      }
+    }
+    function writeFold(on) {
+      try {
+        globalThis.localStorage?.setItem(FOLD_KEY, on ? '1' : '0');
+      } catch {
+        // Not kept: the sidebar stays as it is.
+      }
+    }
+    /** How long the layout gets to settle: after the window crosses one of the widths below, or the panel closes over a new topic. */
+    const SIDEBAR_SETTLE_MS = 300;
+    /** Harness keeps the sidebar open or closed separately in a wide and a narrow window; under 768px it is a drawer, which closes by itself. */
+    function windowBand() {
+      const width = Number(globalThis.innerWidth);
+      return width < 768 ? 'drawer' : width < 1024 ? 'narrow' : 'wide';
+    }
+    /**
+     * Folds Harness's sidebar when Bots opens and opens it again when Bots closes. Harness lets a plugin toggle
+     * the sidebar (`layout.toggleSidebar`) but not read it: only what sits in the sidebar is told whether it is
+     * open (`wide`, passed on here by SidebarWatch). So it is folded only when known to be open, and opened again
+     * only when Bots folded it.
+     */
+    function sidebarFolder() {
+      let layout = null;
+      let open; // what the sidebar last said; undefined until it has
+      let band = windowBand();
+      let inside = false; // Bots is on screen
+      let folded = null; // the window band Bots folded it in
+      let byHand = false; // opened by hand over Bots: left alone until Bots opens again
+      let timer = null;
+      const toggle = (to) => {
+        open = to;
+        try {
+          layout.toggleSidebar();
+        } catch {
+          // Gone with the layout.
+        }
+      };
+      const fold = () => {
+        if (!layout || !readFold() || byHand || folded || open !== true || windowBand() === 'drawer') return;
+        folded = windowBand();
+        toggle(false);
+      };
+      const unfold = () => {
+        // Folded in a wide window that is narrow now: once it is wide again.
+        if (folded !== windowBand()) return;
+        folded = null;
+        if (open === false) toggle(true);
+      };
+      const now = () => {
+        clearTimeout(timer);
+        timer = null;
+        if (inside) fold();
+        else unfold();
+      };
+      const later = () => {
+        clearTimeout(timer);
+        timer = setTimeout(now, SIDEBAR_SETTLE_MS);
+      };
+      return {
+        usable: () => layout !== null && open !== undefined,
+        attach(service) {
+          if (typeof service?.toggleSidebar === 'function') layout = service;
+        },
+        detach() {
+          clearTimeout(timer);
+          timer = null;
+          unfold();
+          layout = null;
+          inside = false;
+        },
+        /** The switch in Settings: it works at once, Bots being open. */
+        set(on) {
+          writeFold(on);
+          byHand = false;
+          if (on) now();
+          else unfold();
+        },
+        /** The layout changed: the panel shown now, and whether the person left Bots by its own button. */
+        look(panel, left) {
+          if (band !== windowBand()) {
+            band = windowBand();
+            // Crossing a width closes what was opened in a narrow window: nothing to put back.
+            if (folded === 'narrow') folded = null;
+            later();
+          }
+          if ((panel === PANEL_ID) === inside) return;
+          inside = !inside;
+          byHand = false;
+          // Closed over a new topic, the panel is back in a moment (see watchPanel): the sidebar does not flash open.
+          if (panel === null && !left) later();
+          else now();
+        },
+        /** The sidebar says whether it is open (a drawer always says so). */
+        said(wide) {
+          const before = open;
+          open = wide;
+          if (timer !== null || before === wide) return;
+          if (before === undefined) {
+            if (inside) fold();
+          } else if (wide && windowBand() !== 'drawer') {
+            if (folded === windowBand()) folded = null;
+            byHand = inside;
+          }
+        },
+      };
+    }
+    /** Sits in the sidebar's foot and shows nothing: it is told there whether the sidebar is open. */
+    function SidebarWatch({ wide, onWide }) {
+      useEffect(() => {
+        if (typeof wide === 'boolean') onWide(wide);
+      }, [wide]);
+      return null;
+    }
+
     // --- the panel ----------------------------------------------------------------------------
 
     function BotsPanel(props) {
@@ -14806,6 +14942,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           needCounts: s.state?.needs ?? {},
           prPending,
           onExportImport: (mode) => setExportImport(mode),
+          onLeave: env.canPanel?.() ? () => env.leavePanel() : undefined,
         }),
         h(
           'div',
@@ -16504,6 +16641,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         phoneNotifyOk: 'Last delivered {seen}',
         phoneNotifyNever: 'Nothing sent yet',
         phoneNotifyFailing: 'Failing since {since}: {error}',
+        backToHarness: 'Back to Harness',
+        setPanel: 'Panel',
+        setFoldSidebar: 'Fold the Harness sidebar while Bots is open',
+        setFoldSidebarHint: 'It opens again when you leave Bots. Open it by hand over Bots and it stays open. Only in this browser.',
         setChat: 'Chat',
         setBotMessages: 'Messages between bots',
         setBotMessagesHint_line: 'One line each: who hands what to whom, its stage and time. A click opens the task.',
@@ -18121,6 +18262,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         phoneNotifyOk: '{seen}送达过',
         phoneNotifyNever: '还没发过',
         phoneNotifyFailing: '从 {since} 起发不出去：{error}',
+        backToHarness: '返回 Harness',
+        setPanel: '面板',
+        setFoldSidebar: '打开 Bots 时收起 Harness 左栏',
+        setFoldSidebarHint: '离开 Bots 时恢复。在 Bots 里手动展开后，这次就不再收起。只对这个浏览器生效。',
         setChat: '聊天',
         setBotMessages: 'Bot 之间的消息',
         setBotMessagesHint_line: '每条一行：谁把什么交给谁、进度和时间。点一下打开任务。',
@@ -19332,6 +19477,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             return undefined;
           }
         };
+        const sidebar = sidebarFolder();
+        /** The person went back to Harness by the panel's own button: nothing brings the panel back until it is opened again. */
+        let left = false;
         /** Show the panel again, on the chat it showed. */
         const bringBack = (botId) => {
           if (botId) navigate(botId);
@@ -19387,7 +19535,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             // Bots view stays up is the person's call; and only if the Bots view is still the one
             // on screen when the tick lands.
             if (was !== PANEL_ID && now === PANEL_ID) later(() => { if (shownPanel() === PANEL_ID) foldSidebar(layout); }, 0);
-            if (was !== PANEL_ID || now !== null) return;
+            if (now === PANEL_ID) left = false;
+            if (was !== PANEL_ID || now !== null || left) return;
             const at = Date.now();
             if (at - (Number(store.rotatingAt) || 0) < ROTATE_WINDOW_MS) return void bringBack(store.lastChat);
             // The Host may have started the topic (a message after a quiet spell, a long conversation): ask it, twice at most.
@@ -19395,7 +19544,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               Promise.resolve(refreshState()).then((st) => {
                 const rotated = Number(st?.rotatedAt) || 0;
                 if (rotated && Math.abs(rotated - (at + (Number(store.skew) || 0))) < ROTATE_WINDOW_MS) {
-                  if (shownPanel() === null) bringBack(store.lastChat);
+                  if (shownPanel() === null && !left) bringBack(store.lastChat);
                 } else if (tries > 1) later(() => void check(tries - 1), 1200);
               });
             void check(2).catch(() => {});
@@ -19504,10 +19653,22 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             return openPanel();
           },
           openPanel,
+          /** Back to the Harness conversation behind the panel. */
+          leavePanel: () => {
+            left = true;
+            try {
+              service('layout').selectPanel(null);
+            } catch {
+              left = false;
+            }
+          },
+          /** Whether Harness lets Bots fold its sidebar, and the switch for it (Settings → Panel). */
+          canFoldSidebar: () => sidebar.usable(),
+          foldSidebar: (on) => sidebar.set(on),
           /** After a topic started from here: the panel was closed over it (now, or a moment later), so it comes back. */
           keepPanel: (botId) => {
             const again = () => {
-              if (shownPanel() === null) bringBack(botId);
+              if (shownPanel() === null && !left) bringBack(botId);
             };
             again();
             setTimeout(again, 1500);

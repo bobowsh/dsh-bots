@@ -133,6 +133,8 @@ dividers. This browser remembers each of these four widths separately. When spac
 chat, the file preview moves below it and the chat narrows for the time being. Widen the window to restore your
 widths. The Harness sidebar stays as you left it. The tasks and requests pages use the same width for their content, and follow the chat when you drag it.
 
+The **←** at the top left of the Bots navigation goes back to Harness.
+
 <!-- screenshot: a quoted reply in the chat -->
 
 - In chats, threads and task details, composing with an input method does not redraw the message or report list on each keystroke. Enter can confirm a candidate without sending it; after composition, Enter sends and Shift+Enter starts a new line.

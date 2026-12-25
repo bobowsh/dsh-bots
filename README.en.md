@@ -89,6 +89,8 @@ Once a team is hired, one sentence sets it to work:
 >
 > **Compass → You**: This week: bugs cleared; launch draft for your review tomorrow. Decision needed: do we raise the price?
 
+The **←** at the top left of the Bots navigation goes back to Harness; showing Bots folds Harness's sidebar away on the way in.
+
 Atlas, the dispatcher, hands the work to the one-person company's lead, Compass. Each of Compass's three messages to a
 teammate opens a task, the three tasks run at the same time, and Compass answers you once. Bots answer in the
 language you write in.

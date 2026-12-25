@@ -7907,6 +7907,37 @@ test('threads: showing the Bots view folds Harness\'s left sidebar away (#104)',
   }
 });
 
+test('the rail goes back to Harness, and a topic that just started does not bring the panel back (#74)', async (t) => {
+  const subs = new Set();
+  const layout = {
+    info: { activePanelId: 'bots' },
+    selected: [],
+    selectPanel(id) {
+      layout.selected.push(id);
+      layout.info = { activePanelId: id };
+      for (const fn of [...subs]) fn();
+    },
+    panelInfo: { getSnapshot: () => layout.info, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) },
+  };
+  const v = await threadsChat({ services: { layout }, state: { rotatedAt: Date.now() } });
+  click(v.tree, 'data-dsh-bots-new-topic', 'chat');
+  const [back] = findAll(v.tree, (n) => n.props['data-dsh-bots-leave']);
+  assert.equal(back.props.title, 'Back to Harness');
+  back.props.onClick();
+  for (let i = 0; i < 4; i += 1) await flush();
+  assert.deepEqual(layout.selected, [null]);
+  // Opened again, the next topic brings it back as before.
+  layout.selectPanel('bots');
+  layout.selectPanel(null);
+  await flush();
+  assert.deepEqual(layout.selected, [null, 'bots', null, 'bots']);
+  v.hooks.runCleanups();
+  // A Harness whose layout cannot show panels has no button.
+  const w = await threadsChat({ services: { layout: {} } });
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-leave']).length, 0);
+  w.hooks.runCleanups();
+});
+
 test('threads: the Bots view opens by itself when the page starts (#118)', async () => {
   // A layout whose panelInfo is observable, like Harness's; null = the Conversation shows.
   const layoutWith = (activePanelId = null) => {
@@ -7968,6 +7999,7 @@ test('threads: the Bots view opens by itself when the page starts (#118)', async
   c.notify();
   assert.equal(attempts, 2, 'once entered, later changes do not try again');
   assert.deepEqual(c.st.selects, ['bots']);
+
 });
 
 test('threads: every new word has English and Chinese', async () => {

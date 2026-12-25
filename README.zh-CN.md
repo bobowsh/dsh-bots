@@ -22,4 +22,6 @@ bot 分派工作时多带了汇报用的状态（有的模型会把参数全填�
 
 这台电脑上的脚本和工具可以通过 Hook 往看板派活、查进展，在面板「设置 → Hook」里启用，见[从脚本和其他工具派活](docs/guide.md#从脚本和其他工具派活)。
 
+从 Bots 返回 Harness 的按钮，以及打开 Bots 时自动收起 Harness 原生左栏的开关，见[聊天](docs/guide.md#聊天回复一条消息就开一个讨论串)。
+
 The Chinese version is now [README.md](README.md); the English one is [README.en.md](README.en.md).
