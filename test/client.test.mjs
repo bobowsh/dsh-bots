@@ -11447,6 +11447,7 @@ for (const kind of ['chat', 'thread']) {
     });
     const events = { addEventListener() {}, removeEventListener() {} };
     shim('document', { ...events, visibilityState: 'visible', hasFocus: () => false, activeElement: null });
+    shim('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const chat = kind === 'chat';
     const question = { id: 'mtyping1', from: 'bot-a', to: 'user', chat: 'bot-a', kind: 'reply', ticket: 'tquestion', status: 'question', text: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], at: T0 + 20 * MIN, ...(chat ? {} : { topic: 'pbeijing1' }) };
     const v = await threadsChat(chat ? { items: [...mainItems(), question] } : { replies: { pbeijing1: [...beijingReplies(), question] } });
@@ -11460,7 +11461,7 @@ for (const kind of ['chat', 'thread']) {
     const field = { tagName: 'TEXTAREA' };
     let unread = null;
     const el = { ...events, scrollHeight: 2000, clientHeight: 500, scrollTop: 1500, contains: (x) => x === field, querySelector: () => unread, querySelectorAll: () => [], getBoundingClientRect: () => ({ top: 0 }) };
-    const content = {};
+    const content = { nodeType: 1, childNodes: [], getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }) };
     scroller().props.ref.current = el;
     scroller().children[0].props.ref.current = content;
     await v.rerender(1);
@@ -12318,3 +12319,204 @@ test('regression (full-width slash): the Bots composer opens its `/` menu for `ï
     v.hooks.runCleanups();
   }
 });
+
+/**
+ * A thread as a browser lays it out, 500px of it in view from y = 100: `rows` are cards (60px tall) or texts
+ * (how many 10px characters, on 20px lines) that wrap at the room it has, or at the chat's column when narrower.
+ */
+function laidOutThread(rows) {
+  const page = { room: 1000, column: 800 };
+  const perLine = () => Math.floor(Math.min(page.room, page.column) / 10);
+  const heightOf = (n) => (n === 'card' ? 60 : Math.ceil(n / perLine()) * 20);
+  const total = (list) => list.reduce((sum, n) => sum + heightOf(n), 0);
+  const rect = (top, height) => ({ top, bottom: top + height, height });
+  let scrolled = 0;
+  const topOf = (i) => 100 - page.box.scrollTop + total(page.rows.slice(0, i));
+  const row = (n, i) => {
+    const el = { nodeType: 1, childNodes: [], getBoundingClientRect: () => rect(topOf(i), heightOf(n)) };
+    if (n !== 'card') {
+      el.childNodes.push({
+        nodeType: 3,
+        childNodes: [],
+        length: n,
+        rectOf: (from, to) => rect(topOf(i) + Math.floor(from / perLine()) * 20, (Math.ceil(to / perLine()) - Math.floor(from / perLine())) * 20),
+      });
+    }
+    return el;
+  };
+  page.rows = [...rows];
+  page.content = { nodeType: 1, childNodes: rows.map(row), get clientWidth() { return page.room; }, getBoundingClientRect: () => rect(topOf(0), total(page.rows)) };
+  page.box = {
+    clientHeight: 500,
+    get scrollHeight() { return total(page.rows); },
+    get scrollTop() { return Math.max(0, Math.min(scrolled, this.scrollHeight - 500)); },
+    set scrollTop(px) { scrolled = Math.max(0, Math.min(px, this.scrollHeight - 500)); },
+    contains: (x) => page.content.childNodes.some((el) => el === x || el.childNodes.includes(x)),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => rect(100, 500),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  page.add = (n) => {
+    page.content.childNodes.push(row(n, page.rows.length));
+    page.rows.push(n);
+  };
+  /** Where character `at` of row `i` is, or the row itself. */
+  page.at = (i, at) => (at === undefined ? topOf(i) : page.content.childNodes[i].childNodes[0].rectOf(at, at + 1).top);
+  return page;
+}
+
+for (const kind of ['chat', 'thread', 'history']) {
+  test(`${kind}: a pane opening or closing beside it leaves the reader where they are; at the bottom it stays there (#88)`, async (t) => {
+    const timers = [];
+    t.mock.method(globalThis, 'setInterval', (fn, ms) => timers.push({ fn, ms }));
+    t.mock.method(globalThis, 'clearInterval', () => {});
+    const shim = (key, value) => {
+      const old = Object.getOwnPropertyDescriptor(globalThis, key);
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+      t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+    };
+    shim('ResizeObserver', class {
+      constructor(measure) { this.measure = measure; }
+      observe(el) { el.resized = () => this.measure([{ contentRect: { width: 0 } }]); }
+      disconnect() {}
+    });
+    const page = laidOutThread([900, 'card', 1500, 'card', 700, 2000, 'card', 1200, 'card', 640]);
+    const { box, content } = page;
+    const events = { addEventListener() {}, removeEventListener() {} };
+    shim('document', {
+      ...events, visibilityState: 'visible', hasFocus: () => false, activeElement: null,
+      createRange: () => ({
+        setStart(node, from) { Object.assign(this, { node, from }); },
+        setEnd(node, to) { this.to = to; },
+        getBoundingClientRect() { return this.node.rectOf(this.from, this.to); },
+      }),
+    });
+    shim('getComputedStyle', () => ({ getPropertyValue: () => `${page.column}px` }));
+    const v = kind === 'history' ? await openView('data-dsh-bots-needs-entry') : await threadsChat();
+    Object.assign(window, events);
+    if (kind === 'thread') click(v.tree, 'data-dsh-bots-thread-bar', 'pbeijing1');
+    if (kind === 'history') {
+      click(v.tree, 'data-dsh-bots-need', 'nwaiting1');
+      await v.rerender();
+      click(v.tree, 'data-dsh-bots-need-history-toggle', 'nwaiting1');
+    }
+    await v.rerender();
+    const body = { chat: 'data-dsh-bots-thread', thread: 'data-dsh-bots-thread-body', history: 'data-dsh-bots-need-history-body' }[kind];
+    const scroller = () => findAll(v.tree, (n) => n.props[body] !== undefined)[0];
+    scroller().props.ref.current = box;
+    scroller().children[0].props.ref.current = content;
+    await v.rerender(1);
+    const scrolled = () => scroller().props.onScroll({ currentTarget: box });
+    const readAt = (px) => {
+      box.scrollTop = px;
+      scrolled();
+    };
+    /** The room changes, and the chat's column a moment after it, as a pane opens (600) or closes (1000). */
+    const resize = (room) => {
+      page.room = room;
+      content.resized();
+      page.column = Math.min(800, room - 80);
+      content.resized();
+    };
+    const bottom = () => box.scrollHeight - box.clientHeight;
+    content.resized();
+    assert.equal(box.scrollTop, bottom());
+
+    // At the bottom: still there, both ways.
+    resize(600);
+    assert.equal(box.scrollTop, bottom());
+    resize(1000);
+    assert.equal(box.scrollTop, bottom());
+
+    // Reading in the middle of a long message: the same line stays at the top, and comes back to the pixel.
+    const start = page.at(5) + box.scrollTop - 100;
+    readAt(start + 207); // 7px into the 11th line of row 5
+    assert.equal(page.at(5, 800), 93);
+    for (let i = 0; i < 3; i += 1) {
+      resize(600);
+      assert.equal(page.at(5, 800), 93);
+      resize(1000);
+      assert.equal(page.at(5, 800), 93);
+      assert.equal(box.scrollTop, start + 207);
+    }
+
+    // The browser's own scroll anchoring may move it first, and its scroll event may come before the resize is seen.
+    page.room = 600;
+    box.scrollTop += 150;
+    scrolled();
+    content.resized();
+    assert.equal(page.at(5, 800), 93);
+    resize(1000);
+    assert.equal(box.scrollTop, start + 207);
+
+    // A card clicked further down stays under the pointer, not what was at the top; closing goes back.
+    readAt(page.at(6) + box.scrollTop - 100 - 300);
+    const before = box.scrollTop;
+    assert.equal(page.at(6), 400);
+    scroller().props.onClickCapture({ currentTarget: box, target: content.childNodes[6] });
+    resize(600);
+    assert.equal(page.at(6), 400);
+    scrolled(); // of what was set here, not by the reader
+    resize(1000);
+    assert.equal(page.at(6), 400);
+    assert.equal(box.scrollTop, before);
+    // Something clicked in a menu over the thread is no place in it.
+    scroller().props.onClickCapture({ currentTarget: box, target: { nodeType: 1, childNodes: [], getBoundingClientRect: () => ({ top: 300, bottom: 320, height: 20 }) } });
+    resize(600);
+    assert.equal(page.at(6), 400);
+
+    // Read up a little in the narrow thread; closing the pane leaves less than that under it. It is not taken
+    // for being at the bottom: what comes next does not pull the reader down.
+    readAt(bottom() - 130);
+    resize(1000);
+    scrolled();
+    const left = box.scrollTop;
+    assert.ok(bottom() - left < 80);
+    page.add(4000);
+    content.resized();
+    assert.equal(box.scrollTop, left);
+
+    // The reader going back to the bottom follows it again.
+    readAt(bottom());
+    page.add(400);
+    content.resized();
+    assert.equal(box.scrollTop, bottom());
+    v.hooks.runCleanups();
+  });
+}
+
+test('the preview pane is first shown at its remembered width, and so is that of the next file (#88)', async (t) => {
+  const shim = (key, value) => {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  };
+  shim('localStorage', { getItem: (k) => (k === 'dsh-bots:width:preview' ? '420' : null), setItem() {} });
+  // The observer reports after the first layout, too late for it: here, never.
+  shim('ResizeObserver', class { observe() {} disconnect() {} });
+  const files = ['plan.txt', 'notes.txt'].map((name, index) => ({ name, path: `/work/${name}`, sessionId: 'sess-a', seq: 2, index }));
+  const v = await threadsChat({
+    items: [...mainItems(), { ...mainItems()[2], id: 'file', delivered: files }],
+    services: { remote: { workspaceFiles: { readBytes: async () => ({ ok: true, value: { data: new Uint8Array(), eof: true } }) } } },
+  });
+  const aside = () => findAll(v.tree, (n) => n.props['data-dsh-bots-preview-pane'] !== undefined)[0];
+  const width = () => aside().props.style['--dshb-pane-width'];
+  click(v.tree, 'data-dsh-bots-delivered-preview', 'plan.txt');
+  await v.rerender(1);
+  aside().props.ref({ parentElement: { clientWidth: 1500 } });
+  await v.rerender(1);
+  assert.equal(width(), '420px');
+  // Another file is another pane: right from its first render, before it is measured.
+  click(v.tree, 'data-dsh-bots-delivered-preview', 'notes.txt');
+  await v.rerender(1);
+  assert.equal(aside().props['data-dsh-bots-preview-pane'], 'notes.txt');
+  assert.equal(width(), '420px');
+  // The window got too narrow for both meanwhile: it is measured again as it mounts.
+  aside().props.ref({ parentElement: { clientWidth: 600 } });
+  await v.rerender(1);
+  assert.equal(width(), undefined);
+  v.hooks.runCleanups();
+});
+

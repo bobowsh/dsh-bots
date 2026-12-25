@@ -8,6 +8,7 @@ version is out ([Updates](docs/guide.en.md#updates)).
 ## Unreleased
 
 - **Cards on the board can show less, and a result can be marked read without opening it.** At the right of the filters, **Show progress** can be switched off to leave out the line under a card's title with its latest report; cards under **Waiting for you** keep it, since it says what a bot asks or what went wrong. It is on by default, and this browser remembers your choice. Cards under **To review** have **Mark read** at the bottom right: when knowing that it is done is enough, one click moves the card to **Done**. The phone app's board has neither for now. See [The board](docs/guide.en.md#the-board-every-request-as-a-card-filed-under-projects). (#91)
+- **Fixed: opening or closing a file preview moved the chat somewhere else, and the preview jumped to its width.** Click a file card while reading further up and the card stays where it is; close the preview and the chat is back where it was, no longer at the very bottom. A chat that was at the bottom stays there. The preview shows at the width you last dragged it to from the start, also when you switch files. Opening or closing a thread and dragging a divider keep your place too, and so do threads and a request's history. (#88)
 
 ## 0.36.0 — 2026-12-25
 

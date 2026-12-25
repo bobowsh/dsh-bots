@@ -1691,6 +1691,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** Red for action needed, the panel accent for unread replies and results. */
     const NeedsBadge = ({ n, label, attr, unread = false }) =>
       h('span', { [attr]: n, 'aria-label': label, title: label, style: { minWidth: 20, height: 20, padding: '0 6px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: unread ? C.label : C.error, color: unread ? C.onLabel : '#fff', fontSize: TINY, fontWeight: 700, fontVariantNumeric: 'tabular-nums', flex: 'none' } }, n > 99 ? '99+' : String(n));
+    /** The room each kind of pane last had: another file's pane starts from it, laid out right at once. */
+    const paneRoom = {};
     function ResizablePane({ kind, t, children, style, ...props }) {
       const { min, compact, initial, label } = paneSizes[kind];
       const key = `dsh-bots:width:${kind}`;
@@ -1703,11 +1705,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         }
       });
       const [pane, setPane] = useState(null);
-      const [available, setAvailable] = useState(0);
+      const [available, setAvailable] = useState(paneRoom[kind] ?? 0);
+      const measured = (px) => {
+        paneRoom[kind] = px;
+        setAvailable(px);
+      };
+      // Measured as it mounts: it is first painted at its own width, not at the one CSS falls back to (#88).
+      const mount = useRef((el) => {
+        setPane(el);
+        if (el?.parentElement) measured(el.parentElement.clientWidth);
+      }).current;
       useEffect(() => {
         const parent = pane?.parentElement;
         if (!parent || typeof ResizeObserver !== 'function') return;
-        const observer = new ResizeObserver(([entry]) => setAvailable(entry.contentRect.width));
+        const observer = new ResizeObserver(([entry]) => measured(entry.contentRect.width));
         observer.observe(parent);
         return () => observer.disconnect();
       }, [pane]);
@@ -1736,7 +1747,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // Removing the divider mid-drag can release capture after it has already unmounted.
         if (!wide && drag.current) stop();
       }, [wide]);
-      return h('aside', { ...props, id: `dshb-${kind}-pane`, ref: setPane, style: { ...style, '--dshb-pane-width': wide ? `${width}px` : undefined } }, children,
+      return h('aside', { ...props, id: `dshb-${kind}-pane`, ref: mount, style: { ...style, '--dshb-pane-width': wide ? `${width}px` : undefined } }, children,
         wide ? h('div', {
           className: 'dshb-resizer', 'data-window-drag-exclude': true, role: 'separator', tabIndex: 0, 'data-dsh-bots-resize': kind,
           'aria-label': t(label), title: t(label), 'aria-orientation': 'vertical', 'aria-controls': `dshb-${kind}-pane`,
@@ -3659,12 +3670,37 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /** Where `node` is now: an element, or the characters `from`..`to` of a text. */
+    function rectOf(node, from = 0, to = node.length) {
+      if (node.nodeType !== 3) return node.getBoundingClientRect();
+      const range = document.createRange();
+      range.setStart(node, from);
+      range.setEnd(node, to);
+      return range.getBoundingClientRect();
+    }
+    /** The first thing in `root` below `top`, down to one character of a text (`at`): a long message is cut anywhere. */
+    function placeBelow(root, top) {
+      const below = (rect) => rect.height > 0 && rect.bottom > top + 1;
+      let node = root;
+      for (let next = root; next; next = [...node.childNodes].find((x) => below(rectOf(x)))) node = next;
+      if (node.nodeType !== 3) return { node };
+      let at = 0;
+      for (let end = node.length - 1; at < end; ) {
+        const mid = (at + end) >> 1;
+        if (below(rectOf(node, mid, mid + 1))) end = mid;
+        else at = mid + 1;
+      }
+      return { node, at };
+    }
+
     /**
      * Keep a scrolling thread at its bottom while the reader is there: when a message arrives, and when
      * something already shown grows later (a link card or picture loading, the "working" line appearing).
      * Scrolled up to read (or positioned at an unread divider above the bottom), the reader is left alone
      * and `away` becomes true so a jump-to-latest button can bring them back via `stick()`. So is someone
      * typing in the thread itself (an answer under a question): what they write in must not move away.
+     * When its width changes and the text rewraps (a file or a thread opening or closing beside it, #88),
+     * the reader keeps their place: what they clicked last, else the first line in view.
      */
     function useStickToBottom(lastKey, divider) {
       const placed = useRef('');
@@ -3672,13 +3708,38 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const content = useRef(null);
       const pinned = useRef(true);
       const lastTop = useRef(0);
+      const place = useRef(null);
+      const laid = useRef({});
       const [away, setAway] = useState(false);
       const gapOf = (el) => el.scrollHeight - el.scrollTop - el.clientHeight;
+      /** What the text wraps at: the room it has, and the width of the chat's column (#44), which follows a moment later. */
+      const wrapOf = () => (content.current ? `${content.current.clientWidth} ${getComputedStyle(content.current).getPropertyValue('--dshb-chat-width')}` : '');
+      /** Where the place `p` is now, from the top of the thread; null once it is gone (or was never in the thread). */
+      const whereIs = (el, p) => {
+        if (!p || !el.contains(p.node)) return null;
+        const rect = p.at === undefined ? rectOf(p.node) : rectOf(p.node, Math.min(p.at, p.node.length), Math.min(p.at + 1, p.node.length));
+        const from = el.getBoundingClientRect().top;
+        return rect.height ? { top: rect.top - from, bottom: rect.bottom - from } : null;
+      };
+      /** Remember the reader's place: `p` while it is in view, else the first thing that is. */
+      const mark = (el, p) => {
+        if (!content.current) return;
+        const was = whereIs(el, p);
+        const next = was && was.bottom > 1 && was.top < el.clientHeight ? p : placeBelow(content.current, el.getBoundingClientRect().top);
+        const now = whereIs(el, next);
+        place.current = now && { ...next, top: now.top };
+      };
+      /** The view and the layout as they are now: what moves them next is told from this. */
+      const settle = (el) => {
+        lastTop.current = el.scrollTop;
+        laid.current = { wrap: wrapOf(), height: el.scrollHeight };
+      };
       const toBottom = () => {
         const el = box.current;
         if (el) {
           el.scrollTop = el.scrollHeight;
-          lastTop.current = el.scrollTop;
+          settle(el);
+          mark(el);
           setAway(false);
         }
       };
@@ -3692,6 +3753,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         if (far) pinned.current = false;
         setAway(far);
       };
+      /** The thread was laid out anew: still at the bottom, or still at the reader's place. */
+      const follow = (el) => {
+        if (pinned.current && !typing(el)) return toBottom();
+        const rewrapped = laid.current.wrap !== wrapOf();
+        const now = rewrapped ? whereIs(el, place.current) : null;
+        // Whatever the browser's own scroll anchoring did is in what is measured here. The place stays the one
+        // to go back to, even where the end of the thread keeps it from being reached for now.
+        if (now) el.scrollTop += now.top - place.current.top;
+        else if (rewrapped || laid.current.height !== el.scrollHeight) mark(el, place.current);
+        hold(el);
+        settle(el);
+      };
       useEffect(() => {
         const el = box.current;
         if (!el) return;
@@ -3703,7 +3776,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           if (!pinned.current) return;
           if (typing(el)) return hold(el);
           el.scrollTop += start.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
-          lastTop.current = el.scrollTop;
+          settle(el);
+          mark(el);
           const gap = gapOf(el);
           pinned.current = gap < 2;
           setAway(gap >= 80);
@@ -3717,21 +3791,22 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         if (typeof ResizeObserver !== 'function' || !content.current) return undefined;
         const ro = new ResizeObserver(() => {
           const el = box.current;
-          if (!el || !el.clientHeight) return;
-          if (pinned.current && !typing(el)) toBottom();
-          else hold(el);
+          if (el?.clientHeight) follow(el);
         });
         ro.observe(content.current);
         return () => ro.disconnect();
       }, [content.current]);
       // Only the reader scrolling up lets go of the bottom: the browser nudging the view as content grows
-      // (scroll anchoring) can land before the resize is seen, and must not.
+      // (scroll anchoring) can land before the resize is seen, and must not. Nor does coming near the bottom
+      // because the thread got shorter take hold of it.
       const onScroll = (e) => {
         const el = e.currentTarget;
         if (!el || !el.clientHeight) return;
+        if (laid.current.wrap !== undefined && laid.current.wrap !== wrapOf()) return follow(el);
+        if (el.scrollTop === lastTop.current) return;
         const gap = gapOf(el);
         if (gap < 80) {
-          pinned.current = true;
+          if (laid.current.height === el.scrollHeight) pinned.current = true;
           setAway(false);
         } else if (el.scrollTop < lastTop.current) {
           pinned.current = false;
@@ -3739,14 +3814,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         } else if (!pinned.current) {
           setAway(true);
         }
-        lastTop.current = el.scrollTop;
+        settle(el);
+        mark(el);
+      };
+      /** What is clicked may open a pane beside the thread: it stays under the pointer. */
+      const onClickCapture = (e) => {
+        const p = { node: e.target };
+        mark(e.currentTarget, whereIs(e.currentTarget, p)?.top >= 0 ? p : place.current);
       };
       const stick = () => {
         pinned.current = true;
         setAway(false);
         toBottom();
       };
-      return { box, content, onScroll, stick, away };
+      return { box, content, onScroll, onClickCapture, stick, away };
     }
 
     /** Floating button shown above the composer whenever a chat or thread is scrolled away from its latest messages. */
@@ -4726,6 +4807,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               'data-dsh-bots-thread': bot.id,
               ref: thread.box,
               onScroll: thread.onScroll,
+              onClickCapture: thread.onClickCapture,
               style: { flex: 1, padding: '6px 24px' },
             },
             h(
@@ -4895,7 +4977,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         facts.tickets.length ? h('div', { 'data-dsh-bots-thread-tasks': facts.tickets.length, style: { padding: '6px 10px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 2, maxHeight: '32%', overflow: 'auto' } }, facts.tickets.map((row) => h(TaskRow, { key: row.id, t, row, env, toast }))) : null,
         h(
           'div',
-          { className: 'dshb-scroll', 'data-dsh-bots-thread-body': rootId, ref: stick.box, onScroll: stick.onScroll, style: { flex: 1, padding: '4px 16px 12px' } },
+          { className: 'dshb-scroll', 'data-dsh-bots-thread-body': rootId, ref: stick.box, onScroll: stick.onScroll, onClickCapture: stick.onClickCapture, style: { flex: 1, padding: '4px 16px 12px' } },
           h(
             'div',
             { ref: stick.content },
@@ -8012,7 +8094,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ),
         h(
           'div',
-          { className: 'dshb-scroll', 'data-dsh-bots-need-history-body': need.id, ref: stick.box, onScroll: stick.onScroll, style: { flex: 1, padding: '10px 16px 16px' } },
+          { className: 'dshb-scroll', 'data-dsh-bots-need-history-body': need.id, ref: stick.box, onScroll: stick.onScroll, onClickCapture: stick.onClickCapture, style: { flex: 1, padding: '10px 16px 16px' } },
           h(
             'div',
             { ref: stick.content, style: { display: 'flex', flexDirection: 'column', gap: 12 } },
