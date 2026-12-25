@@ -6753,7 +6753,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
-    /**
     /** How a request's tasks are shown (#80): every task in a `list`, or a `tree` of who handed what to whom. Kept in this browser. */
     const TASKS_VIEWS = ['list', 'tree'];
     const TASKS_VIEW_KEY = 'dsh-bots:need-tasks-view';

@@ -11162,4 +11162,3 @@ async function openComposer(state = {}) {
     sent: () => v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body.text),
   };
 }
-
