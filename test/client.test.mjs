@@ -5464,6 +5464,119 @@ test('requests: one request shows your words, the question waiting for you, what
   w.hooks.runCleanups();
 });
 
+/** A `localStorage` for one test; `broken` throws on every use, as a browser that blocks it does. */
+function withStorage(t, { broken = false } = {}) {
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const kept = new Map();
+  const use = (fn) => (...args) => {
+    if (broken) throw new Error('blocked');
+    return fn(...args);
+  };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: use((k) => kept.get(k) ?? null), setItem: use((k, v) => void kept.set(k, String(v))), removeItem: use((k) => void kept.delete(k)) } });
+  t.after(() => (old ? Object.defineProperty(globalThis, 'localStorage', old) : delete globalThis.localStorage));
+  return kept;
+}
+
+/** The request `nworking1` with two tasks of its own and sub-tasks two levels down, one of them with a parent that is gone. */
+function withSubtasks(t, subtasks = [
+  { ...TICKETS[4], parentId: 'tworking1' },
+  { ...TICKETS[0], parentId: 'tgone0001' },
+  { ...TICKETS[2], parentId: 'tqueued01' },
+]) {
+  const old = NEED_DETAIL.nworking1;
+  NEED_DETAIL.nworking1 = { tickets: [TICKETS[3], TICKETS[5]], ...(subtasks ? { subtasks } : {}) };
+  t.after(() => (old ? (NEED_DETAIL.nworking1 = old) : delete NEED_DETAIL.nworking1));
+}
+async function openNeedTasks(id) {
+  const v = await openView('data-dsh-bots-needs-entry');
+  click(v.tree, 'data-dsh-bots-need', id);
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-need-tasks-toggle', id);
+  await v.rerender(1);
+  // Not measured, as on a narrow page: the card floating over it.
+  return { v, card: () => findAll(v.tree, (n) => n.props['data-dsh-bots-need-tasks-popover'] === id)[0] };
+}
+
+test('requests: the list of tasks shows every sub-task after the task that handed it on, named with it (#80)', async (t) => {
+  withStorage(t);
+  withSubtasks(t);
+  const { v, card } = await openNeedTasks('nworking1');
+  assert.match(collect(card()).join(' '), /The tasks behind it \(5\)/);
+  assert.match(collect(findAll(v.tree, (n) => n.props['data-dsh-bots-need-tasks-toggle'] === 'nworking1')[0]).join(' '), /Tasks 5/);
+  const rows = findAll(card(), (n) => n.props['data-dsh-bots-task']);
+  assert.deepEqual(rows.map((n) => n.props['data-dsh-bots-task']), ['tworking1', 'tqueued01', 'tstalled1', 'tdone0001', 'tfailed01']);
+  assert.deepEqual(
+    rows.map((n) => findAll(n, (x) => x.props['data-dsh-bots-task-parent']).map((x) => collect(x).join(''))[0]),
+    [undefined, 'Sub-task of “Fix the login bug”', 'Sub-task of “Translate the docs”', undefined, undefined],
+  );
+  click(v.tree, 'data-dsh-bots-task', 'tstalled1');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket'] === 'tstalled1').length, 1);
+  v.hooks.runCleanups();
+});
+
+test('requests: the tasks also show as a tree of who handed what to whom, remembered in this browser; a node opens its task (#80)', async (t) => {
+  const kept = withStorage(t);
+  withSubtasks(t);
+  let { v, card } = await openNeedTasks('nworking1');
+  const active = () => findAll(card(), (n) => n.props['data-dsh-bots-tasks-view'] && n.props['aria-checked']).map((n) => n.props['data-dsh-bots-tasks-view']);
+  assert.deepEqual(active(), ['list']);
+  click(v.tree, 'data-dsh-bots-tasks-view', 'tree');
+  await v.rerender(1);
+  assert.deepEqual(active(), ['tree']);
+  assert.equal(kept.get('dsh-bots:need-tasks-view'), 'tree');
+  assert.equal(findAll(card(), (n) => n.props['data-dsh-bots-task']).length, 0, 'the tree in place of the list');
+  // The request on top, each sub-task inside the task that handed it on, one whose parent is gone beside the request's own.
+  const [tree] = findAll(card(), (n) => n.props['data-dsh-bots-task-tree'] === 'nworking1');
+  assert.match(collect(tree).join(' '), /^OPC-1 · Q3 competitor pricing table .*Lines show who handed work to whom, not the order it runs in\.$/);
+  const branch = (ul) => ul.children.map((li) => [li.children[0].props['data-dsh-bots-task-node'], ...li.children.slice(1).map(branch)]);
+  assert.deepEqual(branch(tree.children.find((n) => n.type === 'ul')), [['tworking1', [['tqueued01', [['tstalled1']]]]], ['tdone0001'], ['tfailed01']]);
+  const node = findAll(tree, (n) => n.props['data-dsh-bots-task-node'] === 'tqueued01')[0];
+  assert.match(collect(node).join(' '), /Translate the docs .*Queued/);
+  // From the card floating over a narrow page, opening a task leaves for its page.
+  node.props.onClick();
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket'] === 'tqueued01').length, 1);
+  v.hooks.runCleanups();
+  // The next request opens as it was left; the list is one click away again.
+  ({ v, card } = await openNeedTasks('nwaiting1'));
+  assert.deepEqual(active(), ['tree']);
+  assert.equal(findAll(card(), (n) => n.props['data-dsh-bots-task-node']).length, 1, 'without sub-tasks: the request and its task');
+  click(v.tree, 'data-dsh-bots-tasks-view', 'list');
+  await v.rerender(1);
+  assert.equal(kept.get('dsh-bots:need-tasks-view'), 'list');
+  assert.equal(findAll(card(), (n) => n.props['data-dsh-bots-task'] === 'tquestion').length, 1);
+  v.hooks.runCleanups();
+});
+
+test('requests: a Host that sends no sub-tasks, a browser that keeps nothing and a request without tasks all still show their tasks (#80)', async (t) => {
+  withStorage(t, { broken: true });
+  withSubtasks(t, null);
+  const { v, card } = await openNeedTasks('nworking1');
+  assert.deepEqual(findAll(card(), (n) => n.props['data-dsh-bots-task']).map((n) => n.props['data-dsh-bots-task']), ['tworking1', 'tdone0001'], 'the list');
+  click(v.tree, 'data-dsh-bots-tasks-view', 'tree');
+  await v.rerender(1);
+  assert.equal(findAll(card(), (n) => n.props['data-dsh-bots-task-node']).length, 2, 'the tree, for as long as the page is open');
+  v.hooks.runCleanups();
+  const none = await openNeedTasks('ntodo0001');
+  assert.ok(none.card());
+  assert.equal(findAll(none.card(), (n) => n.props['data-dsh-bots-tasks-view']).length, 0, 'nothing to show either way');
+  none.v.hooks.runCleanups();
+});
+
+test('the words of a request\'s list and tree of tasks: English and Chinese, in the client and in locale/ (#80)', async () => {
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const { en, zh } = seen.locale.dict;
+  const files = Object.fromEntries(['en', 'zh'].map((l) => [l, JSON.parse(readFileSync(join(root, 'locale', `${l}.json`), 'utf8'))]));
+  for (const k of ['tasksView', 'tasksView_list', 'tasksView_tree', 'tasksTreeHint', 'subtaskOf']) {
+    assert.ok(en[k] && zh[k] && en[k] !== zh[k], k);
+    assert.equal(files.en[k], en[k], `locale/en.json ${k}`);
+    assert.equal(files.zh[k], zh[k], `locale/zh.json ${k}`);
+  }
+});
+
 test('requests: everything said about a request shows beside its page, oldest first; a message about it goes to its route; its tasks open their own conversations', async () => {
   const v = await openView('data-dsh-bots-needs-entry');
   click(v.tree, 'data-dsh-bots-need', 'nwaiting1');

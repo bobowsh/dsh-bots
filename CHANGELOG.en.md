@@ -5,6 +5,10 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## Unreleased
+
+- **A request's page lists every task behind it, as a list or as a tree.** It used to list only the request's own tasks, and a sub-task a teammate handed on showed only on its parent's page; now sub-tasks of every level are there, and the counts on the button and the title include them. In **List** a sub-task names the task it is part of; **Tree** starts from the request and shows who handed work to whom, and a click on a task opens it. Its lines stand for handing out only, not for the order the work runs in. This browser remembers the view you picked. A request's status and its progress on the board are counted as before. (#80)
+
 ## 0.34.0 — 2026-12-25
 
 - **Scripts and tools on this computer can hand the team work through a hook.** A script sends JSON to a local address with its token, and a card appears on the board; it can also read that card's status and latest report, and add to it. Sending the same `key` again makes no second card. Ask the dispatcher in chat to set one up with you, or make one under **Settings → Hooks**; the token is shown once, when the hook is enabled, and can be replaced or revoked at any time. Cards wait in To do unless you let a source you trust start them automatically. What a script sends is marked with its source everywhere and never counts as your word: it cannot approve anything or answer a question for you. Hooks answer only on `127.0.0.1`, while Harness is running. The source marks in the phone app come with its next release. See [Hand work out from scripts and other tools](docs/guide.en.md#hand-work-out-from-scripts-and-other-tools)

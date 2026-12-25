@@ -2848,6 +2848,38 @@ test('needs: the router names a request once for its parallel tasks; follow-ups 
   env.dispose();
 });
 
+test('needs: a card\'s page gets every sub-task handed on from its tasks, with its parent; its tasks and progress count as before (#80)', async () => {
+  const { api, call } = boot();
+  api.store.save({ name: 'Forge', bio: 'Engineer' });
+  api.store.save({ name: 'Scout', bio: 'Researcher' });
+  const quill = api.store.save({ name: 'Quill', bio: 'Writer' });
+  const card = await api.request('POST', '/needs/create', { title: 'Launch the new pricing page', assignee: '@forge' });
+  const view = () => api.request('GET', `/needs/${card.id}`);
+  const top = (await view()).tickets[0];
+  assert.deepEqual((await view()).subtasks, []);
+  const sessionOf = async (id) => (await api.pump(), api.tickets.get(id).sessionId);
+  // Two sub-tasks of the card's task, and one a level further down.
+  const a = (await call('bot_send_message', { to: '@scout', text: 'Collect the competitors\' prices.' }, await sessionOf(top.id))).ticket;
+  const b = (await call('bot_send_message', { to: '@scout', text: 'Write the FAQ.' }, await sessionOf(top.id))).ticket;
+  const c = (await call('bot_send_message', { to: '@quill', text: 'Put the prices in a table.' }, await sessionOf(a.id))).ticket;
+  let v = await view();
+  assert.deepEqual(v.subtasks.map((r) => [r.id, r.parentId]), [[a.id, top.id], [b.id, top.id], [c.id, a.id]]);
+  assert.deepEqual([v.subtasks[2].botId, v.subtasks[2].stage], [quill.id, 'working']);
+  assert.deepEqual([v.tickets.map((r) => r.id), v.status, v.done, v.total], [[top.id], 'working', 0, 1]);
+  // Another card's page shows none of them.
+  const other = await api.request('POST', '/needs/create', { title: 'Tidy the backlog', start: false });
+  assert.deepEqual([other.tickets, other.subtasks], [[], []]);
+  // Delivered: the sub-tasks still at work do not hold the card back.
+  await call('bot_send_message', { status: 'done', text: 'The page is live.' }, await sessionOf(top.id));
+  v = await view();
+  assert.deepEqual([v.status, v.done, v.total, v.subtasks.length], ['done', 1, 1, 3]);
+  // The card's own task pruned: what it handed on is still listed.
+  api.tickets.archive(top.id);
+  api.tickets.prune({ keepEnded: 0 });
+  v = await view();
+  assert.deepEqual([v.tickets, v.subtasks.map((r) => r.id)], [[], [a.id, b.id, c.id]]);
+});
+
 test('needs: with no `need` the person\'s words name it; work nobody asked for gets none; sub-tasks and other bots never make one', async () => {
   const env = boot();
   const { h, api, call } = env;

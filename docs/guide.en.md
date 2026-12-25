@@ -309,8 +309,7 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   start by itself, and the board says so.
 - Open a card for its description, collapsible **What you said** (folded by default once results arrive, toggleable any time),
   the question waiting for you (**Answer** opens its task), and delivered results newest first (the latest expanded by default,
-  with delivered file cards ready to preview or download). The header puts **Tasks** (a floating popover listing the tasks behind
-  the card, with Esc/outside-click dismissal and a button beside each task to open its own conversation), **Outputs** and **History**
+  with delivered file cards ready to preview or download). The header puts **Tasks** (a floating popover listing the card's tasks and all their sub-tasks as a list or a tree, with Esc/outside-click dismissal and a button beside each task to open its own conversation), **Outputs** and **History**
   side by side; you can also **Rename** it, edit its description, move it to another project (it gets a number there), **Start** it,
   **Mark done**, or **Drop it** (its unfinished tasks stop). A task's page has a **Back to request** action, and the card's message in
   chat links back too.

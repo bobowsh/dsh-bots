@@ -3529,6 +3529,24 @@ export function apply(ctx, config, deps = {}) {
       ...(n.startWith ? { startWith: n.startWith } : {}),
     };
   }
+  /**
+   * The sub-tasks handed on from a need's tasks, however deep, each with its `parentId` (#80): a parent comes
+   * before what it handed on. One whose parent, a task of the need, was pruned is still found.
+   */
+  function needSubtasks(n) {
+    const ids = [...n.tickets];
+    const seen = new Set(ids);
+    const rows = [];
+    for (const id of ids) {
+      for (const c of tickets.children(id)) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        ids.push(c.id);
+        rows.push({ ...ticketRow(c), parentId: id });
+      }
+    }
+    return rows;
+  }
   /** One need in full: the row, the person's words, its tasks and what they delivered. */
   function needView(n) {
     const list = needTasks(n);
@@ -3558,6 +3576,7 @@ export function apply(ctx, config, deps = {}) {
       asks: n.asks,
       tickets: list.map(ticketRow),
       reports,
+      subtasks: needSubtasks(n),
       results,
     };
   }
