@@ -1024,11 +1024,22 @@ and the team takes it:
 A build script, a cron job, a monitor: whatever on this computer can send an HTTP request can give the team work
 through a **hook**. It sends some JSON, and a card appears on the board.
 
-**Make one.** Tell the dispatcher in chat what you want to connect ("my backup script should tell you when it fails").
-It asks what will call it, which bot takes the work, which project it belongs to and whether to start by itself, then
-makes a hook that waits for you: click **Enable** under **Settings → Hooks**. Or click **New hook** there yourself. The
-token is shown when the hook is enabled, and only then: save it, in an environment variable say, and do not paste it
-into a chat.
+**Make one.** Open the **Connections** tab of the bot that should take the work, and pick a way on the **Add a webhook**
+card:
+
+- **Set up in chat** opens that bot's chat with a message already written: who takes the work, which project it belongs
+  to and whether to start by itself. Add what will call it, change what you like, and send it. The bot asks for whatever
+  is still missing in one go, then makes a hook that waits for you: click **Enable** back on the **Connections** tab.
+- **Fill in a form** makes one on the spot, enabled at once.
+
+Or just tell the dispatcher in chat what you want to connect ("my backup script should tell you when it fails"). A name
+holds up to 60 characters; a longer one is refused. The token is shown when the hook is enabled, and only then: save it,
+in an environment variable say, and do not paste it into a chat.
+
+**Look after them.** A bot's **Connections** tab lists the hooks whose work it takes, with their status: copy the address
+or a `curl` example, edit, enable, make a new token, revoke or delete. A hook that names no bot is on the dispatcher's.
+Hooks do not count toward the apps a bot can connect. **Settings → Hooks** has all of them, also those whose bot was
+removed, and the two always agree.
 
 **Send work.** POST JSON to the hook's address:
 
@@ -1065,7 +1076,7 @@ takes no more; send a new one.
   use, and web pages cannot call them. Harness must be running: a request sent while it is closed fails and is not
   caught up later. Do not forward the port to the internet.
 - **The port is the one under Settings → Phone**, 7878 by default. Turning off **Over SSH** cuts hooks off too. While
-  the port is taken by something else, another one is used and Settings says so.
+  the port is taken by something else, another one is used, and the Connections tab and Settings say so.
 - A hook may send work or messages 30 times a minute and read 120 times; past that the answer is 429. A description
   holds up to 20,000 characters. Images and files are not supported yet, and a script is not called back when a card is
   done: it has to ask.

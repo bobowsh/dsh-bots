@@ -25,7 +25,7 @@
 - **每个 bot 用自己的模型。** Harness 里已有的模型、任意 OpenAI / Anthropic / Gemini 兼容端点、Codex CLI 的登录，
   或者让本机的 Claude Code、Antigravity CLI 自己来跑 bot。
 - **接上你在用的工具。** 应用库里有二十多个应用（GitHub、Stripe、飞书、Notion、Sentry……），也能添加任意 MCP 服务，Key 填一次全队共用；
-  技能直接用 Harness 里装好的，或从 GitHub 导入。给 GitHub issue 打个标签，团队就接手；本机的脚本和工具也能通过 Hook 派活、查进展。
+  技能直接用 Harness 里装好的，或从 GitHub 导入。给 GitHub issue 打个标签，团队就接手；本机的脚本和工具也能通过 Hook 派活、查进展，在 bot 的「连接」页就能添加。
 - **用量看得清。** 按 bot、模型、任务和日期统计 tokens 和估算费用。
 - **数据在你自己的电脑上。** 每一处联网都写在[存储与外发](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#存储与外发)里。
 

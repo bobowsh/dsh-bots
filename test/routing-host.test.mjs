@@ -6074,9 +6074,13 @@ test('0.34: bot_hook makes hooks that wait for the person, lists them, and never
   await assert.rejects(call('bot_hook', { action: 'create' }, sid), /needs a name/);
   await assert.rejects(call('bot_hook', { action: 'create', name: 'Backup', bot: '@nobody' }, sid), /nobody/);
   await assert.rejects(call('bot_hook', { action: 'enable', name: 'Backup' }, sid), /the user enables/);
+  // Too long a name is said, with the limit, for the model to give a shorter one; no hook is left behind (#85).
+  await assert.rejects(call('bot_hook', { action: 'create', name: 'Nightly backup '.repeat(5) }, sid), /at most 60 characters/);
+  await assert.rejects(post('hooks/save', { name: 'x'.repeat(61) }), /at most 60 characters/);
+  assert.deepEqual((await api.request('GET', '/hooks')).items, []);
   const made = await call('bot_hook', { action: 'create', name: 'Backup', bot: '@forge' }, sid);
   assert.deepEqual([made.hook.state, made.hook.botId, made.hook.autoStart, made.hook.createdBy], ['pending', forge.id, false, atlas.id]);
-  assert.match(made.text, /Settings → Hooks/);
+  assert.match(made.text, /the Connections page of @forge or in Bots → Settings → Hooks/);
   assert.ok(made.text.includes(made.hook.url));
   const { token } = await post('hooks/enable', { id: made.hook.id });
   const listed = await call('bot_hook', { action: 'list' }, sid);
@@ -6085,6 +6089,10 @@ test('0.34: bot_hook makes hooks that wait for the person, lists them, and never
   // The dispatcher as its taker is no one in particular, and a hook of no such bot is refused in the panel too.
   assert.equal((await post('hooks/save', { id: made.hook.id, botId: atlas.id })).hook.botId, '');
   await assert.rejects(post('hooks/save', { name: 'x', botId: 'bot-none' }));
+  // Named by its handle, as the message from its Connections page does (#85), the dispatcher is the same.
+  const desk = await call('bot_hook', { action: 'create', name: 'Cron', bot: '@atlas' }, sid);
+  assert.equal(desk.hook.botId, '');
+  assert.match(desk.text, /the Connections page of the dispatcher/);
   // With the local port off, the panel and the bot say that nothing can reach it.
   await api.mobile.configure({ local: false });
   assert.equal((await api.request('GET', '/hooks')).port.on, false);
