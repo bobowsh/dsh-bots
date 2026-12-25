@@ -881,8 +881,10 @@ window.__ModuleLoader__.load({
 .dshb-input[data-invalid=true]{border-color:${C.error}}
 textarea.dshb-input{height:auto;padding:8px 10px;line-height:1.55;resize:vertical;min-height:64px}
 select.dshb-input{padding-right:6px}
-.dshb-mono{font-family:${CODE_FAMILY};font-size:calc(12px + var(--dsh-code-font-delta, 0px))}
-.dshb-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:none;border-radius:10px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .1s}
+.dshb-grow{display:grid;grid-template-columns:minmax(0,1fr);flex:1;min-width:0;font-size:${SMALL}}
+.dshb-grow::after{content:attr(data-dsh-bots-grow) ' ';box-sizing:border-box;visibility:hidden;overflow:hidden;border:1px solid transparent;white-space:pre-wrap;overflow-wrap:break-word}
+.dshb-grow::after,.dshb-grow>.dshb-input{grid-area:1/1;min-height:30px;max-height:160px;padding:5px 10px;font-size:inherit;line-height:1.45;resize:none}
+.dshb-mono{font-family:${CODE_FAMILY};font-size:calc(12px + var(--dsh-code-font-delta, 0px))}.dshb-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px;border:none;border-radius:10px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer;transition:background .1s}
 .dshb-taskopen{display:flex;align-items:center;gap:4px;min-width:0}
 .dshb-taskopen>.dshb-row{flex:0 1 auto;min-width:0}
 .dshb-taskopen>.dshb-row[data-dsh-bots-task]{flex:1}
@@ -3498,7 +3500,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * Keep a scrolling thread at its bottom while the reader is there: when a message arrives, and when
      * something already shown grows later (a link card or picture loading, the "working" line appearing).
      * Scrolled up to read (or positioned at an unread divider above the bottom), the reader is left alone
-     * and `away` becomes true so a jump-to-latest button can bring them back via `stick()`.
+     * and `away` becomes true so a jump-to-latest button can bring them back via `stick()`. So is someone
+     * typing in the thread itself (an answer under a question): what they write in must not move away.
      */
     function useStickToBottom(lastKey, divider) {
       const placed = useRef('');
@@ -3516,6 +3519,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           setAway(false);
         }
       };
+      const typing = (el) => {
+        const field = typeof document === 'undefined' ? null : document.activeElement;
+        return /^(TEXTAREA|INPUT)$/.test(field?.tagName) && !field.disabled && el.contains(field);
+      };
+      /** Stay here as the thread grows. Once the bottom is out of view it is let go of, so leaving the field makes no jump. */
+      const hold = (el) => {
+        const far = gapOf(el) >= 80;
+        if (far) pinned.current = false;
+        setAway(far);
+      };
       useEffect(() => {
         const el = box.current;
         if (!el) return;
@@ -3525,15 +3538,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           if (!el.clientHeight) return;
           placed.current = divider;
           if (!pinned.current) return;
+          if (typing(el)) return hold(el);
           el.scrollTop += start.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
           lastTop.current = el.scrollTop;
           const gap = gapOf(el);
           pinned.current = gap < 2;
           setAway(gap >= 80);
-        } else if (pinned.current) {
+        } else if (pinned.current && !typing(el)) {
           toBottom();
         } else if (el.clientHeight) {
-          setAway(gapOf(el) >= 80);
+          hold(el);
         }
       }, [lastKey, divider]);
       useEffect(() => {
@@ -3541,8 +3555,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         const ro = new ResizeObserver(() => {
           const el = box.current;
           if (!el || !el.clientHeight) return;
-          if (pinned.current) toBottom();
-          else setAway(gapOf(el) >= 80);
+          if (pinned.current && !typing(el)) toBottom();
+          else hold(el);
         });
         ro.observe(content.current);
         return () => ro.disconnect();
@@ -3601,6 +3615,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      */
     function ChoiceList({ t, options = [], multiSelect = false, quick = false, pick = NO_PICK, busy = false, onChoose, onCustom, onQuickSend, onSubmit, attrs = {} }) {
       const hasOptions = Array.isArray(options) && options.length > 0;
+      // The field grows as it is typed in: keep it in view, with the buttons beside and under it.
+      const row = useRef(null);
+      useEffect(() => {
+        const el = row.current;
+        if (el?.contains(document.activeElement)) el.scrollIntoView({ block: 'nearest' });
+      }, [pick.custom]);
       const option = (o) => {
         const on = !quick && pick.selected.includes(o.label);
         return h(
@@ -3626,23 +3646,27 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         hasOptions ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } }, options.filter((o) => o && typeof o.label === 'string').map(option)) : null,
         h(
           'div',
-          { style: { display: 'flex', gap: 6, alignItems: 'center' } },
-          h(Input, {
-            value: pick.custom,
-            disabled: busy,
-            placeholder: hasOptions ? t('askOtherPlaceholder') : t('askFreePlaceholder'),
-            'aria-label': hasOptions ? t('askOtherPlaceholder') : t('askFreePlaceholder'),
-            ...(attrs.other ? { [attrs.other]: attrs.otherVal ?? true } : {}),
-            onChange: (e) => onCustom(e.target.value),
-            onKeyDown: (e) => {
-              if (e.key === 'Enter' && !e.isComposing && !e.nativeEvent?.isComposing) {
-                e.preventDefault();
-                if (quick) onQuickSend?.();
-                else onSubmit?.();
-              }
-            },
-            style: { height: 30, fontSize: SMALL },
-          }),
+          { ref: row, style: { display: 'flex', gap: 6, alignItems: 'flex-end', scrollMarginBottom: quick ? 12 : 48 } },
+          h(
+            'div',
+            { className: 'dshb-grow', 'data-dsh-bots-grow': pick.custom },
+            h(TextArea, {
+              rows: 1,
+              value: pick.custom,
+              disabled: busy,
+              placeholder: hasOptions ? t('askOtherPlaceholder') : t('askFreePlaceholder'),
+              'aria-label': hasOptions ? t('askOtherPlaceholder') : t('askFreePlaceholder'),
+              ...(attrs.other ? { [attrs.other]: attrs.otherVal ?? true } : {}),
+              onChange: (e) => onCustom(e.target.value),
+              onKeyDown: (e) => {
+                if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !e.nativeEvent?.isComposing) {
+                  e.preventDefault();
+                  if (quick) onQuickSend?.();
+                  else onSubmit?.();
+                }
+              },
+            }),
+          ),
           quick ? h(Btn, { kind: 'primary', size: 'sm', icon: Icon.send(13), title: t('send'), disabled: busy || !pick.custom.trim(), onClick: onQuickSend, ...(attrs.send ? { [attrs.send]: attrs.sendVal ?? true } : {}) }) : null,
         ),
       );

@@ -23,7 +23,8 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   one from To do to In progress and work starts.
 - **A chat that reads like a chat app.** Reply to any message to open a thread, where the bot sees that message and
   what came before it. Message actions (**Reply** and **Mark read** on final deliveries) sit at the bottom right of each
-  message, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices.
+  message, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices
+  or an answer of your own, which stays put as new messages arrive.
   Send pictures and reference any file on your computer; the files a bot hands you show as
   cards and preview beside the chat (Markdown fills the preview pane width as you resize it). The panel shows an unread count for each bot’s main chat and a divider at the first unread reply;
   while a bot is working, click its live status row to expand the current turn’s steps and timings in place without opening its Harness session.

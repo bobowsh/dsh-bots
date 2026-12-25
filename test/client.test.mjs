@@ -5725,7 +5725,8 @@ test('board count: the number beside the filters follows the cards actually list
 });
 
 test('board archive: Archived lists the cards put away, page by page, searched like the board; Restore and the card\'s page post to their routes', async () => {
-  const card = (id, title, over = {}) => ({ id, title, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: Date.now() - 40 * 24 * 60 * MIN, updatedAt: Date.now() - 30 * 24 * 60 * MIN, archivedAt: Date.now() - 20 * 24 * 60 * MIN, ...over });
+  const now = Date.now(); // One clock for every card: they tie on time, so a millisecond passing in between must not reorder them.
+  const card = (id, title, over = {}) => ({ id, title, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: now - 40 * 24 * 60 * MIN, updatedAt: now - 30 * 24 * 60 * MIN, archivedAt: now - 20 * 24 * 60 * MIN, ...over });
   const shelf = [card('narchive01', 'Quote for Berlin'), card('narchive02', 'Old logo', { status: 'stopped' }), card('narchive03', 'Spring newsletter')];
   const { v, asked } = await openBoard((url) => {
     if (url.pathname === '/__dsh_bots/needs/narchive01') return { asks: [], results: [], tickets: [], ...shelf[0] };
@@ -10669,6 +10670,147 @@ test('issue #54 chat: bottom-right actions, delivery mark-read button, jump-to-b
   assert.equal(tel.scrollTop, 1600);
   assert.equal(findAll(pane(v.tree), (n) => n.props['data-dsh-bots-thread-jump-bottom']).length, 0);
   v.hooks.runCleanups();
+});
+
+for (const kind of ['chat', 'thread']) {
+  test(`${kind}: an answer being typed under a question stays where it is as messages arrive; otherwise the bottom is followed (#77)`, async (t) => {
+    const timers = [];
+    t.mock.method(globalThis, 'setInterval', (fn, ms) => timers.push({ fn, ms }));
+    t.mock.method(globalThis, 'clearInterval', () => {});
+    const shim = (key, value) => {
+      const old = Object.getOwnPropertyDescriptor(globalThis, key);
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+      t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+    };
+    shim('ResizeObserver', class {
+      constructor(measure) { this.measure = measure; }
+      observe(el) { el.grow = () => this.measure([{ contentRect: { width: 0 } }]); }
+      disconnect() {}
+    });
+    const events = { addEventListener() {}, removeEventListener() {} };
+    shim('document', { ...events, visibilityState: 'visible', hasFocus: () => false, activeElement: null });
+    const chat = kind === 'chat';
+    const question = { id: 'mtyping1', from: 'bot-a', to: 'user', chat: 'bot-a', kind: 'reply', ticket: 'tquestion', status: 'question', text: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], at: T0 + 20 * MIN, ...(chat ? {} : { topic: 'pbeijing1' }) };
+    const v = await threadsChat(chat ? { items: [...mainItems(), question] } : { replies: { pbeijing1: [...beijingReplies(), question] } });
+    Object.assign(window, events);
+    if (!chat) {
+      click(v.tree, 'data-dsh-bots-thread-bar', 'pbeijing1');
+      await v.rerender();
+    }
+    const scroller = () => (chat ? mainOf(v.tree) : findAll(pane(v.tree), (n) => n.props['data-dsh-bots-thread-body'] !== undefined)[0]);
+    const jump = () => findAll(v.tree, (n) => n.props[chat ? 'data-dsh-bots-jump-bottom' : 'data-dsh-bots-thread-jump-bottom']).length;
+    const field = { tagName: 'TEXTAREA' };
+    let unread = null;
+    const el = { ...events, scrollHeight: 2000, clientHeight: 500, scrollTop: 1500, contains: (x) => x === field, querySelector: () => unread, querySelectorAll: () => [], getBoundingClientRect: () => ({ top: 0 }) };
+    const content = {};
+    scroller().props.ref.current = el;
+    scroller().children[0].props.ref.current = content;
+    await v.rerender(1);
+    /** One more message, `height` tall. */
+    let n = 0;
+    const arrive = async (height, extra = {}) => {
+      n += 1;
+      const m = { id: `mlater${n}`, from: 'bot-a', to: 'user', chat: 'bot-a', kind: 'reply', text: `Update ${n}`, at: T0 + (20 + n) * MIN, ...(chat ? {} : { topic: 'pbeijing1' }), ...extra };
+      if (chat) v.host.items = [...v.host.items, m];
+      else v.host.replies = { pbeijing1: [...v.host.replies.pbeijing1, m] };
+      el.scrollHeight += height;
+      timers.filter((x) => x.ms === 3000).forEach((x) => x.fn());
+      await v.rerender();
+      content.grow();
+      await v.rerender(1);
+    };
+
+    // Nobody typing: the bottom is followed.
+    await arrive(200);
+    assert.equal(el.scrollTop, 2200);
+    assert.equal(jump(), 0);
+
+    // Typing: nothing moves, and the way to the latest message shows once it is out of view.
+    el.scrollTop = 1700;
+    document.activeElement = field;
+    await arrive(40);
+    assert.equal(el.scrollTop, 1700);
+    assert.equal(jump(), 0, 'still about at the bottom');
+    await arrive(200);
+    assert.equal(el.scrollTop, 1700);
+    assert.equal(jump(), 1);
+    // Something shown already that grows (a picture, a link card) moves nothing either.
+    el.scrollHeight += 300;
+    content.grow();
+    await v.rerender(1);
+    assert.equal(el.scrollTop, 1700);
+    // Nor does the first unread message, which is otherwise brought to the top.
+    if (chat) {
+      unread = { getBoundingClientRect: () => ({ top: 400 }) };
+      await arrive(100, { unread: true });
+      assert.deepEqual(attrs(v.tree, 'data-dsh-bots-unread-start'), [`mlater${n}`]);
+      assert.equal(el.scrollTop, 1700);
+    }
+
+    // Leaving the field makes no jump; from here it is the reader who goes back.
+    document.activeElement = null;
+    await arrive(100);
+    assert.equal(el.scrollTop, 1700);
+    click(v.tree, chat ? 'data-dsh-bots-jump-bottom' : 'data-dsh-bots-thread-jump-bottom');
+    await v.rerender(1);
+    assert.equal(el.scrollTop, el.scrollHeight);
+    assert.equal(jump(), 0);
+    await arrive(100);
+    assert.equal(el.scrollTop, el.scrollHeight, 'followed again');
+
+    // Sending the answer goes to the bottom, and stays there.
+    el.scrollTop = el.scrollHeight - el.clientHeight;
+    document.activeElement = field;
+    await arrive(200);
+    assert.equal(jump(), 1);
+    const other = () => findAll(scroller(), (x) => x.props['data-dsh-bots-question-other'] === 'mtyping1')[0];
+    other().props.onChange({ target: { value: 'Red' } });
+    await v.rerender(1);
+    other().props.onKeyDown({ key: 'Enter', preventDefault() {} });
+    // Disabled while it is being sent, the field is no longer typed in.
+    field.disabled = true;
+    await v.rerender();
+    assert.equal(v.posts.find((p) => p.path === '/__dsh_bots/send').body.text, 'Red');
+    assert.equal(el.scrollTop, el.scrollHeight);
+    assert.equal(jump(), 0);
+    await arrive(100);
+    assert.equal(el.scrollTop, el.scrollHeight);
+    v.hooks.runCleanups();
+  });
+}
+
+test('questions: your own answer takes several lines; Enter sends it, Shift+Enter and an input method do not (#77)', async () => {
+  const question = { id: 'mlines01', from: 'bot-b', to: 'user', chat: 'bot-a', kind: 'reply', ticket: 'tquestion', status: 'question', text: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], at: T0 + 20 * MIN };
+  const check = async (v, other, sent) => {
+    assert.equal(other().type, 'textarea');
+    assert.equal(other().props.rows, 1);
+    assert.equal(other().props['aria-label'], 'Or type your own answer');
+    other().props.onChange({ target: { value: 'Red,\nor nearly' } });
+    await v.rerender(1);
+    assert.equal(other().props.value, 'Red,\nor nearly');
+    // What it is as tall as.
+    assert.deepEqual(attrs(v.tree, 'data-dsh-bots-grow').filter(Boolean), ['Red,\nor nearly']);
+    let stopped = 0;
+    const press = (e) => other().props.onKeyDown({ key: 'Enter', preventDefault: () => { stopped += 1; }, ...e });
+    press({ shiftKey: true });
+    press({ nativeEvent: { isComposing: true } });
+    await v.rerender();
+    assert.equal(stopped, 0, 'left to the field');
+    assert.equal(sent().length, 0);
+    press({});
+    await v.rerender();
+    assert.equal(stopped, 1);
+    assert.equal(sent().length, 1);
+    return sent()[0].body;
+  };
+  const v = await threadsChat({ items: [...mainItems(), question] });
+  const body = await check(v, () => findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-question-other'] === 'mlines01')[0], () => v.posts.filter((p) => p.path === '/__dsh_bots/send'));
+  assert.deepEqual(body, { to: 'bot-a', text: 'Red,\nor nearly', replyTo: 'mlines01' });
+  v.hooks.runCleanups();
+  await withAsks({ asks: [DB_ASK] }, async (w) => {
+    const answer = await check(w, () => findAll(w.tree, (n) => n.props['data-dsh-bots-ask-other'] === 'db')[0], () => w.posts.filter((p) => p.path.includes('/asks/')));
+    assert.deepEqual(answer, { answers: [{ id: 'db', selected: [], custom: 'Red,\nor nearly' }] });
+  });
 });
 
 test('preview: Markdown documents fill the preview pane width while keeping padding, wrapping, and code/table scrolling (#49)', async () => {

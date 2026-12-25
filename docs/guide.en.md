@@ -123,6 +123,9 @@ Message actions sit at the bottom right of each message so you do not have to sc
 when a reply is the final delivery for a request’s current unviewed completion round, a **Mark read** button appears beside
 **Reply** to acknowledge that request right from chat. When a `question` report includes structured choices (`options` /
 `multi_select`), clickable single-select, multi-select and custom-answer controls appear right below the message.
+While you type an answer of your own there, new messages do not scroll the chat: what you are writing stays where it is,
+and **Latest messages** takes you to them when you are done. The field wraps and grows with what you write; Enter sends
+it, Shift+Enter starts a new line.
 
 On wide screens, drag the edge of the Bots navigation, thread or file preview to resize it. You can also Tab to the
 divider and use the left and right arrow keys, or press Home or End for the smallest or largest width. The chat itself
@@ -477,9 +480,9 @@ Every 5 minutes Bots checks the tasks in progress by fixed rules; no model judge
 
 A bot can stop and ask you a multiple-choice question (Harness's `ask_user_question`). The question shows as a card
 above the message box, in the bot's Chat and on the task's page, and the bot or task is marked as needing you. Pick an
-option or type your own answer; answering in the Harness conversation works too, and whichever answer comes first
-counts. Plan reviews are answered in the conversation; the card links to it. A waiting question does not survive a
-restart of Harness.
+option or type your own answer (Enter submits it, Shift+Enter starts a new line); answering in the Harness
+conversation works too, and whichever answer comes first counts. Plan reviews are answered in the conversation; the
+card links to it. A waiting question does not survive a restart of Harness.
 
 If the work came from a chat app (Feishu, Telegram, Slack, Discord, a GitHub issue), the question is posted in that
 chat with its options numbered, and **you answer it right there, without going back to the computer**:
