@@ -11162,3 +11162,281 @@ async function openComposer(state = {}) {
     sent: () => v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body.text),
   };
 }
+
+test('issue #167: ↑ recalls sent inputs, ↓ restores the unsent draft, and edits never rewrite history', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+    const type = async (value) => {
+      box().onChange({ target: { value, selectionStart: value.length } });
+      await v.rerender(2);
+    };
+    const sendText = async (value) => {
+      await type(value);
+      box().onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+      await v.rerender(3);
+    };
+    const key = async (k, extra = {}) => {
+      let prevented = false;
+      box().onKeyDown({ key: k, preventDefault: () => { prevented = true; }, ...extra });
+      await v.rerender(2);
+      return prevented;
+    };
+
+    await sendText('第一条');
+    await sendText('第二条\n多行');
+    await sendText('第三条');
+    await type('未发送的草稿');
+
+    assert.equal(await key('ArrowUp'), true);
+    assert.equal(box().value, '第三条');
+    await key('ArrowUp');
+    assert.equal(box().value, '第二条\n多行', 'multiline history recalls as a whole');
+    await key('ArrowUp');
+    assert.equal(box().value, '第一条');
+    await key('ArrowUp');
+    assert.equal(box().value, '第一条', 'stays on the oldest entry at the top');
+    await key('ArrowDown');
+    assert.equal(box().value, '第二条\n多行');
+    await key('ArrowDown');
+    assert.equal(box().value, '第三条');
+    await key('ArrowDown');
+    assert.equal(box().value, '未发送的草稿', 'passing the newest entry restores the saved draft');
+    await key('ArrowDown');
+    assert.equal(box().value, '未发送的草稿');
+
+    // Browsing edits only change the box, never the stored history entry.
+    await key('ArrowUp');
+    assert.equal(box().value, '第三条');
+    await type('临时改动');
+    await key('ArrowDown');
+    assert.equal(box().value, '临时改动', 'a real edit updates the unsent draft that ↓ restores');
+    await key('ArrowUp');
+    assert.equal(box().value, '第三条', 'a history entry was not overwritten by the edit');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #167: pure ↑/↓ browsing never overwrites the #124 draft in store.drafts', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0]?.props;
+    box().onChange({ target: { value: '已发过的内容', selectionStart: 5 } });
+    await v.rerender(2);
+    box().onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+    await v.rerender(3);
+
+    box().onChange({ target: { value: '真正的未发草稿', selectionStart: 7 } });
+    await v.rerender(2);
+    box().onKeyDown({ key: 'ArrowUp', preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(box().value, '已发过的内容');
+
+    // Leave mid-browse and come back: #124 draft (not the recalled entry) is restored, in editing state.
+    click(v.tree, 'data-dsh-bots-tab', 'profile');
+    await v.rerender();
+    click(v.tree, 'data-dsh-bots-tab', 'chat');
+    await v.rerender();
+    assert.equal(box().value, '真正的未发草稿', 'browsing did not write the history entry into store.drafts');
+    // And a fresh ↓ in editing state does nothing (cursor was not carried over).
+    box().onKeyDown({ key: 'ArrowDown', preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(box().value, '真正的未发草稿');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #167: history skips only consecutive duplicates, ignores empty bodies, and caps at 100', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+    const key = async (k, extra = {}) => {
+      let prevented = false;
+      box().onKeyDown({ key: k, preventDefault: () => { prevented = true; }, ...extra });
+      await v.rerender(2);
+      return prevented;
+    };
+    const sendText = async (value) => {
+      box().onChange({ target: { value, selectionStart: value.length } });
+      await v.rerender(2);
+      box().onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+      await v.rerender(2);
+    };
+
+    // Whitespace-only cannot send; ignoredups keeps separated repeats.
+    await key('Enter');
+    await sendText('甲');
+    await sendText('甲');
+    await sendText('乙');
+    await sendText('甲');
+    await key('ArrowUp');
+    assert.equal(box().value, '甲');
+    await key('ArrowUp');
+    assert.equal(box().value, '乙', 'separated repeat is kept');
+    await key('ArrowUp');
+    assert.equal(box().value, '甲');
+    await key('ArrowUp');
+    assert.equal(box().value, '甲', 'consecutive duplicate of tail was dropped');
+    let prevented = await key('ArrowUp');
+    assert.equal(box().value, '甲');
+    assert.equal(await key('ArrowDown'), true);
+
+    // Push 105 distinct bodies: FIFO keeps only the newest 100 (h5..h109 after 5 h0..h4 + others).
+    for (let i = 0; i < 105; i += 1) await sendText(`h${i}`);
+    for (let i = 0; i < 120; i += 1) await key('ArrowUp');
+    assert.equal(box().value, 'h5', 'only the newest 100 entries are retained');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #167: history is isolated per draftKey while #124 drafts still survive switching bots', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0]?.props;
+    box().onChange({ target: { value: 'bot-b 的历史', selectionStart: 8 } });
+    await v.rerender(2);
+    box().onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+    await v.rerender(3);
+
+    click(v.tree, 'data-dsh-bots-row', 'bot-a');
+    await v.rerender();
+    assert.equal(box().value, '', 'another bot has its own draft');
+    box().onChange({ target: { value: 'bot-a 的草稿', selectionStart: 8 } });
+    await v.rerender(2);
+    box().onKeyDown({ key: 'ArrowUp', preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(box().value, 'bot-a 的草稿', 'bot-b history does not leak into bot-a');
+
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    await v.rerender();
+    box().onChange({ target: { value: 'bot-b 草稿2', selectionStart: 9 } });
+    await v.rerender(2);
+    click(v.tree, 'data-dsh-bots-row', 'bot-a');
+    await v.rerender();
+    assert.equal(box().value, 'bot-a 的草稿', 'issue #124 draft preserved across bot switch');
+    click(v.tree, 'data-dsh-bots-row', 'bot-b');
+    await v.rerender();
+    box().onKeyDown({ key: 'ArrowUp', preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(box().value, 'bot-b 的历史');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #167: open / menu and IME composition keep ↑/↓; Enter still sends and Shift+Enter does not', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+    box().onChange({ target: { value: '历史一', selectionStart: 3 } });
+    await v.rerender(2);
+    box().onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+    await v.rerender(3);
+
+    // Shift+Enter does not send or push to history.
+    box().onChange({ target: { value: '换行草稿', selectionStart: 4 } });
+    await v.rerender(2);
+    box().onKeyDown({ key: 'Enter', shiftKey: true, preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(v.posts.filter((p) => p.path.endsWith('/send')).length, 1, 'Shift+Enter did not send');
+
+    // IME composition (both flags) ignores ↑.
+    box().onKeyDown({ key: 'ArrowUp', isComposing: true, preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(box().value, '换行草稿');
+    box().onKeyDown({ key: 'ArrowUp', nativeEvent: { isComposing: true }, preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(box().value, '换行草稿');
+
+    // `/` menu open: ArrowDown moves candidate highlight, not history.
+    box().onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 1);
+    box().onKeyDown({ key: 'ArrowDown', preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(box().value, '/', 'slash ArrowDown did not navigate history');
+    const active = findAll(v.tree, (n) => n.props['data-dsh-bots-slash-item'] !== undefined && n.props['data-active'] === true).map((n) => n.props['data-dsh-bots-slash-item']);
+    assert.deepEqual(active, ['compact']);
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #167: composerHistory caps distinct draftKeys at 200 with FIFO eviction', () => {
+  const start = source.indexOf('const HISTORY_LIMIT = 100;');
+  const end = source.indexOf('function cachedResponse', start);
+  assert.ok(start > 0 && end > start, 'composer history block found');
+  const { composerHistory, pushComposerHistory } = new Function(`${source.slice(start, end)}\nreturn { composerHistory, pushComposerHistory };`)();
+  for (let i = 0; i < 205; i += 1) pushComposerHistory(`k${i}`, `body-${i}`);
+  assert.equal(composerHistory.size, 200, 'at most 200 draftKey histories are retained');
+  assert.equal(composerHistory.has('k0'), false, 'oldest key evicted');
+  assert.equal(composerHistory.has('k4'), false, 'five oldest keys evicted');
+  assert.equal(composerHistory.get('k5')[0], 'body-5');
+  pushComposerHistory('k5', 'body-5-updated');
+  assert.equal(composerHistory.size, 200, 'updating an existing key does not add a key');
+});
+
+test('issue #167: recalling a leading-/ entry after Escape keeps subsequent ↑/↓ on history, not the slash menu', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+    const sendText = async (value) => {
+      box().onChange({ target: { value, selectionStart: value.length } });
+      await v.rerender(2);
+      if (value.startsWith('/')) await key('Escape');
+      box().onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+      await v.rerender(3);
+    };
+    const key = async (k) => {
+      let prevented = false;
+      box().onKeyDown({ key: k, preventDefault: () => { prevented = true; }, stopPropagation() {} });
+      await v.rerender(2);
+      return prevented;
+    };
+
+    await sendText('较早历史');
+    await sendText('/compact');
+    box().onChange({ target: { value: '/', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-slash']).length, 1, 'slash menu opened on /');
+    await key('Escape');
+
+    assert.equal(await key('ArrowUp'), true);
+    assert.equal(box().value, '/compact', 'recalls the /-prefixed history entry');
+    assert.equal(await key('ArrowUp'), true, 'next ↑ is still history navigation, not slash highlight');
+    assert.equal(box().value, '较早历史');
+    assert.equal(await key('ArrowDown'), true);
+    assert.equal(box().value, '/compact');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
+
+test('issue #167: rejected workspaceDraft writes keep the browsing cursor; accepted writes reset it', () => {
+  const start = source.indexOf('workspaceDraft.current = (path, prompt) => {');
+  const end = source.indexOf('return () => { workspaceDraft.current = null; };', start);
+  assert.ok(start > 0 && end > start, 'workspaceDraft callback found');
+  const run = (state, path, prompt) => {
+    const historyNav = { current: { index: 0 } };
+    const written = [];
+    const fn = new Function('workspaceDraft', 'sending', 'toast', 't', 'att', 'historyNav', 'MAX_ATTACH', 'writeText', 'field', 'document', 'requestAnimationFrame',
+      `${source.slice(start, end)} return workspaceDraft.current;`);
+    const cb = fn({}, state.sending, () => {}, (k) => k, { files: state.files, includes: (p) => state.files.includes(p), addFile() {} }, historyNav, 10, (v) => written.push(v), { current: null }, {}, () => {});
+    const ok = cb(path, prompt);
+    return { ok, cursor: historyNav.current, written };
+  };
+  const busy = run({ sending: true, files: [] }, 'a.txt', '补充');
+  assert.equal(busy.ok, false);
+  assert.deepEqual(busy.cursor, { index: 0 }, 'sending rejection keeps browsing cursor');
+  const full = run({ sending: false, files: Array.from({ length: 10 }, (_, i) => `f${i}`) }, 'new.txt', '补充');
+  assert.equal(full.ok, false);
+  assert.deepEqual(full.cursor, { index: 0 }, 'MAX_ATTACH rejection keeps browsing cursor');
+  const accepted = run({ sending: false, files: [] }, null, '补充');
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.cursor, null, 'accepted write resets browsing cursor');
+  assert.equal(accepted.written.length, 1);
+  assert.equal(accepted.written[0](''), '补充');
+});
