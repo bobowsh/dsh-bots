@@ -1157,6 +1157,18 @@ export function apply(ctx, config, deps = {}) {
 
   // --- models ----------------------------------------------------------------------------
   const selectionOf = (m) => ({ provider: m.provider, model: m.model, ...(m.reasoningEffort ? { reasoningEffort: m.reasoningEffort } : {}) });
+  /** A model selection with trimmed, non-empty provider and model; null for anything else. */
+  const normalizeSelection = (m) => {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+    const provider = typeof m.provider === 'string' ? m.provider.trim() : '';
+    const model = typeof m.model === 'string' ? m.model.trim() : '';
+    if (!provider || !model) return null;
+    const effort = typeof m.reasoningEffort === 'string' ? m.reasoningEffort.trim() : '';
+    return { provider, model, ...(effort ? { reasoningEffort: effort } : {}) };
+  };
+  /** LlmError codes (and a few message texts) that mean the chosen model cannot be used here. */
+  const MODEL_UNAVAILABLE_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED']);
+  const MODEL_UNAVAILABLE_TEXT = /no\s+adapter|no\s+configured\s+model|no\s+model\s+service|is\s+not\s+supported\s+by|unknown\s+model|model\s+not\s+found/i;
   /** The model a bot runs on now: its own choice, its conversation's, else the Harness default. */
   function modelOfBot(bot) {
     if (bot?.model) return selectionOf(bot.model);
@@ -1214,23 +1226,13 @@ export function apply(ctx, config, deps = {}) {
   async function optimizePersona(body) {
     const persona = String(body.persona ?? '');
     if (!persona.trim()) return { ok: false, reason: 'empty' };
-    // Extract model selection — defensive against null/whitespace/provider issues
-    let sel = null;
-    if (body.model && typeof body.model === 'object' && !Array.isArray(body.model)) {
-      const p = String(body.model.provider ?? '').trim();
-      const m = String(body.model.model ?? '').trim();
-      if (p && m) sel = { provider: p, model: m, ...(body.model.reasoningEffort ? { reasoningEffort: String(body.model.reasoningEffort) } : {}) };
-    }
-    // Fallback to settings.memory.model
-    if (!sel) sel = settings.get().memory.model ?? null;
-    // Fallback to Harness default agent model
+    // The model the person is editing the bot on, else the memory model, else Harness's default.
+    // Every source goes through the same check, so a blank or malformed entry falls through.
+    let sel = normalizeSelection(body.model);
+    if (!sel) sel = normalizeSelection(settings.get().memory.model);
     if (!sel) {
       try {
-        const def = service(ctx, 'agentDefaultModel')?.currentSelection?.();
-        if (def?.provider && typeof def.provider === 'string' && def.provider.trim() &&
-            def?.model && typeof def.model === 'string' && def.model.trim()) {
-          sel = { provider: def.provider.trim(), model: def.model.trim() };
-        }
+        sel = normalizeSelection(service(ctx, 'agentDefaultModel')?.currentSelection?.());
       } catch {
         // No default either.
       }
@@ -1248,9 +1250,8 @@ export function apply(ctx, config, deps = {}) {
       reply = await complete(sel, p.system, p.user, { purpose: 'bots-persona-optimize', sessionId: 'bots-persona-optimize', maxTokens: 1500, timeoutMs: 45_000 });
     } catch (error) {
       const msg = String(error?.message ?? error);
-      // Map low-level model/service errors to friendly "no-model" so frontend shows actionable hint.
-      const lower = msg.toLowerCase();
-      if (/invalid.*model|model.*not.*found|unknown.*model|no\s*(adapter|service|configured.*model)|is not supported|model.*not supported/i.test(lower)) {
+      // Unknown provider / model or no adapter is "pick another model", not a raw failure.
+      if (MODEL_UNAVAILABLE_CODES.has(String(error?.code ?? '')) || MODEL_UNAVAILABLE_TEXT.test(msg)) {
         return { ok: false, reason: 'no-model' };
       }
       return { ok: false, reason: msg };
