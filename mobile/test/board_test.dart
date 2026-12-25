@@ -128,6 +128,18 @@ void main() {
       expect(waiting.asking?.ticket, 'tk2');
     });
 
+    test('a card a hook filed reads like one filed on the board, and what the script added keeps its source', () {
+      final v = NeedView.parse({
+        ...card('nhook0001', 'working', title: 'Build failed', extra: {'via': 'hook', 'who': 'CI'}),
+        'asks': [
+          {'at': t0, 'text': 'Build failed\n\nmain is red', 'via': 'hook', 'who': 'CI'},
+          {'at': t0 + hour, 'text': 'Still red after a rerun', 'via': 'hook', 'who': 'CI'},
+        ],
+      })!;
+      expect((v.row.filed, v.row.via, v.row.who), (true, 'hook', 'CI'));
+      expect(v.yourWords.map((a) => (a.text, a.via, a.who)), [('Still red after a rerun', 'hook', 'CI')]);
+    });
+
     test('what a card may wait for: not itself, not dropped, not waited for already', () {
       final rows = NeedsPage.parse(sampleNeeds())!.items;
       expect(waitable(rows, 'ntodo0001', ['nwork0001']).map((r) => r.id), isNot(anyOf(contains('ntodo0001'), contains('nstop0001'), contains('nwork0001'))));

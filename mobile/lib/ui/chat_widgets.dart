@@ -74,6 +74,7 @@ String channelName(AppLocalizations l, String kind) => switch (kind) {
       'slack' => 'Slack',
       'feishu' => l.feishu,
       'github' => 'GitHub',
+      'hook' => 'Hook',
       'schedule' => l.scheduler,
       'board' => l.tabBoard,
       _ => kind,

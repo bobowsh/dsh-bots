@@ -7,7 +7,7 @@ This is the full guide to Bots. For the overview, see the [project home](../READ
 - Teams: [Hire a whole team in one click](#hire-a-whole-team-in-one-click) · [An example](#an-example-one-person-company)
 - Day to day: [The chat and threads](#the-chat-reply-to-a-message-to-open-a-thread) · [The board](#the-board-every-request-as-a-card-filed-under-projects) · [Tasks](#tasks-delegated-work-in-conversations-of-their-own) · [Topics](#topics-conversations-that-dont-grow-forever) · [Memory](#memory) · [Usage](#usage)
 - Setting up bots: [Abilities, skills, apps, scheduled tasks](#built-on-what-harness-already-does) · [Each bot on its own model](#each-bot-on-its-own-model) · [Computer Use and Axline](#computer-use-and-axline) · [Images](#images)
-- Elsewhere: [The phone app](#bots-on-your-phone) · [Feishu, Telegram, Slack, Discord](#message-your-team-from-feishu-telegram-slack-or-discord) · [GitHub issues](#hand-work-out-from-github-issues)
+- Elsewhere: [The phone app](#bots-on-your-phone) · [Feishu, Telegram, Slack, Discord](#message-your-team-from-feishu-telegram-slack-or-discord) · [GitHub issues](#hand-work-out-from-github-issues) · [Scripts and other tools](#hand-work-out-from-scripts-and-other-tools)
 - The rest: [How it works](#how-it-works) · [What it stores and sends](#what-it-stores-and-sends) · [Install](#install) · [Updates](#updates) · [Limits](#limits)
 
 Grok-style bots inside DeepSeek Harness: a team of bots that work together. Each bot has its own **avatar,
@@ -985,6 +985,57 @@ and the team takes it:
   read and write** added to it (Issues: read and write alone answers `GitHub 403: Resource not accessible by personal
   access token`). Add it under the fine-grained token's Repository permissions.
 
+## Hand work out from scripts and other tools
+
+A build script, a cron job, a monitor: whatever on this computer can send an HTTP request can give the team work
+through a **hook**. It sends some JSON, and a card appears on the board.
+
+**Make one.** Tell the dispatcher in chat what you want to connect ("my backup script should tell you when it fails").
+It asks what will call it, which bot takes the work, which project it belongs to and whether to start by itself, then
+makes a hook that waits for you: click **Enable** under **Settings → Hooks**. Or click **New hook** there yourself. The
+token is shown when the hook is enabled, and only then: save it, in an environment variable say, and do not paste it
+into a chat.
+
+**Send work.** POST JSON to the hook's address:
+
+```bash
+curl -X POST http://127.0.0.1:7878/__dsh_bots/hooks/<hook id> \
+  -H "Authorization: Bearer $HOOK_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title": "Build failed", "text": "Build 7 of main did not pass", "key": "build-7"}'
+```
+
+- `title` is the card's title and `text` its description. Give at least one; with only a `text`, its first line is the
+  title.
+- `key` is optional: your name for the event. Requests with the same `key` make one card, and sending it again returns
+  that card, so a script can retry safely.
+- JSON of any other shape is taken too: all of it goes into the description, under its own `title` or else the hook's
+  name. A `key` in such JSON is not read as yours.
+- The answer has the card's `id`, reference and status: `{"ok": true, "id": "n1a2b3c4d", "ref": "OPC-12", "status":
+  "todo"}`.
+
+**Follow it, add to it.** `GET <hook address>/cards/<card id>` returns the card's status (`todo`, `working`, `waiting`
+for you, `done`, `failed` or `stopped`) and the latest report in full. POST `{"text": "…"}` to the same address to add
+something: to the description while the card is in To do, to the bot working on it after that. A card that has ended
+takes no more; send a new one.
+
+- **Cards wait in To do by default**, for you to look at first. With **Start its cards automatically** on, a bot acts on
+  whatever the script sends, so turn it on only for a source you trust.
+- **What a script says does not count as you saying it.** Cards, chats and tasks show which hook something came from,
+  and bots know you did not write it: it cannot approve anything for you or answer a bot's question to you, and naming
+  another card in To do does not start that card.
+- **A hook only reaches its own cards.** Its token works for that hook alone: it sees no other card and opens nothing
+  the phone app uses. Bots keeps only a hash of the token. If you lose it, click **New token**; when you are done with
+  it, **Revoke** or delete the hook. Both take effect at once. A token still works after a restart.
+- **Only this computer can connect.** Hooks answer on `127.0.0.1`, not on the local-network and Tailscale ports phones
+  use, and web pages cannot call them. Harness must be running: a request sent while it is closed fails and is not
+  caught up later. Do not forward the port to the internet.
+- **The port is the one under Settings → Phone**, 7878 by default. Turning off **Over SSH** cuts hooks off too. While
+  the port is taken by something else, another one is used and Settings says so.
+- A hook may send work or messages 30 times a minute and read 120 times; past that the answer is 429. A description
+  holds up to 20,000 characters. Images and files are not supported yet, and a script is not called back when a card is
+  done: it has to ask.
+
 ## How it works
 
 - Each bot has a home conversation in Harness and a separate conversation for each task (`ticket-<id>`).
@@ -1013,12 +1064,12 @@ and the team takes it:
   content`), so a bot cannot just say nothing; should a model still answer with nothing, its task does not fail
   for it.
 - Every conversation gets `bot_list`, `bot_create`, `bot_update`, `bot_delete`, `bot_send_message`,
-  `bot_reply`, `bot_recall`, `bot_ticket`, `bot_need` and `bot_schedule` to manage bots and tasks, and `bots_memory_save`,
+  `bot_reply`, `bot_recall`, `bot_ticket`, `bot_need`, `bot_schedule` and `bot_hook` to manage bots and tasks, and `bots_memory_save`,
   `bots_memory_forget` and `bots_memory_search`. `bot_reply` sends an answer to a named chat; `bot_recall` reads a
   task, its reports or its conversation, or a chat thread, a page at a time, so a bot looks things up
   instead of guessing; for a task that has not ended it also says whether its conversation is running right now, waits
   for something or is idle, and when it last did something, and `bot_list` counts each bot's open tasks that way; `bot_ticket` stops, closes or retries a task the bot asked for, or asks it for a
-  status report; `bot_need` lets the dispatcher rename, merge, drop, finish or file one of your requests (by its id or its card, `OPC-12`). [API.md](https://github.com/kadaliao/dsh-bots/blob/main/API.md) lists their parameters. A sub-agent started in a bot's or a task's
+  status report; `bot_need` lets the dispatcher rename, merge, drop, finish or file one of your requests (by its id or its card, `OPC-12`); `bot_hook` makes and lists [hooks](#hand-work-out-from-scripts-and-other-tools), which are enabled, and show their tokens, only in the panel. [API.md](https://github.com/kadaliao/dsh-bots/blob/main/API.md) lists their parameters. A sub-agent started in a bot's or a task's
   conversation uses them as that bot or task; one that cannot be traced back to where it started (that
   conversation is gone) is refused.
 - A bot's memory is a section of its system prompt, read when a topic or a task's conversation starts
@@ -1091,8 +1142,8 @@ Connections tab turns it back on.
   `projects.json` (projects, with their folders and briefs), both readable by your user only, `settings.json`
   (with your own teams' names), `images.json` (which images messages and tasks carry, by id), `price-catalog.json`, and for phones `mobile.json`
   (the phone port and its token, removed when Harness quits), `devices.json` (phones paired for Tailscale direct, as
-  hashes of their tokens), `push.json` (the phones that get notifications: their push addresses and encryption keys)
-  and `push-key.pem` (the key this computer signs notifications with), those four readable by your user only. If `tickets.json` cannot be read
+  hashes of their tokens), `hooks.json` ([hooks](#hand-work-out-from-scripts-and-other-tools) and their settings, tokens as hashes), `push.json` (the phones that get notifications: their push addresses and encryption keys)
+  and `push-key.pem` (the key this computer signs notifications with), those five readable by your user only. If `tickets.json` cannot be read
   (permissions, say), Bots does not start and says why in the Harness log, so the file is never written over;
   a damaged one is kept as `tickets.json.corrupt-<time>` and tasks start empty.
 - Images you send are stored by Harness's own attachment store (`~/.dsh/attachments/`), as images pasted into a

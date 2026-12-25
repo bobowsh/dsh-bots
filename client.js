@@ -4597,8 +4597,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const r = row?.requester ?? {};
       return row?.board || r.kind === 'user' || typeof r.botId !== 'string' || !r.botId ? null : r.botId;
     };
-    const requesterText = (t, row) => (requesterBot(row) ? t('askedBy', { name: botName(t, requesterBot(row)) }) : t('askedByYou'));
-    const requesterName = (t, row) => (requesterBot(row) ? botName(t, requesterBot(row)) : t('you'));
+    /** A card a hook filed, given to its bot directly (Bots 0.34): no person asked. */
+    const hookAsked = (row) => row?.board === true && row.via === 'hook';
+    const requesterText = (t, row) => (requesterBot(row) ? t('askedBy', { name: botName(t, requesterBot(row)) }) : hookAsked(row) ? t('askedBy', { name: channelName('hook', t) }) : t('askedByYou'));
+    const requesterName = (t, row) => (requesterBot(row) ? botName(t, requesterBot(row)) : hookAsked(row) ? channelName('hook', t) : t('you'));
     /** The chat a task came in from, as a badge (a scheduled run's task says so). */
     function viaBadge(t, via, who) {
       if (!via || typeof via !== 'string') return null;
@@ -6807,14 +6809,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         if (!title) return;
         void post('rename', { title }, t('needRenamed')).then((ok) => ok && setDraft(null));
       };
-      // A card filed on the board: the words it was filed with are its title and description, shown above. Words merged
-      // in from other cards (`from`) are shown.
-      const ownFirst = v.via === 'board' ? (Array.isArray(v.asks) ? v.asks : []).find((a) => a && str(a.text).trim() && !a.from) : null;
+      // A card filed on the board, by hand or by a hook: the words it was filed with are its title and description,
+      // shown above. Words merged in from other cards (`from`) are shown.
+      const filed = v.via === 'board' || v.via === 'hook';
+      const ownFirst = filed ? (Array.isArray(v.asks) ? v.asks : []).find((a) => a && str(a.text).trim() && !a.from) : null;
       const asks = (Array.isArray(v.asks) ? v.asks : []).filter((a) => a && str(a.text).trim() && a !== ownFirst);
       const asksExpanded = asksOpen !== null ? asksOpen : results.length === 0;
       // Newest first, the same as a task's own reports timeline (#140): a round's reports read with the latest on top.
       const needReports = (Array.isArray(v.reports) ? v.reports : []).filter((r) => r && typeof r === 'object').sort((a, b) => (toMs(b.at) || 0) - (toMs(a.at) || 0));
       const tasks = (Array.isArray(v.tickets) ? v.tickets : []).filter((r) => r && typeof r.id === 'string');
+      const asksTitle = t(asks.length && asks.every((a) => a.via === 'hook') ? 'needHookWords' : 'needYourWords');
       const waiting = new Set(Array.isArray(v.waiting) ? v.waiting : []);
       const asking = v.latest && waiting.has(v.latest.ticket) ? v.latest : null;
       const open = v.status === 'waiting' || v.status === 'working' || v.status === 'failed';
@@ -6917,7 +6921,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                       projects.map((p) => h('option', { key: p.id, value: p.id }, `${p.key} · ${p.name}`)),
                     )
                   : null,
-                h('span', { title: fmtDate(toMs(v.createdAt)) }, t(v.via === 'board' ? 'cardFiledWhen' : 'needAsked', { when: fmtAgo(t, v.createdAt) })),
+                h('span', { title: fmtDate(toMs(v.createdAt)) }, t(filed ? 'cardFiledWhen' : 'needAsked', { when: fmtAgo(t, v.createdAt) })),
                 issueLinks(v).map((l) => h(IssueLink, { key: l.ref, link: l })),
                 viaBadge(t, v.via, v.who),
                 v.status === 'done' && v.endedAt ? dotSep() : null,
@@ -7134,7 +7138,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                           ),
                     )
                   : null,
-                v.via === 'board' && asks.length === 0
+                filed && asks.length === 0
                   ? null
                   : h(
                       Section,
@@ -7151,10 +7155,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                                 onClick: () => setAsksOpen(!asksExpanded),
                               },
                               h('span', { className: 'dshb-asks-chev', 'data-open': asksExpanded ? 'true' : 'false' }, Icon.chevron(12)),
-                              h('span', null, t('needYourWords')),
+                              h('span', null, asksTitle),
                               h('span', { style: { fontWeight: 500, color: C.faint } }, `(${asks.length})`),
                             )
-                          : t('needYourWords'),
+                          : asksTitle,
                         right: asks.length
                           ? h(
                               'button',
@@ -7178,7 +7182,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                                 h(
                                   'div',
                                   { key: `${a.at}-${i}`, style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-                                  h('span', { style: { fontSize: TINY, color: C.faint }, title: fmtDate(toMs(a.at)) }, fmtAgo(t, a.at)),
+                                  h('span', { style: { fontSize: TINY, color: C.faint, display: 'inline-flex', alignItems: 'center', gap: 6 }, title: fmtDate(toMs(a.at)) }, a.via === 'hook' ? viaBadge(t, a.via, a.who) : null, fmtAgo(t, a.at)),
                                   h('div', { style: { padding: '8px 12px', borderRadius: '14px 4px 14px 14px', background: tint(C.label, 8), border: `1px solid ${C.border1}`, fontSize: FONT, alignSelf: 'flex-start', maxWidth: '100%' } }, h(Clamp, { t, text: str(a.text), lines: 6 })),
                                 ),
                               ),
@@ -10759,7 +10763,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     // --- chat channels (Telegram, Discord, Feishu, Slack): apps people message the team from --
 
-    const CHANNEL_NAMES = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', feishu: 'Feishu', github: 'GitHub' };
+    // `hook` is no chat app, but what a script sends is marked with its source the same way (Bots 0.34).
+    const CHANNEL_NAMES = { telegram: 'Telegram', discord: 'Discord', slack: 'Slack', feishu: 'Feishu', github: 'GitHub', hook: 'Hook' };
     const CHANNEL_COLORS = { telegram: '#229ED9', discord: '#5865F2', slack: '#4a154b', feishu: '#3370ff', github: '#57606a' };
     const channelName = (kind, t) => (kind === 'feishu' && langOf(t) === 'zh' ? '飞书' : CHANNEL_NAMES[kind] ?? str(kind));
     const isChannelEntry = (entry) => entry?.kind === 'channel';
@@ -12994,6 +12999,158 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /** What a script runs to file a card through a hook, as a shell command; the token comes from the environment. */
+    const hookExample = (t, url) =>
+      [`curl -X POST ${url} \\`, `  -H "Authorization: Bearer $HOOK_TOKEN" \\`, `  -H "Content-Type: application/json" \\`, `  -d '${JSON.stringify({ title: t('hookExampleTitle'), text: t('hookExampleText'), key: 'build-7' })}'`].join('\n');
+
+    /** A hook's name, who takes its cards, their project, and whether they start by themselves. */
+    function HookForm({ t, hook, bots, primaryId, projects, busy, row, onCancel, onSave }) {
+      const [f, setF] = useState({ name: hook?.name ?? '', botId: hook?.botId ?? '', projectId: hook?.projectId ?? '', autoStart: hook?.autoStart === true });
+      const set = (patch) => setF((x) => ({ ...x, ...patch }));
+      const front = bots.find((b) => b.id === primaryId) ?? null;
+      const mates = bots.filter((b) => b.id !== primaryId);
+      const known = (list, id) => (list.some((x) => x.id === id) ? id : '');
+      return h(
+        'div',
+        { className: 'dshb-card', 'data-dsh-bots-hook-form': hook?.id ?? 'new', style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+        h(Field, { label: t('hookName') }, h(Input, { value: f.name, maxLength: 60, placeholder: t('hookNameHint'), onChange: (e) => set({ name: e.target.value }), 'data-dsh-bots-hook-field': 'name' })),
+        h(
+          'div',
+          { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
+          h(
+            Field,
+            { label: t('cardAssignee'), style: { flex: '1 1 180px' } },
+            h(
+              'select',
+              { className: 'dshb-input', value: known(mates, f.botId), onChange: (e) => set({ botId: e.target.value }), 'data-dsh-bots-hook-field': 'bot' },
+              h('option', { value: '' }, t('cardToDispatcher', { name: front?.name ?? t('dispatcher') })),
+              mates.map((b) => h('option', { key: b.id, value: b.id }, `${b.name} (@${b.handle})`)),
+            ),
+          ),
+          h(
+            Field,
+            { label: t('cardProject'), style: { flex: '1 1 180px' } },
+            h(
+              'select',
+              { className: 'dshb-input', value: known(projects, f.projectId), onChange: (e) => set({ projectId: e.target.value }), 'data-dsh-bots-hook-field': 'project' },
+              h('option', { value: '' }, t('noProject')),
+              projects.map((p) => h('option', { key: p.id, value: p.id }, `${p.key} · ${p.name}`)),
+            ),
+          ),
+        ),
+        row(t('hookAuto'), t('hookAutoHint'), h(Switch, { on: f.autoStart, onChange: (on) => set({ autoStart: on }), title: t('hookAuto'), 'data-dsh-bots-hook-field': 'autoStart' })),
+        f.autoStart ? h('div', { 'data-dsh-bots-hook-warning': true, style: { fontSize: TINY, color: C.warn, lineHeight: 1.5 } }, t('hookAutoWarn')) : null,
+        h(
+          'div',
+          { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+          h(Btn, { size: 'sm', kind: 'ghost', onClick: onCancel }, t('cancel')),
+          h(Btn, { size: 'sm', kind: 'primary', disabled: busy || !f.name.trim(), onClick: () => onSave({ ...f, name: f.name.trim(), botId: known(mates, f.botId), projectId: known(projects, f.projectId) }), 'data-dsh-bots-hook-save': true }, t(hook ? 'save' : 'hookCreate')),
+        ),
+      );
+    }
+
+    /**
+     * Settings → Hooks (Bots 0.34, lib/hooks.mjs): how tools and scripts on this computer give the team work.
+     * As in Settings → Phone, what changes here takes effect at once. A token comes with the answer to
+     * enabling its hook and is kept nowhere: once put away here, only a new one can be had.
+     */
+    function HooksSection({ t, toast, row }) {
+      const st = useStore().state;
+      const bots = botsOf();
+      const { data, reload } = useJson('hooks');
+      const { data: pdata } = useJson('projects');
+      const projects = projectRows(pdata);
+      // The hook being edited (`{}`: a new one), the token just made (`{id, token}`), whose example is open, and what waits for a yes.
+      const [form, setForm] = useState(null);
+      const [made, setMade] = useState(null);
+      const [example, setExample] = useState('');
+      const [confirm, setConfirm] = useState(null);
+      const [busy, setBusy] = useState(false);
+      if (!Array.isArray(data?.items) || !pdata) return null;
+      const post = (path, body) =>
+        postJson(path, body).then((r) => {
+          if (r?.ok) return r;
+          toast(r?.reason || t('saveFailed'), 'error');
+          return null;
+        });
+      const run = (work) => {
+        setBusy(true);
+        return Promise.resolve(work())
+          .then(() => reload())
+          .finally(() => (setBusy(false), setConfirm(null)));
+      };
+      const enable = async (id) => {
+        const r = await post('hooks/enable', { id });
+        if (r) setMade({ id, token: r.token });
+      };
+      const save = (fields) =>
+        run(async () => {
+          const r = await post('hooks/save', { ...(form.id ? { id: form.id } : {}), ...fields });
+          if (!r) return;
+          setForm(null);
+          // The person makes it here themselves: it is on at once.
+          if (!form.id) await enable(r.hook.id);
+        });
+      const act = { renew: (id) => enable(id), revoke: (id) => post('hooks/revoke', { id }).then(() => setMade(null)), remove: (id) => post('hooks/delete', { id }) };
+      const small = (text, color = C.faint, extra = {}) => h('div', { ...extra, style: { fontSize: TINY, color, lineHeight: 1.5 } }, text);
+      const copyBtn = (text, attr) => h(Btn, { size: 'sm', kind: 'ghost', onClick: () => (copyText(text), toast(t('copied'))), 'data-dsh-bots-hook-copy': attr }, t('copy'));
+      const code = (text, attr) => h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 6 } }, h('code', { className: 'dshb-mono', 'data-dsh-bots-hook-code': attr, style: { flex: 1, minWidth: 0, fontSize: 11.5, lineHeight: 1.6, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', userSelect: 'all', padding: '6px 9px', borderRadius: 8, background: C.layer2, border: `1px solid ${C.border1}` } }, text), copyBtn(text, attr));
+      const port = data.port ?? {};
+      const STATE_COLOR = { on: C.ok, pending: C.warn, off: C.muted };
+      const item = (x) => {
+        const bot = x.botId ? bots.find((b) => b.id === x.botId) : null;
+        const project = projects.find((p) => p.id === x.projectId);
+        const maker = bots.find((b) => b.id === x.createdBy);
+        const facts = [bot ? bot.name : x.botId ? null : bots.find((b) => b.id === st?.primaryId)?.name ?? t('dispatcher'), project?.key, t(x.autoStart ? 'hookStartsAuto' : 'hookStartsTodo'), maker ? t('hookBy', { name: maker.name }) : null, x.lastUsedAt ? t('hookUsed', { when: fmtAgo(t, x.lastUsedAt) }) : t('hookUnused')].filter(Boolean);
+        const asked = confirm?.id === x.id ? confirm.act : '';
+        const button = (label, onClick, attr, extra = {}) => h(Btn, { size: 'sm', kind: 'ghost', disabled: busy, onClick, 'data-dsh-bots-hook-act': attr, ...extra }, label);
+        if (form?.id === x.id) return h(HookForm, { key: x.id, t, hook: x, bots, primaryId: st?.primaryId, projects, busy, row, onCancel: () => setForm(null), onSave: save });
+        return h(
+          'div',
+          { key: x.id, className: 'dshb-card', 'data-dsh-bots-hook': x.id, 'data-state': x.state, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 } }, h('span', { style: { fontWeight: 600, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, x.name), h(Badge, { color: STATE_COLOR[x.state] ?? C.muted }, t(`hookState_${x.state}`))),
+          small(facts.join(' · ')),
+          x.botId && !bot ? small(t('hookBotGone'), C.warn) : null,
+          x.autoStart ? small(t('hookAutoWarn'), C.warn, { 'data-dsh-bots-hook-warning': true }) : null,
+          made?.id === x.id
+            ? h(
+                'div',
+                { 'data-dsh-bots-hook-token': x.id, style: { display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 9, border: `1px solid ${C.warn}` } },
+                h('div', { style: { fontSize: SMALL, fontWeight: 600 } }, t('hookToken')),
+                code(made.token, 'token'),
+                h('div', null, h(Btn, { size: 'sm', onClick: () => (setMade(null), setExample(x.id)), 'data-dsh-bots-hook-token-done': true }, t('hookTokenDone'))),
+              )
+            : null,
+          made?.id === x.id || example === x.id ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, code(hookExample(t, x.url), 'example'), small(t('hookExampleHint', { url: x.url }))) : null,
+          asked
+            ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: TINY, color: C.muted } }, h('span', { style: { flex: '1 1 160px' } }, t(`hookConfirm_${asked}`)), h(Btn, { size: 'sm', kind: 'danger', disabled: busy, onClick: () => void run(() => act[asked](x.id)), 'data-dsh-bots-hook-yes': asked }, t(`hookAct_${asked}`)), h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setConfirm(null) }, t('cancel')))
+            : h(
+                'div',
+                { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                x.state === 'on' ? button(t('hookExample'), () => setExample(example === x.id ? '' : x.id), 'example') : h(Btn, { size: 'sm', kind: 'primary', disabled: busy, onClick: () => void run(() => enable(x.id)), 'data-dsh-bots-hook-act': 'enable' }, t('hookEnable')),
+                button(t('edit'), () => setForm(x), 'edit'),
+                x.state === 'on' ? button(t('hookAct_renew'), () => setConfirm({ id: x.id, act: 'renew' }), 'renew') : null,
+                x.state === 'on' ? button(t('hookAct_revoke'), () => setConfirm({ id: x.id, act: 'revoke' }), 'revoke') : null,
+                button(t('hookAct_remove'), () => setConfirm({ id: x.id, act: 'remove' }), 'remove'),
+              ),
+        );
+      };
+      const full = data.items.length >= (data.max ?? Infinity);
+      return h(
+        Section,
+        { title: t('setHooks'), hint: t('setHooksHint'), right: form || full ? null : h(Btn, { size: 'sm', icon: Icon.plus(12), onClick: () => setForm({}), 'data-dsh-bots-hook-new': true }, t('hookNew')) },
+        port.on === false
+          ? small(t('hookPortOff'), C.warn, { 'data-dsh-bots-hook-port': 'off' })
+          : port.error
+            ? small(t('phoneSshError', { error: port.error }), C.warn, { 'data-dsh-bots-hook-port': 'error' })
+            : port.moved
+              ? small(t('hookPortMoved', { want: port.configured, port: port.port }), C.warn, { 'data-dsh-bots-hook-port': 'moved' })
+              : null,
+        form && !form.id ? h(HookForm, { t, bots, primaryId: st?.primaryId, projects, busy, row, onCancel: () => setForm(null), onSave: save }) : null,
+        data.items.length ? data.items.map(item) : form ? null : small(t('hookNone')),
+      );
+    }
+
     /** Task limits the Host uses when its settings do not say (lib/tickets.mjs, lib/watchdog.mjs). */
     const TICKET_DEFAULTS = { maxWorking: 4, stallMinutes: 20, archiveHours: 24 };
     const numberOr = (v, d, min) => {
@@ -13091,6 +13248,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 ),
                 row(t('setDream'), t('setDreamHint'), h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } }, h(Input, { type: 'time', value: form.memory.dreamTime, disabled: !form.memory.dream, onChange: (e) => set('memory', { dreamTime: e.target.value }), style: { width: 136 } }), h(Switch, { on: form.memory.dream, onChange: (v) => set('memory', { dream: v }), title: t('setDream'), 'data-dsh-bots-setting': 'dream' }))),
               ),
+              h(HooksSection, { key: 'hooks', t, toast, row }),
               h(PhoneSection, { key: 'phone', t, toast, row }),
             ],
       );
@@ -16282,10 +16440,45 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         routerNoticeOpen: 'Open its profile',
         routerNoticeOk: 'Got it',
         setTasks: 'Tasks',
+        setHooks: 'Hooks',
+        setHooksHint: 'Tools and scripts on this computer give the team work: a script sends JSON to a hook’s address, and a card appears on the board. Harness must be running. Changes here take effect at once, without Save.',
+        hookNew: 'New hook',
+        hookNone: 'No hooks yet. Make one here, or ask the dispatcher in chat to set one up with you.',
+        hookPortOff: 'The local port is off, so scripts cannot reach the hooks. Turn on “Over SSH” under Phone below.',
+        hookPortMoved: 'Port {want} is taken, so the hooks are on {port} for now, and a script that uses {want} cannot connect. Free that port, or set another one under Phone below.',
+        hookState_on: 'On',
+        hookState_pending: 'Not enabled yet',
+        hookState_off: 'Revoked',
+        hookName: 'Name',
+        hookNameHint: 'What calls it, such as “Nightly backup”',
+        hookAuto: 'Start its cards automatically',
+        hookAutoHint: 'When off, its cards wait in To do until you start them.',
+        hookAutoWarn: 'A bot starts on whatever the script sends before you have read it, and that uses tokens. Turn this on only when you trust the source.',
+        hookCreate: 'Create and enable',
+        hookEnable: 'Enable',
+        hookStartsAuto: 'starts by itself',
+        hookStartsTodo: 'waits in To do',
+        hookBy: 'made by {name}',
+        hookUsed: 'last used {when}',
+        hookUnused: 'never used',
+        hookBotGone: 'The bot that took its cards was removed, so they wait in To do.',
+        hookToken: 'The token is shown only this once. Save it now, for example in an environment variable.',
+        hookTokenDone: 'I saved it',
+        hookExample: 'Example',
+        hookExampleTitle: 'Build failed',
+        hookExampleText: 'Build 7 of main did not pass',
+        hookExampleHint: 'Put the token in HOOK_TOKEN first. Sending the same key again returns the first card instead of making another. GET {url}/cards/<id> reads how a card is going; POST {"text": "…"} there adds to it.',
+        hookAct_renew: 'New token',
+        hookAct_revoke: 'Revoke',
+        hookAct_remove: 'Delete',
+        hookConfirm_renew: 'The token it has now stops working at once.',
+        hookConfirm_revoke: 'Scripts that use its token are refused at once.',
+        hookConfirm_remove: 'Scripts can no longer use it. Its cards stay on the board.',
+        needHookWords: 'What the script added',
         setPhone: 'Phone',
         setPhoneHint: 'Use Bots from your phone with the DSH Bots app. Changes here take effect at once, without Save.',
         phoneSsh: 'Over SSH',
-        phoneSshHint: 'The app signs in to this computer over SSH and connects to Bots on it. On a Mac, turn on System Settings → General → Sharing → Remote Login. In the app, add this computer Over SSH.',
+        phoneSshHint: 'The app signs in to this computer over SSH and connects to Bots on it. On a Mac, turn on System Settings → General → Sharing → Remote Login. In the app, add this computer Over SSH. Hooks need this on too.',
         phoneSshOn: 'Listening on 127.0.0.1:{port}, for this computer only.',
         phoneSshFallback: 'Port {want} is taken, so 127.0.0.1:{port} is used for now: a key the app made (allowed only port {want}) cannot connect. Bots switches back once the port is free.',
         phoneSshError: 'Not listening: {error}',
@@ -17864,10 +18057,45 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         routerNoticeOpen: '打开它的资料页',
         routerNoticeOk: '知道了',
         setTasks: '任务',
+        setHooks: 'Hook',
+        setHooksHint: '让这台电脑上的工具和脚本给团队派活：脚本往 Hook 的地址发一段 JSON，看板上就多一张卡片。Harness 要开着才收得到。这一节的改动立即生效，不用点保存。',
+        hookNew: '新建 Hook',
+        hookNone: '还没有 Hook。可以在这里新建，也可以在聊天里让调度员和你一起设置。',
+        hookPortOff: '本机端口关着，脚本连不上 Hook。请打开下面「手机」里的「经 SSH 连接」。',
+        hookPortMoved: '端口 {want} 被占用，Hook 暂时用 {port}，还在连 {want} 的脚本会失败。把那个端口空出来，或者在下面「手机」里换一个端口。',
+        hookState_on: '已启用',
+        hookState_pending: '待启用',
+        hookState_off: '已吊销',
+        hookName: '名称',
+        hookNameHint: '谁来调用它，比如「每晚备份」',
+        hookAuto: '收到后自动开始',
+        hookAutoHint: '关着时，卡片先放进待办，等你来开始。',
+        hookAutoWarn: '脚本发来的内容你还没看，机器人就会照着开工，也会消耗 token。只给信得过的来源打开。',
+        hookCreate: '创建并启用',
+        hookEnable: '启用',
+        hookStartsAuto: '自动开始',
+        hookStartsTodo: '先放进待办',
+        hookBy: '{name} 创建',
+        hookUsed: '最近使用：{when}',
+        hookUnused: '还没用过',
+        hookBotGone: '负责接活的机器人已经移除，卡片会先放进待办。',
+        hookToken: '令牌只显示这一次。现在就存好，比如放进环境变量。',
+        hookTokenDone: '我存好了',
+        hookExample: '示例',
+        hookExampleTitle: '构建失败',
+        hookExampleText: 'main 分支第 7 次构建没通过',
+        hookExampleHint: '先把令牌放进环境变量 HOOK_TOKEN。key 相同时返回原来那张卡，不会重复建。查进展：GET {url}/cards/<id>；补充内容：往同一个地址 POST {"text": "…"}。',
+        hookAct_renew: '换令牌',
+        hookAct_revoke: '吊销',
+        hookAct_remove: '删除',
+        hookConfirm_renew: '现在的令牌会马上失效。',
+        hookConfirm_revoke: '用这个令牌的脚本会马上被拒绝。',
+        hookConfirm_remove: '脚本不能再用它，已经建的卡片还留在看板上。',
+        needHookWords: '脚本补充的内容',
         setPhone: '手机',
         setPhoneHint: '用 DSH Bots App 在手机上使用 Bots。这一节的改动立即生效，不用点保存。',
         phoneSsh: '经 SSH 连接',
-        phoneSshHint: 'App 经 SSH 登录这台电脑，再连到这里的 Bots。Mac 上要打开 系统设置 → 通用 → 共享 → 远程登录。在 App 里添加电脑时选「通过 SSH」。',
+        phoneSshHint: 'App 经 SSH 登录这台电脑，再连到这里的 Bots。Mac 上要打开 系统设置 → 通用 → 共享 → 远程登录。在 App 里添加电脑时选「通过 SSH」。Hook 也要靠它，关掉后脚本就连不上了。',
         phoneSshOn: '正在监听 127.0.0.1:{port}，只有这台电脑自己能连。',
         phoneSshFallback: '端口 {want} 被占用，暂时用 127.0.0.1:{port}：App 生成的密钥只允许连 {want}，现在连不上。端口空出来后会自动换回。',
         phoneSshError: '没有在监听：{error}',

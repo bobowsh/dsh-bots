@@ -20,4 +20,6 @@ bot 思考或执行工具时，点开聊天、讨论串或任务详情里的实�
 
 bot 分派工作时多带了汇报用的状态（有的模型会把参数全填上），现在会忽略状态、照常派出，见[原理](docs/guide.md#原理)。
 
+这台电脑上的脚本和工具可以通过 Hook 往看板派活、查进展，在面板「设置 → Hook」里启用，见[从脚本和其他工具派活](docs/guide.md#从脚本和其他工具派活)。
+
 The Chinese version is now [README.md](README.md); the English one is [README.en.md](README.en.md).

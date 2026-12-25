@@ -7,7 +7,7 @@
 - 团队：[一键雇用一支团队](#一键雇用一支团队) · [一段示例](#一段示例一人公司)
 - 日常使用：[聊天与讨论串](#聊天回复一条消息就开一个讨论串) · [看板](#看板每件事一张卡按项目归档) · [任务](#任务分派出去的工作各有各的会话) · [话题](#话题对话不会无限变长) · [记忆](#记忆) · [用量](#用量)
 - 配置：[能力、技能、应用、定时任务](#充分利用-harness-已有的能力) · [每个 bot 用自己的模型](#每个-bot-用自己的模型) · [Computer Use 与 Axline](#computer-use-与-axline) · [图片](#图片)
-- 在别处用：[手机 App](#在手机上用-bots) · [飞书、Telegram、Slack、Discord](#在飞书telegramslack-或-discord-里给团队发消息) · [GitHub issue](#从-github-issue-派活)
+- 在别处用：[手机 App](#在手机上用-bots) · [飞书、Telegram、Slack、Discord](#在飞书telegramslack-或-discord-里给团队发消息) · [GitHub issue](#从-github-issue-派活) · [脚本和其他工具](#从脚本和其他工具派活)
 - 其他：[原理](#原理) · [存储与外发](#存储与外发) · [安装](#安装) · [更新](#更新) · [限制](#限制)
 
 把 Grok bot 搬进 DeepSeek Harness：一支能互相协作的 bot 团队。每个 bot 有自己的**头像、人设、模型、技能、能力、定时任务和记忆**，
@@ -731,6 +731,42 @@ Slack 走 Socket Mode：由 Harness 主动连到 Slack，电脑不需要公网�
 - **在需求页「通过审核」合并 PR**：合并也用这个令牌，GitHub 要求它另外有 **Contents：读写** 权限（只开 Issues：读写时点
   「通过审核」会报 `GitHub 403: Resource not accessible by personal access token`）。在细粒度令牌的 Repository permissions 里补上。
 
+## 从脚本和其他工具派活
+
+构建脚本、cron 任务、监控程序，这台电脑上能发 HTTP 请求的东西都可以通过 **Hook** 给团队派活：它发一段 JSON，看板上就多一张卡片。
+
+**新建。** 在聊天里告诉调度员你想接什么，比如「备份脚本失败时要能通知你们」。它会问清由谁来调用、交给哪个 bot、归到哪个项目、
+要不要自动开始，然后建好一个待启用的 Hook，你到 **设置 → Hook** 里点「启用」。也可以直接在那里点「新建 Hook」。
+启用时会显示令牌，只显示这一次：把它存好，比如放进环境变量，不要贴进聊天。
+
+**派活。** 往 Hook 的地址 POST 一段 JSON：
+
+```bash
+curl -X POST http://127.0.0.1:7878/__dsh_bots/hooks/<hook id> \
+  -H "Authorization: Bearer $HOOK_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"title": "构建失败", "text": "main 分支第 7 次构建没通过", "key": "build-7"}'
+```
+
+- `title` 是卡片标题，`text` 是描述，至少给一个；只给 `text` 时，第一行当标题。
+- `key` 可以不给。它是这件事的编号：`key` 相同的请求只建一张卡，再发会返回原来那张，所以脚本可以放心重试。
+- 别的形状的 JSON 也收：原文整段放进描述，标题用它自己的 `title`，没有就用 Hook 的名称。这种 JSON 里的 `key` 不当编号用。
+- 返回卡片的 `id`、编号和状态，例如 `{"ok": true, "id": "n1a2b3c4d", "ref": "OPC-12", "status": "todo"}`。
+
+**查进展，补充内容。** `GET <Hook 地址>/cards/<卡片 id>` 返回卡片的状态（`todo` 待办、`working` 进行中、`waiting` 等你处理、
+`done` 完成、`failed` 失败、`stopped` 已停止）和最新一条汇报的全文。往同一个地址 POST `{"text": "…"}` 是补充内容：
+卡片在待办里时记进描述，在做时交给做它的 bot；已经结束的卡片不再接收，要发一张新的。
+
+- **默认只进待办。** 卡片等你看过再开始。打开「收到后自动开始」，脚本发来什么 bot 就直接照做，只给信得过的来源打开。
+- **脚本说的话不算你说的。** 卡片、聊天和任务都标着来自哪个 Hook，bot 也知道这不是你写的：它不能替你批准操作，不能替你回答 bot 的提问，
+  在内容里提到别的待办卡片也不会让那张卡开始。
+- **每个 Hook 只管自己的卡片。** 令牌只能用在这一个 Hook 上，看不到别的卡片，也打不开手机 App 用的接口。Bots 只存令牌的哈希；
+  丢了就在设置里「换令牌」，不用了就「吊销」或删除，立即生效。重启后令牌照常有效。
+- **只有这台电脑能连。** Hook 只在 `127.0.0.1` 上收请求，手机用的局域网和 Tailscale 端口上没有它，网页也调不了。
+  Harness 要开着；没开着的时候发的请求会失败，不会补收。别把这个端口转发到公网。
+- **端口就是「设置 → 手机」里的那个**，默认 7878。关掉「经 SSH 连接」，Hook 也连不上；端口被占用时会临时换一个，设置里会提醒。
+- 一个 Hook 每分钟最多派活和补充 30 次、查询 120 次，超过返回 429；描述最长 20,000 字。暂时不能带图片和文件，也不会在做完后主动通知脚本，要脚本自己来查。
+
 ## 原理
 
 - 每个 bot 有一个 Harness 主会话，每个任务另有一个会话（`ticket-<id>`）。在 `bots.config.workdirs` 里按 handle 指定目录
@@ -749,10 +785,10 @@ Slack 走 Socket Mode：由 Harness 主动连到 Slack，电脑不需要公网�
 - bot 没话可说时（比如发完汇报之后）回复 `NO_REPLY`，这句话不显示、也不发到聊天应用。Harness 把内容为空的回复当成调用失败
   （`returned a completed response with no content`），所以 bot 不能真的什么都不说；万一模型还是回了空，任务也不会因此判失败。
 - 所有会话都能用 `bot_list`、`bot_create`、`bot_update`、`bot_delete`、`bot_send_message`、`bot_reply`、`bot_recall`、
-  `bot_ticket`、`bot_need`、`bot_schedule` 管理 bot 和任务，以及 `bots_memory_save`、`bots_memory_forget`、`bots_memory_search`。
+  `bot_ticket`、`bot_need`、`bot_schedule`、`bot_hook` 管理 bot 和任务，以及 `bots_memory_save`、`bots_memory_forget`、`bots_memory_search`。
   `bot_reply` 把答复发到指定的聊天；`bot_recall` 分页读取任务、任务的汇报或会话，以及聊天讨论串，让 bot 去查而不是猜；
   没结束的任务还会写明它的会话此刻是在运行、在等什么，还是已经空闲，以及最后一次活动的时间，`bot_list` 也按这个统计每个 bot 手上的任务；
-  `bot_ticket` 停止、关闭或重试自己发起的任务，或者请它汇报进度；`bot_need` 让调度员给你的需求改标题、合并、取消、标记完成或归到项目（用需求 id 或卡片编号 `OPC-12` 都行）。参数见 [API.md](https://github.com/kadaliao/dsh-bots/blob/main/API.md)。
+  `bot_ticket` 停止、关闭或重试自己发起的任务，或者请它汇报进度；`bot_need` 让调度员给你的需求改标题、合并、取消、标记完成或归到项目（用需求 id 或卡片编号 `OPC-12` 都行）；`bot_hook` 创建和列出 [Hook](#从脚本和其他工具派活)，启用和令牌只在面板里。参数见 [API.md](https://github.com/kadaliao/dsh-bots/blob/main/API.md)。
   在 bot 或任务的会话里启动的子代理，以那个 bot 或任务的身份使用这些工具；追溯不到来源（启动它的会话已经不在）的子代理会被拒绝。
 - bot 的记忆是它系统提示词里的一段，在话题或任务的会话开始时读取（面板里改了记忆或每晚整理后，在下一个回合开始时重读），
   回合进行中不会变。bot 的 Agent 空闲时回合结束；记忆总结读的是这个回合的过程（提示、回复、工具调用和简短的工具结果），
@@ -803,7 +839,7 @@ bot 操作 macOS 应用（读取窗口、点击、输入、截图）有两种办
   `memory/`（笔记——每个 bot 的、全局共享的、各小队和各项目的——、工作日志、每日摘要）、`usage.jsonl` 和 `tasks.jsonl`（每次调用和每个回合的 tokens，保留 400 天）、
   `topics.json`、`discussions.json`（讨论串、每条消息在会话里的位置、看过的讨论串）、`needs.json`（你的需求，也就是看板上的卡片，
   含你的原话和描述）和 `projects.json`（项目，含目录和简介），这两个只有你自己的账户能读，`settings.json`（含你给团队起的名字）、`images.json`（哪些消息和任务带了哪些图片，只记 id）、`price-catalog.json`，以及手机用的 `mobile.json`（手机端口和它的 token，Harness 退出时删除）、
-  `devices.json`（Tailscale 直连配对过的手机，只存 token 的哈希）、`push.json`（收通知的手机：推送地址和手机的加密公钥）和 `push-key.pem`（这台电脑给通知签名的密钥），这四个只有你自己的账户能读。`tickets.json` 读不出来（比如权限不对）时，Bots 不会启动，
+  `devices.json`（Tailscale 直连配对过的手机，只存 token 的哈希）、`hooks.json`（[Hook](#从脚本和其他工具派活) 的设置，令牌只存哈希）、`push.json`（收通知的手机：推送地址和手机的加密公钥）和 `push-key.pem`（这台电脑给通知签名的密钥），这四个只有你自己的账户能读。`tickets.json` 读不出来（比如权限不对）时，Bots 不会启动，
   并在 Harness 日志里说明原因，这样文件不会被覆盖；文件损坏时，会改名保存为 `tickets.json.corrupt-<时间>`，任务从空白开始。
 - 你发的图片和在 Harness 对话里粘贴的图片一样，存进 Harness 自己的附件库（`~/.dsh/attachments/`），随消息发给 bot 的模型；
   图片本身由 Harness 保存，Bots 只记 id。

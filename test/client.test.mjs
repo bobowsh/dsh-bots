@@ -10688,3 +10688,191 @@ test('preview: Markdown documents fill the preview pane width while keeping padd
   assert.match(css, /\.dshb-mdf-table\{[^}]*\boverflow-x\s*:\s*auto\b/i);
   v.hooks.runCleanups();
 });
+test('settings → hooks: a hook is made and enabled in one step, its token is shown once, and what can go wrong is said', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const { en, zh } = seen.locale.dict;
+  const enLocale = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8'));
+  const zhLocale = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8'));
+  const keys = Object.keys(en).filter((k) => /^(?:hook[A-Z]|setHooks|needHookWords)/.test(k));
+  assert.ok(keys.length > 30);
+  for (const k of keys) {
+    assert.ok(zh[k], k);
+    assert.equal(enLocale[k], en[k], `locale/en.json ${k}`);
+    assert.equal(zhLocale[k], zh[k], `locale/zh.json ${k}`);
+  }
+
+  const url = (id) => `http://127.0.0.1:7878/__dsh_bots/hooks/${id}`;
+  // One a bot made from chat waits for the person; the bot of the other was removed.
+  let items = [
+    { id: 'hpending01', name: 'Backup', botId: 'bot-b', projectId: 'pjopc00001', autoStart: true, createdBy: 'bot-a', state: 'pending', url: url('hpending01') },
+    { id: 'hgone00001', name: 'Monitor', botId: 'bot-gone', projectId: '', autoStart: false, createdBy: 'user', state: 'on', lastUsedAt: Date.now() - 60_000, url: url('hgone00001') },
+  ];
+  let port = { on: true, running: true, port: 7878, configured: 7878 };
+  const posts = [];
+  mockFetch(posts);
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = async (path, init) => {
+    const json = (v) => ({ ok: true, json: async () => v });
+    if (path === '/__dsh_bots/hooks') return json({ items, max: 50, port });
+    if (init?.method === 'POST' && String(path).startsWith('/__dsh_bots/hooks/')) {
+      const body = JSON.parse(init.body);
+      const act = String(path).split('/').at(-1);
+      posts.push({ path: String(path), body });
+      if (act === 'save' && !body.id) items = [...items, { ...body, id: 'hnew000001', createdBy: 'user', state: 'pending', url: url('hnew000001') }];
+      if (act === 'delete') items = items.filter((x) => x.id !== body.id);
+      items = items.map((x) => (x.id !== (body.id ?? 'hnew000001') ? x : { ...x, ...(act === 'save' ? body : {}), ...(act === 'enable' ? { state: 'on' } : act === 'revoke' ? { state: 'off' } : {}) }));
+      const hook = items.find((x) => x.id === (body.id ?? 'hnew000001'));
+      return json({ ok: true, ...(hook ? { hook } : {}), ...(act === 'enable' ? { token: `secret-${body.id}` } : {}) });
+    }
+    return baseFetch(path, init);
+  };
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 5) => {
+    for (let i = 0; i < n; i += 1) {
+      await flush();
+      hooks.rewind();
+      tree = panel({});
+    }
+  };
+  const one = (attr, value) => findAll(tree, (n) => (value === undefined ? n.props[attr] !== undefined : n.props[attr] === value))[0];
+  const row = (id) => one('data-dsh-bots-hook', id);
+  const press = async (id, act) => {
+    findAll(row(id), (n) => n.props['data-dsh-bots-hook-act'] === act)[0].props.onClick();
+    await rerender();
+  };
+  one('data-dsh-bots-settings').props.onClick();
+  await rerender();
+  assert.match(collect(row('hpending01')).join(' '), /Backup.*Not enabled yet/s);
+  assert.match(collect(row('hpending01')).join(' '), /OPC · starts by itself · made by/);
+  assert.ok(findAll(row('hpending01'), (n) => n.props['data-dsh-bots-hook-warning']).length, 'one that starts by itself says what that means before it is enabled');
+  assert.match(collect(row('hgone00001')).join(' '), /The bot that took its cards was removed/);
+  assert.equal(findAll(row('hpending01'), (n) => n.props['data-dsh-bots-hook-act'] === 'revoke').length, 0);
+
+  // Enabled: the token and an example that does not hold it.
+  await press('hpending01', 'enable');
+  assert.deepEqual(posts.at(-1), { path: '/__dsh_bots/hooks/enable', body: { id: 'hpending01' } });
+  assert.match(collect(one('data-dsh-bots-hook-token', 'hpending01')).join(' '), /only this once.*secret-hpending01/s);
+  const example = collect(one('data-dsh-bots-hook-code', 'example')).join('');
+  assert.ok(example.includes(url('hpending01')) && example.includes('$HOOK_TOKEN') && !example.includes('secret-'), example);
+  assert.deepEqual(JSON.parse(/-d '(.*)'$/s.exec(example)[1]), { title: 'Build failed', text: 'Build 7 of main did not pass', key: 'build-7' });
+  one('data-dsh-bots-hook-token-done').props.onClick();
+  await rerender();
+  assert.ok(!collect(tree).join(' ').includes('secret-'));
+
+  // Revoking and deleting ask first.
+  await press('hgone00001', 'revoke');
+  assert.ok(!posts.some((p) => p.path.endsWith('/revoke')));
+  one('data-dsh-bots-hook-yes', 'revoke').props.onClick();
+  await rerender();
+  assert.deepEqual(posts.at(-1).body, { id: 'hgone00001' });
+  assert.equal(row('hgone00001').props['data-state'], 'off');
+  await press('hgone00001', 'remove');
+  one('data-dsh-bots-hook-yes', 'remove').props.onClick();
+  await rerender();
+  assert.equal(row('hgone00001'), undefined);
+
+  // A new one: automatic start is off unless switched on, which says what it risks; made, it is on at once.
+  one('data-dsh-bots-hook-new').props.onClick();
+  await rerender();
+  assert.equal(one('data-dsh-bots-hook-save').props.disabled, true);
+  assert.equal(one('data-dsh-bots-hook-field', 'autoStart').props['data-on'], false);
+  one('data-dsh-bots-hook-field', 'name').props.onChange({ target: { value: ' CI ' } });
+  one('data-dsh-bots-hook-field', 'autoStart').props.onClick();
+  await rerender(2);
+  assert.ok(findAll(one('data-dsh-bots-hook-form', 'new'), (n) => n.props['data-dsh-bots-hook-warning']).length);
+  one('data-dsh-bots-hook-field', 'autoStart').props.onClick();
+  await rerender(2);
+  one('data-dsh-bots-hook-save').props.onClick();
+  await rerender();
+  assert.deepEqual(posts.slice(-2), [
+    { path: '/__dsh_bots/hooks/save', body: { name: 'CI', botId: '', projectId: '', autoStart: false } },
+    { path: '/__dsh_bots/hooks/enable', body: { id: 'hnew000001' } },
+  ]);
+  assert.match(collect(one('data-dsh-bots-hook-token', 'hnew000001')).join(' '), /secret-hnew000001/);
+
+  // Changed in place: no new token.
+  await press('hnew000001', 'edit');
+  one('data-dsh-bots-hook-field', 'bot').props.onChange({ target: { value: 'bot-b' } });
+  await rerender(2);
+  one('data-dsh-bots-hook-save').props.onClick();
+  await rerender();
+  assert.deepEqual(posts.at(-1), { path: '/__dsh_bots/hooks/save', body: { id: 'hnew000001', name: 'CI', botId: 'bot-b', projectId: '', autoStart: false } });
+
+  // The local port off, or on another number than the scripts know.
+  assert.equal(one('data-dsh-bots-hook-port'), undefined);
+  port = { on: true, running: true, port: 50123, configured: 7878, moved: true };
+  await press('hnew000001', 'revoke');
+  one('data-dsh-bots-hook-yes', 'revoke').props.onClick();
+  await rerender();
+  assert.match(collect(one('data-dsh-bots-hook-port', 'moved')).join(' '), /Port 7878 is taken.*50123/);
+  port = { on: false, running: false, port: 7878, configured: 7878 };
+  await press('hnew000001', 'enable');
+  assert.match(collect(one('data-dsh-bots-hook-port', 'off')).join(' '), /The local port is off/);
+  hooks.runCleanups();
+});
+
+test('a card a hook filed says so on the board and on its page, and what the script added is marked as its own', async () => {
+  const row = { id: 'nhook00001', title: 'Build failed', ref: 'OPC-20', projectId: 'pjopc00001', number: 20, status: 'working', done: 0, total: 1, bots: ['bot-b'], via: 'hook', who: 'CI', createdAt: Date.now() - 60_000, updatedAt: Date.now() - 30_000 };
+  const task = { id: 'thook0001', title: 'Build failed', botId: 'bot-b', stage: 'working', requester: { kind: 'bot', botId: 'bot-a' }, via: 'hook', board: true, createdAt: Date.now() - 60_000, updatedAt: Date.now() - 30_000 };
+  NEEDS.push(row);
+  NEED_DETAIL[row.id] = {
+    description: 'main is red',
+    tickets: [task],
+    asks: [
+      { at: Date.now() - 60_000, text: 'Build failed\n\nmain is red', via: 'hook', who: 'CI' },
+      { at: Date.now() - 30_000, text: 'Still red after a rerun', via: 'hook', who: 'CI' },
+    ],
+  };
+  try {
+    const v = await openView('data-dsh-bots-needs-entry');
+    const card = findAll(v.tree, (n) => n.props['data-dsh-bots-need'] === row.id)[0];
+    assert.match(collect(card).join(' '), /Hook · CI/);
+    card.props.onClick();
+    await v.rerender();
+    const page = collect(v.tree).join(' ');
+    assert.match(page, /filed /);
+    assert.match(page, /What the script added/);
+    assert.doesNotMatch(page, /What you said/);
+    const asks = findAll(v.tree, (n) => n.props['data-dsh-bots-need-asks'] !== undefined)[0];
+    assert.equal(asks.props['data-dsh-bots-need-asks'], 1);
+    assert.match(collect(asks).join(' '), /Hook · CI.*Still red after a rerun/);
+    // Its task, among the tasks: the hook asked for it, not the person.
+    TICKETS.push(task);
+    const tasks = await openView('data-dsh-bots-tasks-entry');
+    const line = collect(findAll(tasks.tree, (n) => n.props['data-dsh-bots-task'] === task.id)[0]).join(' ');
+    assert.match(line, /asked by Hook/);
+    assert.doesNotMatch(line, /asked by you/);
+  } finally {
+    NEEDS.splice(NEEDS.indexOf(row), 1);
+    if (TICKETS.includes(task)) TICKETS.splice(TICKETS.indexOf(task), 1);
+    delete NEED_DETAIL[row.id];
+  }
+});
+
+/** The chat with a message box to type in: `type` puts text there (the caret at `caret`, or its end), `press` a key; `items` is what the list offers. */
+async function openComposer(state = {}) {
+  const v = await threadsChat({ state });
+  const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+  return {
+    v,
+    text: () => box().value,
+    items: () => attrs(v.tree, 'data-dsh-bots-suggest-item'),
+    chosen: () => findAll(v.tree, (n) => n.props['data-dsh-bots-suggest-item'] !== undefined && n.props['aria-selected'] === 'true').map((n) => n.props['data-dsh-bots-suggest-item'])[0],
+    note: () => findAll(v.tree, (n) => n.props['data-dsh-bots-suggest-note']).length,
+    async type(value, { caret = value.length, composing = false } = {}) {
+      box().onChange({ target: { value, selectionStart: caret, selectionEnd: caret }, nativeEvent: { isComposing: composing } });
+      await v.rerender(1);
+    },
+    async press(key, extra = {}) {
+      const seen = { prevented: false, stopped: false };
+      box().onKeyDown({ key, shiftKey: false, preventDefault: () => (seen.prevented = true), stopPropagation: () => (seen.stopped = true), ...extra });
+      await v.rerender(1);
+      return seen;
+    },
+    sent: () => v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body.text),
+  };
+}
+

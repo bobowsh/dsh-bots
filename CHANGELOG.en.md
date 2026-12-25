@@ -5,6 +5,10 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## Unreleased
+
+- **Scripts and tools on this computer can hand the team work through a hook.** A script sends JSON to a local address with its token, and a card appears on the board; it can also read that card's status and latest report, and add to it. Sending the same `key` again makes no second card. Ask the dispatcher in chat to set one up with you, or make one under **Settings → Hooks**; the token is shown once, when the hook is enabled, and can be replaced or revoked at any time. Cards wait in To do unless you let a source you trust start them automatically. What a script sends is marked with its source everywhere and never counts as your word: it cannot approve anything or answer a question for you. Hooks answer only on `127.0.0.1`, while Harness is running. The source marks in the phone app come with its next release. See [Hand work out from scripts and other tools](docs/guide.en.md#hand-work-out-from-scripts-and-other-tools) (#71)
+
 ## 0.33.2 — 2026-12-25
 
 - **Fixed: the bar at the top of the panel that says a new version is out did not move the window.** 0.33.1 made the top of every page move it and missed this bar; now it does too, and its buttons work as before.

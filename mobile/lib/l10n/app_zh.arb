@@ -312,6 +312,7 @@
   "allNeeds": "全部需求",
   "needMissing": "这个需求不可用。",
   "needYourWords": "你的原话",
+  "needHookWords": "脚本补充的内容",
   "needAutoHint": "标题取自你的原话，调度者没有另外转述。",
   "needResults": "交付的结果",
   "needNoResults": "还没有交付。",

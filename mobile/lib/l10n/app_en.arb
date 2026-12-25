@@ -845,6 +845,7 @@
   "allNeeds": "All requests",
   "needMissing": "This request is not available.",
   "needYourWords": "What you said",
+  "needHookWords": "What the script added",
   "needAutoHint": "Titled with your own words: the dispatcher did not restate it.",
   "needResults": "What was delivered",
   "needNoResults": "Nothing delivered yet.",
