@@ -1122,6 +1122,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get needYourWords => 'What you said';
 
   @override
+  String get needHookWords => 'What the script added';
+
+  @override
   String get needAutoHint =>
       'Titled with your own words: the dispatcher did not restate it.';
 

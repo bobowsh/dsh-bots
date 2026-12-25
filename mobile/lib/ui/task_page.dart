@@ -68,7 +68,7 @@ class _TaskPageState extends ConsumerState<TaskPage> {
     final bot = s?.bot(row.botId);
     final name = bot?.displayName ?? row.botId;
     final live = v.open ? (s?.taskLive[row.id]?.activity ?? row.activity) : null;
-    final requester = row.requesterBot.isEmpty ? l.askedByYou : l.askedBy(s?.bot(row.requesterBot)?.displayName ?? row.requesterBot);
+    final requester = row.requesterBot.isEmpty ? (row.via == 'hook' ? l.askedBy(channelName(l, row.via)) : l.askedByYou) : l.askedBy(s?.bot(row.requesterBot)?.displayName ?? row.requesterBot);
     final faint = TextStyle(fontSize: 12.5, color: cs.outline);
     Widget section(String title) => Padding(
           padding: const EdgeInsets.only(top: 20, bottom: 8),

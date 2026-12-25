@@ -5,6 +5,24 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.35.0 — 2026-12-25
+
+- **A request's page lists every task behind it, as a list or as a tree.** It used to list only the request's own tasks, and a sub-task a teammate handed on showed only on its parent's page; now sub-tasks of every level are there, and the counts on the button and the title include them. In **List** a sub-task names the task it is part of; **Tree** starts from the request and shows who handed work to whom, and a click on a task opens it. Its lines stand for handing out only, not for the order the work runs in. This browser remembers the view you picked. Progress on the board still counts only the request's own tasks, so it may show fewer than this list. The phone app still lists only the request's own tasks for now.
+
+## 0.34.0 — 2026-12-25
+
+- **Scripts and tools on this computer can hand the team work through a hook.** A script sends JSON to a local address with its token, and a card appears on the board; it can also read that card's status and latest report, and add to it. Sending the same `key` again makes no second card. Ask the dispatcher in chat to set one up with you, or make one under **Settings → Hooks**; the token is shown once, when the hook is enabled, and can be replaced or revoked at any time. Cards wait in To do unless you let a source you trust start them automatically. What a script sends is marked with its source everywhere and never counts as your word: it cannot approve anything or answer a question for you. Hooks answer only on `127.0.0.1`, while Harness is running. The source marks in the phone app come with its next release. See [Hand work out from scripts and other tools](docs/guide.en.md#hand-work-out-from-scripts-and-other-tools)
+- **Bots has a button back to Harness, and opening Bots still folds the native sidebar.** The **←** at the top left of the Bots navigation goes back to the Harness conversation, and Bots is not pulled back by topic rotation after you leave with it. Opening Bots keeps this fork's existing behavior of folding the Harness sidebar automatically.
+- **Fixed: new messages pushed the field away while you typed your own answer under a question.** Typing in a message of a chat or a thread no longer scrolls it to the bottom: the field stays where it is, **Latest messages** takes you to what came in, and sending goes to the bottom as before. The field, also the one on the question card above the message box, is no longer a single line: a long answer wraps and the field grows with it. Enter sends, Shift+Enter starts a new line.
+
+## 0.33.2 — 2026-12-25
+
+- **Fixed: the bar at the top of the panel that says a new version is out did not move the window.** 0.33.1 made the top of every page move it and missed this bar; now it does too, and its buttons work as before.
+
+## 0.33.1 — 2026-12-25
+
+- **Fixed: in the macOS desktop app, dragging the top of the Bots panel did not move the window.** The top of every Bots page now moves it: the Bots title on the left, each page's header, the notices above it, and the header of the outputs and file pane on the right. Buttons, tabs, fields and menus there work as before. The team templates page has no fixed header; drag the narrow strip at its very top.
+
 ## 0.32.0 — 2026-12-22
 
 - **Expand a bot’s live thinking and execution steps in place.** While a bot is thinking or running tools, click its live status row in chat, a thread, or a task’s page to see this turn’s completed stages, active or parallel tool calls, and each step’s duration updating live—without opening the Harness conversation. Only the latest 100 observable steps of the current turn are kept in memory and cleared when the turn ends, the task stops, or you switch sessions; tool summaries strip keys and tokens, and tool outputs and raw internal reasoning are never shown.

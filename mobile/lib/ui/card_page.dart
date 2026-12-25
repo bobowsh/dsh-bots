@@ -340,7 +340,8 @@ class _CardPageState extends ConsumerState<CardPage> {
                     visualDensity: VisualDensity.compact,
                     onPressed: _busy ? null : () => unawaited(_move(v, projects)),
                   ),
-                  Text(row.via == 'board' ? l.cardFiledWhen(fmtAgo(context, row.createdAt)) : l.needAsked(fmtAgo(context, row.createdAt)), style: faint),
+                  Text(row.filed ? l.cardFiledWhen(fmtAgo(context, row.createdAt)) : l.needAsked(fmtAgo(context, row.createdAt)), style: faint),
+                  if (row.via == 'hook') Text(l.viaChannel(channelName(l, row.via), row.who), style: faint),
                   if (row.status == 'done' && row.endedAt > 0) Text(l.needDelivered(fmtAgo(context, row.endedAt)), style: faint),
                   for (final link in row.links)
                     InkWell(onTap: link.url.isEmpty ? null : () => unawaited(openLink(link.url)), child: Text(link.ref, style: TextStyle(fontSize: 12.5, color: cs.primary))),
@@ -401,7 +402,7 @@ class _CardPageState extends ConsumerState<CardPage> {
                       ),
                   ]),
                 // What the card is about, as the person wrote it on the board.
-                if (v.description.isNotEmpty || row.via == 'board')
+                if (v.description.isNotEmpty || row.filed)
                   section(
                     l.cardDescription,
                     [
@@ -449,7 +450,7 @@ class _CardPageState extends ConsumerState<CardPage> {
                     ...rows([
                       for (final a in v.yourWords)
                         Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                          Text(fmtAgo(context, a.at), style: faint),
+                          Text(a.via == 'hook' ? '${l.viaChannel(channelName(l, a.via), a.who)} · ${fmtAgo(context, a.at)}' : fmtAgo(context, a.at), style: faint),
                           const SizedBox(height: 4),
                           Folded(text: a.text, lines: 6, child: MarkdownText(a.text, style: const TextStyle(fontSize: 15))),
                         ]),

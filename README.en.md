@@ -23,7 +23,8 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   one from To do to In progress and work starts.
 - **A chat that reads like a chat app.** Reply to any message to open a thread, where the bot sees that message and
   what came before it. Message actions (**Reply** and **Mark read** on final deliveries) sit at the bottom right of each
-  message, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices.
+  message, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices
+  or an answer of your own, which stays put as new messages arrive.
   Send pictures and reference any file on your computer; the files a bot hands you show as
   cards and preview beside the chat (Markdown fills the preview pane width as you resize it). The panel shows an unread count for each bot’s main chat and a divider at the first unread reply;
   while a bot is working, click its live status row to expand the current turn’s steps and timings in place without opening its Harness session.
@@ -33,7 +34,8 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   endpoint, the Codex CLI's sign-in, or Claude Code and the Antigravity CLI running a bot themselves.
 - **Connected to the tools you use.** The library has more than twenty apps (GitHub, Stripe, Feishu, Notion,
   Sentry…) and takes any MCP server, with each key entered once for the whole team. Skills come from the ones
-  installed in Harness or from GitHub. Label a GitHub issue and the team picks it up.
+  installed in Harness or from GitHub. Label a GitHub issue and the team picks it up; scripts and tools on
+  your computer hand out work and follow it through a hook.
 - **Usage you can read.** Tokens and estimated cost by bot, model, task and day.
 - **Your data on your own computer.** Every place Bots goes online is listed under
   [What it stores and sends](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#what-it-stores-and-sends).
@@ -88,6 +90,8 @@ Once a team is hired, one sentence sets it to work:
 >
 > **Compass → You**: This week: bugs cleared; launch draft for your review tomorrow. Decision needed: do we raise the price?
 
+The **←** at the top left of the Bots navigation goes back to Harness; showing Bots folds Harness's sidebar away on the way in.
+
 Atlas, the dispatcher, hands the work to the one-person company's lead, Compass. Each of Compass's three messages to a
 teammate opens a task, the three tasks run at the same time, and Compass answers you once. Bots answer in the
 language you write in.
@@ -96,7 +100,7 @@ language you write in.
 
 Every request is a card. **Waiting for you** holds questions, approvals and work that needs your intervention.
 When the team finishes a request, the card goes to **To review**. The sidebar counts the results you haven’t opened.
-Open a card to see the result (newest first with delivered files and the latest unfolded, collapsible original words, a floating tasks popover and Outputs beside History) — or click **Mark read** on the final delivery in chat — and it moves to **Done**. Cards you mark done yourself go straight to **Done**.
+Open a card to see the result (newest first with delivered files and the latest unfolded, collapsible original words, a floating tasks popover with all-level sub-tasks as a list or a tree and Outputs beside History) — or click **Mark read** on the final delivery in chat — and it moves to **Done**. Cards you mark done yourself go straight to **Done**.
 
 ![Board](https://raw.githubusercontent.com/kadaliao/dsh-bots/main/docs/en-board.png)
 
@@ -130,7 +134,7 @@ The [guide](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md) cov
 - [Teams, leads and the dispatcher](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#hire-a-whole-team-in-one-click)
 - [The chat and threads](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#the-chat-reply-to-a-message-to-open-a-thread) · [The board](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#the-board-every-request-as-a-card-filed-under-projects) · [Tasks](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#tasks-delegated-work-in-conversations-of-their-own)
 - [Abilities, skills, apps and scheduled tasks](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#built-on-what-harness-already-does) · [Models](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#each-bot-on-its-own-model) · [Memory](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#memory) · [Usage](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#usage)
-- [The phone app](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#bots-on-your-phone) · [Feishu, Telegram, Slack, Discord](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#message-your-team-from-feishu-telegram-slack-or-discord) · [GitHub issues](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#hand-work-out-from-github-issues)
+- [The phone app](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#bots-on-your-phone) · [Feishu, Telegram, Slack, Discord](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#message-your-team-from-feishu-telegram-slack-or-discord) · [GitHub issues](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#hand-work-out-from-github-issues) · [Scripts and other tools](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#hand-work-out-from-scripts-and-other-tools)
 - [How it works](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#how-it-works) · [What it stores and sends](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#what-it-stores-and-sends) · [Limits](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md#limits)
 - [The bots' tools (API.md)](https://github.com/kadaliao/dsh-bots/blob/main/API.md) · [Changelog](https://github.com/kadaliao/dsh-bots/blob/main/CHANGELOG.en.md)
 

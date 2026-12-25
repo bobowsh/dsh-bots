@@ -65,6 +65,7 @@ import { checkTickets, isEmptyResponse, isTransient, requesterReminders, retryDe
 import { addressedBot, isLiveSubscriber, isPanelThread, isTopicThread, panelThreadKey, panelTopicOf, parseThreadKey, threadLabel, toThreadKey } from './lib/threads.mjs';
 import { cleanDay, createMemory, dreamBotPrompt, dreamSquadPrompt, dreamTeamPrompt, isProjectScope, KINDS as MEMORY_KINDS, languageOf, looksSecret, parseJsonReply, reflectionPrompt, searchTickets, squadOf, squadScope } from './lib/memory.mjs';
 import { createTopics, rotationReason } from './lib/topics.mjs';
+import { createHookRequests, createHooks, HOOK_NOTE, hookPhrase, hookState, MAX_HOOK_NAME, MAX_HOOKS } from './lib/hooks.mjs';
 import { createMobileGateway } from './lib/mobile.mjs';
 import { qrSvg } from './lib/qr.mjs';
 import { askNote, createPush, idleSeconds, messageNote, notifiesOf, taskNote } from './lib/push.mjs';
@@ -160,7 +161,7 @@ const AVATAR_ATTEMPTS = 3;
 /** Errors from a gateway or the network rather than from the request itself. */
 export const TRANSIENT = /\b(408|409|429|500|502|503|504|520|522|524)\b|connection (lost|reset|closed)|ECONNRESET|ETIMEDOUT|EPIPE|socket hang up|fetch failed|could not reach|did not answer within|overloaded|temporarily/i;
 
-export const TOOL_NAMES = ['bots_artifact', 'bot_list', 'bot_create', 'bot_update', 'bot_delete', 'bot_send_message', 'bot_reply', 'bot_recall', 'bot_ticket', 'bot_need', 'bot_pr_approve', 'bot_schedule', 'bots_memory_save', 'bots_memory_forget', 'bots_memory_search'];
+export const TOOL_NAMES = ['bots_artifact', 'bot_list', 'bot_create', 'bot_update', 'bot_delete', 'bot_send_message', 'bot_reply', 'bot_recall', 'bot_ticket', 'bot_need', 'bot_pr_approve', 'bot_schedule', 'bot_hook', 'bots_memory_save', 'bots_memory_forget', 'bots_memory_search'];
 /** Message ids of the plugin's own deliveries start with this, so a retry can tell it already delivered one. */
 const MESSAGE_PREFIX = 'bots:';
 /** Where in the shared workspace the files people send in chat apps are saved (Bots 0.25.5). */
@@ -405,7 +406,9 @@ export function apply(ctx, config, deps = {}) {
   }
   // The phone port (Bots 0.24, lib/mobile.mjs): the DSH Bots app reaches the routes below there. It listens only
   // while Harness's web server is mounted (see mountRoutes).
-  const mobile = createMobileGateway({ dir, version: VERSION, logger: ctx.logger, qr: qrSvg, ...(deps.mobile ?? {}) });
+  const mobile = createMobileGateway({ dir, version: VERSION, logger: ctx.logger, qr: qrSvg, hooks: (req) => hookRequests(req), ...(deps.mobile ?? {}) });
+  // Work from tools and scripts on this computer (Bots 0.34, lib/hooks.mjs): see "hooks" below.
+  const hooks = createHooks(dir, { now: nowMs });
   // Notifications on the phone (Bots 0.24): see "notifications" below.
   const push = createPush({ dir, logger: ctx.logger, now: nowMs, ...(deps.push ?? {}) });
   /** When the panel last asked Harness's server for anything (it polls while it is shown). */
@@ -1426,7 +1429,9 @@ export function apply(ctx, config, deps = {}) {
         : task.trigger === 'dm'
           ? `a message from ${task.from === 'user' ? 'the user' : `@${store.get(task.from)?.handle ?? 'another bot'}`}`
           : task.trigger === 'chat'
-            ? `a ${task.via ?? 'chat'} message from the user`
+            ? task.via === 'hook'
+              ? 'a message from a hook (a tool or script, not the user)'
+              : `a ${task.via ?? 'chat'} message from the user`
             : 'a message from the user';
   /**
    * The language the person writes to the bots in (`zh` | `en`), for memory written without them
@@ -1434,7 +1439,7 @@ export function apply(ctx, config, deps = {}) {
    * this machine's language.
    */
   function userLanguage(material = []) {
-    const said = store.messages({ limit: 2000, roots: false }).filter((m) => m.from === 'user').slice(-40).map((m) => m.text);
+    const said = store.messages({ limit: 2000, roots: false }).filter((m) => m.from === 'user' && m.via !== 'hook').slice(-40).map((m) => m.text);
     return languageOf(said) || languageOf(material) || (zh ? 'zh' : 'en');
   }
   /** A short transcript as one line: what was said, then what was answered, without the tags or tool calls. */
@@ -1906,7 +1911,7 @@ export function apply(ctx, config, deps = {}) {
     return '';
   };
   /** Who wrote a timeline message, as a header names them. */
-  const writerOf = (m) => (m.from === 'user' ? 'the user' : store.get(m.from) ? `@${store.get(m.from).handle}` : 'a bot');
+  const writerOf = (m) => (m.via === 'hook' ? `the hook "${m.who}"` : m.from === 'user' ? 'the user' : store.get(m.from) ? `@${store.get(m.from).handle}` : 'a bot');
   /** A message bots send each other (a DM or a report between two bots), not one said to the person. */
   const betweenBots = (m) => m.from !== 'user' && m.to !== 'user' && (m.kind === 'dm' || m.kind === 'report');
   /**
@@ -1928,7 +1933,7 @@ export function apply(ctx, config, deps = {}) {
       const r = rootIdOf(m);
       if (!byRoot.has(r)) {
         const root = store.message(r);
-        const whose = !root ? '' : root.from === bot.id ? 'your message' : root.from === 'user' ? "the user's message" : `${writerOf(root)}'s message`;
+        const whose = !root ? '' : root.from === bot.id ? 'your message' : `${writerOf(root)}'s message`;
         byRoot.set(r, { who: whose, text: root?.text ?? '', said: [] });
       }
       byRoot.get(r).said.push({ who: m.from === 'user' ? 'The user' : m.from === bot.id ? 'You' : writerOf(m), text: m.text });
@@ -2271,14 +2276,15 @@ export function apply(ctx, config, deps = {}) {
    * From the task's own page (`page`) it is the person's message to that task: one they stopped opens
    * again, its answers stay where they were shown, the chat logs it in the dispatcher's thread `topic`
    * when the task came from one, and a task that does not take it throws.
+   * `from` (`{via: 'hook', who}`): a hook wrote it, not the person (Bots 0.34).
    */
-  async function cardFollowUp(bot, body, { need, ticket }, { key, topic = '', page = false, chat = null, messageKey = '', images: refs = [], files = [] } = {}) {
+  async function cardFollowUp(bot, body, { need, ticket }, { key, topic = '', page = false, chat = null, from = null, messageKey = '', images: refs = [], files = [] } = {}) {
     const id = chat ? '' : newPanelId();
-    if (!chat) store.log({ id, from: 'user', to: ticket.botId, chat: bot.id, kind: 'user', text: body, thread: key, ...(topic ? { topic } : {}), ticket: ticket.id, need: need.id, ...imageIdsOf(refs), ...filesOf(files) });
+    if (!chat) store.log({ id, from: 'user', to: ticket.botId, chat: bot.id, kind: 'user', text: body, thread: key, ...(from ?? {}), ...(topic ? { topic } : {}), ticket: ticket.id, need: need.id, ...imageIdsOf(refs), ...filesOf(files) });
     let next;
     try {
       next = await appendToTicket(tickets.get(ticket.id) ?? ticket, body, {
-        human: true,
+        ...(from ? { from } : { human: true }),
         // A page send records its words as supplements on the task, not on the card's asks.
         addAsk: !page,
         images: refs,
@@ -2300,7 +2306,7 @@ export function apply(ctx, config, deps = {}) {
     }
     try {
       const agent = await agentOf(bot);
-      const text = followUpNoticeText({ tickets: [next], thread: key, who: chat?.who ?? 'The user', text: body }, cardCtx());
+      const text = followUpNoticeText({ tickets: [next], thread: key, who: chat?.who ?? (from ? hookPhrase(from.who) : 'The user'), text: body }, cardCtx());
       await sendTo(agent, { content: [{ type: 'text', text }], source: { kind: 'agent-message', form: 'relay' }, mode: 'inject', key: `followup:${messageKey || id || randomUUID()}` });
     } catch (error) {
       ctx.logger?.warn?.(`bots: the follow-up notice for @${bot.handle}: ${error?.message ?? error}`);
@@ -2346,9 +2352,10 @@ export function apply(ctx, config, deps = {}) {
    * The person writes on a card's page, as if they wrote `OPC-12 …` to the dispatcher: straight to the
    * card's one live task, else to the dispatcher, which reads which card it is about. A card in To do
    * takes nothing (it starts first). Their words join the card either way. Returns `{sessionId,
-   * message?}` with the task it went to (`ticket`) or the dispatcher (`bot`).
+   * message?}` with the task it went to (`ticket`) or the dispatcher (`bot`). `from`: the hook that filed
+   * the card adds to it (Bots 0.34), the same way and marked as its words.
    */
-  async function cardPageSend(n, text, { images: refs = [], files = [] } = {}) {
+  async function cardPageSend(n, text, { images: refs = [], files = [], from = null } = {}) {
     const body = String(text ?? '').trim();
     if (body === '' && !refs.length && !files.length) throw new Error('text must not be empty');
     if (needStatusOf(n).status === 'todo') throw new Error('this card is in To do: start it first, or change its description');
@@ -2356,22 +2363,23 @@ export function apply(ctx, config, deps = {}) {
     if (!front) throw new Error('hire a bot first: a card needs someone to work on it');
     const live = needTasks(n).filter(isLiveSubscriber);
     if (live.length === 1 && live[0].botId !== front.id) {
-      const went = await cardFollowUp(front, body, { need: n, ticket: live[0] }, { key: panelThreadKey((await agentOf(front)).session.id), images: refs, files });
+      const went = await cardFollowUp(front, body, { need: n, ticket: live[0] }, { key: panelThreadKey((await agentOf(front)).session.id), from, images: refs, files });
       if (went) return { ...went, ticket: live[0].id };
     }
-    const sent = await userSend(front, body, { about: n, images: refs, files });
-    if (sent.message) needs.addAsks(n.id, [{ id: sent.message.id, at: nowMs(), text: body }]);
+    const sent = await userSend(front, body, { about: n, from, images: refs, files });
+    if (sent.message) needs.addAsks(n.id, [{ id: sent.message.id, at: nowMs(), text: body, ...(from ?? {}) }]);
     return { ...sent, bot: front.id };
   }
 
   /**
-   * What the dispatcher reads above a message the person wrote on a card's page: which card it is, how
-   * far it got, and its open tasks.
+   * What the dispatcher reads above a message the person wrote on a card's page (or its hook sent, `from`):
+   * which card it is, how far it got, and its open tasks.
    */
-  function cardPageText(n) {
+  function cardPageText(n, from) {
     const ref = cardRefOf(n);
     const open = needTasks(n).filter((t) => !t.ended).slice(0, 4).map((t) => `${t.id} (${handleOf(t.botId)}, ${stageOf(t)})`);
-    return `[Card${ref ? ` ${ref}` : ''}] The user wrote this on the board, on the page of need ${needPhrase(n)}${open.length ? `; open tasks ${open.join(', ')}` : ''}. It is about that card: work for it counts toward it (pass need ${n.id}).`;
+    const wrote = from ? `${capital(hookPhrase(from.who))} added this to need` : 'The user wrote this on the board, on the page of need';
+    return `[Card${ref ? ` ${ref}` : ''}] ${wrote} ${needPhrase(n)}${open.length ? `; open tasks ${open.join(', ')}` : ''}. It is about that card: work for it counts toward it (pass need ${n.id}).${from ? ` ${HOOK_NOTE}` : ''}`;
   }
 
   /**
@@ -2399,6 +2407,10 @@ export function apply(ctx, config, deps = {}) {
     return items.sort((a, b) => a.at - b.at || order[a.kind] - order[b.kind]).slice(-limit);
   }
 
+  /** The hook that filed a card (Bots 0.34), as messages and tasks name their source; null for any other card. */
+  const hookOf = (n) => (n?.origin?.via === 'hook' ? { via: 'hook', who: n.origin.who } : null);
+  const capital = (text) => `${text[0].toUpperCase()}${text.slice(1)}`;
+
   /**
    * What the dispatcher reads above a card started from the board (Bots 0.12): which need it is,
    * its project, and that its work counts toward it. `router`: the dispatcher hands the work out;
@@ -2411,14 +2423,15 @@ export function apply(ctx, config, deps = {}) {
     // A card that waited for others starts by itself once they are done (Bots 0.13).
     // A GitHub issue is filed on the board by the plugin (Bots 0.14): who opened it, and where answers go.
     const issue = n.origin?.via === 'github' ? n.links?.find((l) => l.kind === 'github') : undefined;
-    const filed = issue ? `${n.origin?.who ? `@${n.origin.who}` : 'Someone'} asked for this in GitHub issue ${issue.ref}; it is on the board` : 'The user filed this on the board';
+    const hook = hookOf(n);
+    const filed = issue ? `${n.origin?.who ? `@${n.origin.who}` : 'Someone'} asked for this in GitHub issue ${issue.ref}; it is on the board` : `${hook ? capital(hookPhrase(hook.who)) : 'The user'} filed this on the board`;
     const head = after.length
       ? `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}, to start once other cards were done; it starts now.`
-      : `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}${issue ? '. Answers in this thread are comments on the issue, which everyone who can see the repository reads; Bots posts them, so do not comment there with another tool' : ' and handed it to you'}.`;
+      : `[Card${ref ? ` ${ref}` : ''}] ${filed} as need ${n.id} ("${n.title}")${where}${issue ? '. Answers in this thread are comments on the issue, which everyone who can see the repository reads; Bots posts them, so do not comment there with another tool' : hook ? '; it is yours now' : ' and handed it to you'}.`;
     const how = router
       ? `${head} The tasks you open for it count toward it (pass need ${n.id}${p ? `; they work in the project's folder` : ''}). When you answer it yourself without handing anything out, mark it done with bot_need (action done).`
       : `${head}${p?.dir ? ` The project's folder is ${p.dir}.` : ''} When it is done, mark it done with bot_need (need ${n.id}, action done).`;
-    return after.length ? `${how}\n${afterText(after)}` : how;
+    return [how, hook ? HOOK_NOTE : '', after.length ? afterText(after) : ''].filter(Boolean).join('\n');
   }
 
   /** The text a card is handed out with: its title, its description below, and the issue it lives in. */
@@ -2442,6 +2455,7 @@ export function apply(ctx, config, deps = {}) {
     const sid = agent.session.id;
     const key = panelThreadKey(sid);
     const body = cardText(n);
+    const hook = hookOf(n);
     // What the cards it waited for delivered (Bots 0.13).
     const text = after.length ? `${body}\n\n${afterText(after)}` : body;
     const t = tickets.create({
@@ -2449,7 +2463,7 @@ export function apply(ctx, config, deps = {}) {
       text,
       botId: bot.id,
       requester: { kind: 'session', sessionId: sid, botId: front.id },
-      origin: { threadKey: key, who: 'the user' },
+      origin: { threadKey: key, ...(hook ?? { who: 'the user' }) },
       threads: [threadRecordOf({ threadKey: key, kind: 'panel' })],
       projectId: n.projectId ?? '',
       board: true,
@@ -2459,9 +2473,11 @@ export function apply(ctx, config, deps = {}) {
     });
     needs.addTicket(n.id, t.id, []);
     // No `sid`: it went to no conversation of the dispatcher's; it shows as queued until the task starts.
-    store.log({ id: newPanelId(), from: 'user', to: bot.id, chat: front.id, kind: 'user', text: body, thread: key, ticket: t.id, need: n.id, ...imageIdsOf(refs), ...filesOf(files) });
+    store.log({ id: newPanelId(), from: 'user', to: bot.id, chat: front.id, kind: 'user', text: body, thread: key, ...(hook ?? {}), ticket: t.id, need: n.id, ...imageIdsOf(refs), ...filesOf(files) });
     const ref = cardRefOf(n);
-    void notifyRequester(t, `[Board] The user handed card ${ref ? `${ref} ` : ''}"${n.title}" (need ${n.id}) to @${bot.handle} themselves: task ${t.id}. @${bot.handle} answers them in your chat; this needs no reply.`, { mode: 'inject', key: `board:${t.id}` });
+    const card = `card ${ref ? `${ref} ` : ''}"${n.title}" (need ${n.id})`;
+    const went = hook ? `${capital(card)}, filed by ${hookPhrase(hook.who)}, went to @${bot.handle} directly: task ${t.id}. @${bot.handle} answers the user in your chat` : `The user handed ${card} to @${bot.handle} themselves: task ${t.id}. @${bot.handle} answers them in your chat`;
+    void notifyRequester(t, `[Board] ${went}; this needs no reply.`, { mode: 'inject', key: `board:${t.id}` });
     quietFailures.add(t.id);
     try {
       await pump();
@@ -2537,10 +2553,11 @@ export function apply(ctx, config, deps = {}) {
    * A card the person filed on the board (Bots 0.12): a need with their title and description, under
    * a project when they chose one, handed out at once (`start`, to `assignee` or the dispatcher) or
    * kept in To do. `images` (attachment ids) and `files` (paths in the card's folder, `cardFolder`, or
-   * full ones) go with it, checked as a message's are. Returns `{need, startError?}`: a card that could
+   * full ones) go with it, checked as a message's are. `hook` (`{id, name, key}`): a script filed it
+   * through that hook, not the person (Bots 0.34). Returns `{need, startError?}`: a card that could
    * not be handed out is kept, in To do.
    */
-  async function createCard({ title, description = '', projectId = '', assignee = '', start = true, after = [], images: imageIds = [], files: paths = [] } = {}) {
+  async function createCard({ title, description = '', projectId = '', assignee = '', start = true, after = [], images: imageIds = [], files: paths = [], hook = null } = {}) {
     const name = clampNeedTitle(title);
     if (!name) throw new Error('a card needs a title');
     if (String(description ?? '').length > MAX_DESCRIPTION) throw new Error(`a description is at most ${MAX_DESCRIPTION} characters`);
@@ -2554,8 +2571,8 @@ export function apply(ctx, config, deps = {}) {
     const n = needs.create({
       title: name,
       botId: front?.id ?? '',
-      origin: { via: 'board', who: 'the user' },
-      asks: [{ at, text: clip(text, 2000).text, via: 'board' }],
+      origin: hook ? { via: 'hook', who: hook.name, hook: hook.id, key: hook.key } : { via: 'board', who: 'the user' },
+      asks: [{ at, text: clip(text, 2000).text, ...(hook ? { via: 'hook', who: hook.name } : { via: 'board' }) }],
       description,
       ...(p ? { projectId: p.id, number: projects.take(p.id) } : {}),
       todo: true,
@@ -2582,6 +2599,78 @@ export function apply(ctx, config, deps = {}) {
     }
     return { need: needs.get(n.id) };
   }
+
+  // --- hooks: work from tools and scripts on this computer (Bots 0.34, lib/hooks.mjs) ---------------
+  /**
+   * A card as the script that filed it reads it: how far it got, and the latest report, whole (a question
+   * waiting for the person first; for a card the dispatcher answered itself, that answer). One merged into a
+   * card the hook did not file says how far that one got and nothing of what is said there.
+   */
+  function hookCardView(filed) {
+    const n = needs.get(filed.id);
+    const s = n ? needStatusOf(n) : { status: 'stopped' };
+    const own = n?.origin.hook === filed.origin.hook;
+    const latest = own ? latestOf(needTasks(n), s) : undefined;
+    const answer = own && !latest ? store.messages({ limit: 1000, roots: false }).filter((m) => m.kind === 'reply' && m.delivery?.need === n.id).at(-1) : undefined;
+    // What a tool waiting for approval would run is for the person's eyes only.
+    const report = latest
+      ? { status: latest.status, at: latest.at, bot: handleOf(latest.botId), ...(latest.approval ? { approval: true } : { text: String(latest.text ?? '').trim() }) }
+      : answer
+        ? { status: 'done', at: answer.at, bot: handleOf(answer.from), text: String(answer.text ?? '').trim() }
+        : undefined;
+    const ref = cardRefOf(filed);
+    return { id: filed.id, ...(ref ? { ref } : {}), title: filed.title, status: s.status, ...(filed.mergedInto ? { merged: true } : {}), createdAt: filed.createdAt, updatedAt: Math.max(filed.updatedAt, n?.updatedAt ?? 0, latest?.at ?? 0), ...(report ? { report } : {}) };
+  }
+  const hookRequests = createHookRequests({
+    hooks,
+    now: nowMs,
+    file: async (hook, { title, description, key }) => {
+      // Looked up and filed without a pause in between, so an event sent twice at once is one card.
+      const before = needs.filedBy(hook.id, { key });
+      if (before) return { card: hookCardView(before), duplicate: true };
+      const bot = store.get(hook.botId);
+      // A bot removed since takes nothing, and no one was chosen in its place: the card waits for the person.
+      const start = hook.autoStart && Boolean(store.primary()) && (!hook.botId || Boolean(bot));
+      const { need, startError } = await createCard({ title, description, projectId: projects.list().find((p) => p.id === hook.projectId)?.id ?? '', assignee: bot?.id ?? '', start, hook: { id: hook.id, name: hook.name, key } });
+      return { card: hookCardView(need), startError };
+    },
+    card: (hook, id) => {
+      const filed = needs.filedBy(hook.id, { id });
+      return filed ? hookCardView(filed) : null;
+    },
+    say: async (hook, id, text) => {
+      const filed = needs.filedBy(hook.id, { id });
+      if (!filed) return null;
+      if (filed.mergedInto) return { refused: 'this card was merged into another one: send a new one' };
+      const { status } = needStatusOf(filed);
+      // Finished work starts again only when the person says so.
+      if (!['todo', 'working', 'waiting'].includes(status)) return { refused: `this card is ${status}: send a new one` };
+      if (status === 'todo') {
+        // Nobody works on it yet: it goes out with the card once the person starts it.
+        const description = [filed.description, `--- Hook · ${hook.name} ---`, text].filter(Boolean).join('\n\n');
+        if (description.length > MAX_DESCRIPTION) return { refused: `this card is full (${MAX_DESCRIPTION} characters): send a new one` };
+        needs.describe(filed.id, description);
+      } else await cardPageSend(filed, text, { from: { via: 'hook', who: hook.name } });
+      return hookCardView(needs.filedBy(hook.id, { id }));
+    },
+  });
+  /** The local listener as hooks need it: where it is, and whether that is the port that was set (`moved`: taken, a free one instead). */
+  function hookPort() {
+    const { port, local } = mobile.view();
+    return { on: local.on, running: local.running, port: local.port ?? port, configured: port, ...(local.fallback ? { moved: true } : {}), ...(local.error ? { error: local.error } : {}) };
+  }
+  /** A hook as the panel lists it: never its token, nor the hash of it. */
+  const hookView = (h) => {
+    const { hash: _hash, ...shown } = h;
+    return { ...shown, state: hookState(h), url: `http://127.0.0.1:${hookPort().port}${R}/hooks/${h.id}` };
+  };
+  /** Who takes a hook's cards and where they are filed, checked: `botId` '' is the dispatcher. */
+  const hookFields = ({ name, bot, project, autoStart }) => ({
+    ...(name !== undefined ? { name: String(name) } : {}),
+    ...(bot !== undefined ? { botId: startWithOf(bot) } : {}),
+    ...(project !== undefined ? { projectId: String(project ?? '').trim() ? projectByRef(project).id : '' } : {}),
+    ...(autoStart !== undefined ? { autoStart: autoStart === true } : {}),
+  });
 
   /**
    * Issue #113: the `/` menu of a Bots chat composer. A line the person sends that begins with `/name`
@@ -2631,9 +2720,10 @@ export function apply(ctx, config, deps = {}) {
    * to the main chat: the bot's home (a router steers it, with the tasks it may continue in a
    * header; other homes take it as a turn of its own). With `replyTo` it is a reply in the thread
    * of that message (Bots 0.10, `threadSend`). `about`: the card whose page it was written on (the
-   * dispatcher reads which card it is; it is no command). Returns `{sessionId, message?}`.
+   * dispatcher reads which card it is; it is no command). A card a hook filed, or what it added to one
+   * (`from`), is logged as the hook's (Bots 0.34). Returns `{sessionId, message?}`.
    */
-  async function userSend(target, text, { replyTo = '', card = null, cardAfter = [], about = null, images: refs = [], files = [] } = {}) {
+  async function userSend(target, text, { replyTo = '', card = null, cardAfter = [], about = null, from = hookOf(card), images: refs = [], files = [] } = {}) {
     let body = String(text ?? '').trim();
     if (body === '' && !refs.length && !files.length) throw new Error('text must not be empty');
     const ref = String(replyTo ?? '').trim();
@@ -2661,12 +2751,12 @@ export function apply(ctx, config, deps = {}) {
       if (went) return went;
     }
     const id = newPanelId();
-    store.log({ id, from: 'user', to: bot.id, chat: bot.id, kind: 'user', text: body, thread: panelThreadKey(sid), sid, ...(card || about ? { need: (card ?? about).id } : {}), ...imageIdsOf(refs), ...filesOf(files) });
+    store.log({ id, from: 'user', to: bot.id, chat: bot.id, kind: 'user', text: body, thread: panelThreadKey(sid), sid, ...(from ?? {}), ...(card || about ? { need: (card ?? about).id } : {}), ...imageIdsOf(refs), ...filesOf(files) });
     // The panel shows thread replies in the chat: what the person read there since, the main conversation hears first.
     const news = threadNewsFor(bot, sid);
     // The router reads which tasks a message may continue, and the person's open requests (Bots 0.11); a card, what it is (0.12).
     const router = isRouterHome(bot, sid);
-    const header = [...(router ? [panelHeaderText({ open: openTasksOf(bot) }, cardCtx()), openNeedsLine(bot), card ? '' : cardsNamedLine(body)] : []), card ? cardHeaderText(card, router, cardAfter) : about ? cardPageText(about) : ''].filter(Boolean).join('\n');
+    const header = [...(router ? [panelHeaderText({ open: openTasksOf(bot) }, cardCtx()), openNeedsLine(bot), card || from ? '' : cardsNamedLine(body)] : []), card ? cardHeaderText(card, router, cardAfter) : about ? cardPageText(about, from) : ''].filter(Boolean).join('\n');
     try {
       await sendTo(agent, { content: [...[news.text, header, body].filter(Boolean).map((text) => ({ type: 'text', text })), ...fileBlocks(files), ...imageBlocks(refs)], source: { kind: 'user' }, mode: homeMode(bot), key: `panel:${id}` });
     } catch (error) {
@@ -3377,16 +3467,19 @@ export function apply(ctx, config, deps = {}) {
     const ib = String(b.id ?? '');
     return ia < ib ? -1 : ia > ib ? 1 : 0;
   }
-  /** One need as the panel's board lists it. */
-  function needRow(n) {
-    const s = needStatusOf(n);
-    const list = needTasks(n);
-    // The latest word from its tasks: a question waiting for the person first.
+  /** The latest word from a need's tasks (`s`: how far it got): a question waiting for the person first. */
+  function latestOf(list, s) {
     const reports = list.flatMap((t) => t.reports.map((r) => ({ ...r, botId: t.botId, ticket: t.id }))).sort((a, b) => a.at - b.at);
     const asked = s.waiting.length ? reports.filter((r) => s.waiting.includes(r.ticket) && (r.status === 'question' || r.status === 'blocked')).at(-1) : undefined;
     // A question card or an approval waits in the task's conversation, not in a report (0.27.2).
     const pending = s.waiting.length ? pendingAskOf(list.filter((t) => s.waiting.includes(t.id))) : undefined;
-    const latest = (pending && (!asked || pending.at > asked.at) ? pending : asked) ?? reports.at(-1);
+    return (pending && (!asked || pending.at > asked.at) ? pending : asked) ?? reports.at(-1);
+  }
+  /** One need as the panel's board lists it. */
+  function needRow(n) {
+    const s = needStatusOf(n);
+    const list = needTasks(n);
+    const latest = latestOf(list, s);
     const first = n.asks[0];
     const ref = cardRefOf(n);
     const updatedAt = Math.max(n.updatedAt, ...list.map((t) => t.updatedAt));
@@ -3436,6 +3529,24 @@ export function apply(ctx, config, deps = {}) {
       ...(n.startWith ? { startWith: n.startWith } : {}),
     };
   }
+  /**
+   * The sub-tasks handed on from a need's tasks, however deep, each with its `parentId` (#80): a parent comes
+   * before what it handed on. One whose parent, a task of the need, was pruned is still found.
+   */
+  function needSubtasks(n) {
+    const ids = [...n.tickets];
+    const seen = new Set(ids);
+    const rows = [];
+    for (const id of ids) {
+      for (const c of tickets.children(id)) {
+        if (seen.has(c.id)) continue;
+        seen.add(c.id);
+        ids.push(c.id);
+        rows.push({ ...ticketRow(c), parentId: id });
+      }
+    }
+    return rows;
+  }
   /** One need in full: the row, the person's words, its tasks and what they delivered. */
   function needView(n) {
     const list = needTasks(n);
@@ -3465,6 +3576,7 @@ export function apply(ctx, config, deps = {}) {
       asks: n.asks,
       tickets: list.map(ticketRow),
       reports,
+      subtasks: needSubtasks(n),
       results,
     };
   }
@@ -3880,8 +3992,10 @@ export function apply(ctx, config, deps = {}) {
    * text for its assignment. A started one gets it once it holds a worker slot (a person's message may
    * take the extra one); until then it waits on the ticket. A message whose `key` was delivered (or
    * parked) already changes nothing: a replay after a restart neither reopens nor wakes the ticket.
+   * `from` (`{via: 'hook', who}`): the hook that filed its card wrote it (Bots 0.34). It is nobody's answer:
+   * a question the bot asked still waits for the person, and it takes no extra slot.
    */
-  async function appendToTicket(t, text, { sender = null, senderSessionId = '', human = false, force = false, addAsk = true, header = '', context = '', chat = null, key = '', logged = false, images: refs = [], files = [] } = {}) {
+  async function appendToTicket(t, text, { sender = null, senderSessionId = '', human = false, from = null, force = false, addAsk = true, header = '', context = '', chat = null, key = '', logged = false, images: refs = [], files = [] } = {}) {
     const body = String(text ?? '').trim();
     if (body === '' && !refs.length && !files.length) throw new Error('text must not be empty');
     if (t.archivedAt) throw new Error(`task ${t.id} is archived; open a new task instead`);
@@ -3903,19 +4017,17 @@ export function apply(ctx, config, deps = {}) {
       }
       cur = back ?? cur;
     }
-    cur = tickets.touch(cur.id, human ? { human: true } : { requester: true }) ?? cur;
+    cur = tickets.touch(cur.id, human ? { human: true } : from ? {} : { requester: true }) ?? cur;
     // The person's own words to a task (a chat follow-up, the panel's task box) join its need (Bots 0.11).
-    // A task page's own box passes `addAsk: false`: its words are archived as supplements there, not mixed
-    // into "your message" on the card.
-    if (human && !sender && addAsk) {
+    if ((human || from) && !sender && addAsk) {
       try {
         const n = needOfTicket(cur);
-        if (n) needs.addAsks(n.id, [{ ...(key ? { id: key } : {}), at: nowMs(), text: body, ...(chat?.kind ? { via: chat.kind } : {}), ...(chat?.who ? { who: chat.who } : {}) }]);
+        if (n) needs.addAsks(n.id, [{ ...(key ? { id: key } : {}), at: nowMs(), text: body, ...(from ?? {}), ...(chat?.kind ? { via: chat.kind } : {}), ...(chat?.who ? { who: chat.who } : {}) }]);
       } catch {
         // The need is a view; the message goes on.
       }
     }
-    const who = sender ? `@${sender.handle} (${sender.name})` : 'the user';
+    const who = sender ? `@${sender.handle} (${sender.name})` : from ? hookPhrase(from.who) : 'the user';
     if (!cur.startedAt) {
       // Images go with the task's assignment, after those it had.
       const more = refs.length ? { images: idList([...(cur.images ?? []), ...refs.map((r) => r.attachmentId)]).slice(-MAX_MESSAGE_IMAGES) } : {};
@@ -3926,6 +4038,7 @@ export function apply(ctx, config, deps = {}) {
       return cur;
     }
     const content = [
+      ...(from ? [{ type: 'text', text: `${capital(who)} added this to task ${cur.id}. ${HOOK_NOTE}` }] : []),
       ...(sender
         ? [
             { type: 'text', text: `Bot message from ${who} about task ${cur.id}:` },
@@ -3945,7 +4058,7 @@ export function apply(ctx, config, deps = {}) {
       ...imageBlocks(refs),
     ];
     // A person's follow-up may take the extra slot (new work cannot crowd it out); a bot's may not.
-    await toTicket(cur, { content, source: sender && senderSessionId ? { kind: 'agent-message', form: 'relay', senderSessionId } : { kind: 'user' }, key: key || `msg:${cur.id}:${randomUUID()}`, human: human && !sender });
+    await toTicket(cur, { content, source: sender && senderSessionId ? { kind: 'agent-message', form: 'relay', senderSessionId } : from ? { kind: 'agent-message', form: 'relay' } : { kind: 'user' }, key: key || `msg:${cur.id}:${randomUUID()}`, human: human && !sender });
     // A panel message is in the timeline already (logged when it was sent).
     if (logged) return tickets.get(cur.id) ?? cur;
     // `added`: this adds to a task opened earlier, so the chat shows its own words, not the task again.
@@ -4963,6 +5076,8 @@ export function apply(ctx, config, deps = {}) {
     let ticket;
     // A panel message's own text, without the header it reached the model with.
     let typedText;
+    // Where a turn of the home started when not in the panel: a chat (`via`), or a hook (Bots 0.34).
+    let source = null;
     try {
       bot = botOfSession(session?.id);
       if (!bot || !event) return;
@@ -5064,6 +5179,7 @@ export function apply(ctx, config, deps = {}) {
             channels.noteInput(session.id, { threadKey: key, origin: { ...(t.origin?.who ? { who: t.origin.who } : {}), ...(th?.label ? { label: th.label } : {}), ...(t.origin?.replyTo ? { replyTo: t.origin.replyTo } : {}) }, ticket: t.id });
           }
           const thread = via ? via.threadKey : homeThreadOf(session.id);
+          source = via ?? (typed?.via === 'hook' ? { kind: 'hook', body: typed.text } : null);
           // The cards the person names, so the dispatcher may start one in To do they name (Bots 0.13).
           const refsOf = (text) => {
             const named = cardsNamed(text).map((n) => n.id);
@@ -5071,7 +5187,7 @@ export function apply(ctx, config, deps = {}) {
           };
           // The person's words in the dispatcher's turn: a need it names now keeps them (Bots 0.11).
           const asked = (m) => {
-            if (isRouterHome(bot, session.id) && m?.text) st.asks = [...(st.asks ?? []), { id: m.id, at: m.at ?? nowMs(), text: m.text, ...(m.via ? { via: m.via } : {}), ...(m.who ? { who: m.who } : {}), ...(m.need ? { need: m.need } : {}), ...refsOf(m.text) }];
+            if (isRouterHome(bot, session.id) && m?.text) st.asks = [...(st.asks ?? []), { id: m.id, at: m.at ?? nowMs(), text: m.text, ...(m.via ? { via: m.via } : {}), ...(m.who ? { who: m.who } : {}), ...(m.need ? { need: m.need } : {}), ...(m.via === 'hook' ? {} : refsOf(m.text)) }];
           };
           if (kind === 'user' && typed) {
             // Logged when it was sent.
@@ -5170,10 +5286,10 @@ export function apply(ctx, config, deps = {}) {
       const sid = session.id;
       if (event.type === 'user/message') {
         if (!TASK_KINDS.has(kind)) return;
-        const task = openTasks.get(sid) ?? startTask(bot, sid, kind, event, via, typedText);
+        const task = openTasks.get(sid) ?? startTask(bot, sid, kind, event, source, typedText);
         const said = typedText ?? (kind === 'user' ? withoutNeedsLine(textOf(event.data?.content)) : textOf(event.data?.content));
-        const who = kind === 'schedule' ? 'scheduled' : kind === 'agent-message' ? (ticket ? 'task message' : 'bot message') : via ? `user via ${via.kind}` : 'user';
-        logLine(task, `[${who}] ${via ? via.body : said}`);
+        const who = kind === 'schedule' ? 'scheduled' : kind === 'agent-message' ? (ticket ? 'task message' : 'bot message') : source?.kind === 'hook' ? 'hook, not the user' : source ? `user via ${source.kind}` : 'user';
+        logLine(task, `[${who}] ${source ? source.body : said}`);
       } else if (event.type === 'assistant/message') {
         const msg = event.data?.message ?? {};
         recordUsage(bot, sid, { at: event.time, kind: 'chat', provider: msg.source?.provider, model: msg.source?.model, usage: event.data?.usage });
@@ -6622,7 +6738,7 @@ export function apply(ctx, config, deps = {}) {
         // work past its lead only when the person named that member in this turn.
         if (routing) {
           const lead = leadOf(named);
-          if (lead && lead.id !== named.id && !turnAsks.some((a) => namesBot(a.text, named))) {
+          if (lead && lead.id !== named.id && !turnAsks.some((a) => a.via !== 'hook' && namesBot(a.text, named))) {
             throw new Error(`@${named.handle} is on ${teamNamesNow()[named.team] ?? named.team}, which @${lead.handle} leads: hand the team's work to @${lead.handle}, which plans it and brings in @${named.handle} and the others when they are needed. Hand it to @${named.handle} directly only when the person names @${named.handle} themselves.`);
           }
         }
@@ -6638,6 +6754,8 @@ export function apply(ctx, config, deps = {}) {
             need = needOf(made);
             const pid = need?.projectId ?? projectArg?.id;
             if (pid && made.projectId !== pid) tickets.patch(made.id, { projectId: pid });
+            // Work for a card a hook filed says so to whoever does it (Bots 0.34).
+            if (hookOf(need) && turnAsks.every((a) => a.via === 'hook')) tickets.patch(made.id, { origin: { ...made.origin, ...hookOf(need) } });
           };
           const t = await openTicket(sender, named, args.text, sessionId, { title: args.title, thread: chosen, relay, projectId: projectArg?.id ?? '', onCreate, images: ownImages, files: ownFiles });
           if (need) need = needs.get(need.id) ?? need;
@@ -7004,6 +7122,41 @@ export function apply(ctx, config, deps = {}) {
           default:
             throw new Error('unknown action');
         }
+      },
+    }),
+    defineTool({
+      name: 'bot_hook',
+      description:
+        'Hooks: addresses on this computer that a tool or a script sends work to, so that a card appears on the board. Use it when the user wants something outside the chat (a build, a cron job, a monitor, another app) to give the team work or to follow it. `create` one, after asking the user what you do not know yet: what will call it, which teammate takes the work (or you, the dispatcher), which project it belongs to, and whether its cards start by themselves (by default they wait in To do; what a hook sends comes from outside, so automatic start is for sources the user trusts). `list` the ones there are. A new hook takes nothing until the user enables it in Bots → Settings → Hooks, where its token is shown once. The token is theirs: never ask for it, and tell them not to paste it into a chat.',
+      parameters: {
+        action: { type: 'string', required: true, enum: ['create', 'list'] },
+        name: { type: 'string', description: `For create: what calls it, in a few words ("Nightly backup"), at most ${MAX_HOOK_NAME} characters. Cards show it as their source.` },
+        bot: { type: 'string', description: 'For create: the @handle of the teammate who takes its cards; left out, the dispatcher.' },
+        project: { type: 'string', description: 'For create: the key of the project its cards are filed under (OPC); left out, none.' },
+        auto_start: { type: 'boolean', description: 'For create: whether its cards start by themselves. Only true when the user said so.' },
+      },
+      output: { schema: anyValue, render: (_a, v) => text(v.text) },
+      execute: async (args, exec) => {
+        const { bot } = actor(exec);
+        const line = (h) => {
+          const v = hookView(h);
+          const state = v.state === 'on' ? 'on' : v.state === 'off' ? 'revoked: the user can enable it again' : 'waits for the user to enable it';
+          const p = h.projectId ? projects.get(h.projectId) : undefined;
+          return `"${h.name}" (${state}): ${v.url}; its cards go to ${h.botId ? handleOf(h.botId) : 'the dispatcher'}${p ? `, project ${p.key}` : ''}, and ${h.autoStart ? 'start by themselves' : 'wait in To do until the user starts them'}`;
+        };
+        if (args.action === 'list') {
+          const all = hooks.list();
+          return { ok: true, text: all.length ? all.map((h) => `- ${line(h)}`).join('\n') : 'There are no hooks yet.', hooks: all.map(hookView) };
+        }
+        if (args.action !== 'create') throw new Error('action is create or list; the user enables, changes and removes hooks in Bots → Settings → Hooks');
+        const made = hooks.create({ ...hookFields({ name: args.name ?? '', bot: args.bot ?? '', project: args.project ?? '', autoStart: args.auto_start === true }), createdBy: bot?.id ?? '' });
+        const at = hookPort();
+        const port = at.on ? '' : '\nThe local port is switched off, so nothing can reach it yet: the user turns it on in Bots → Settings → Phone.';
+        return {
+          ok: true,
+          hook: hookView(made),
+          text: `Made hook ${line(made)}.\nThe user enables it in Bots → Settings → Hooks, which shows its token once and an example command. A script then posts JSON there with the header "Authorization: Bearer <token>": {"title": "…", "text": "…", "key": "…"} (the same key again returns the first card).${port}`,
+        };
       },
     }),
     defineTool({
@@ -8775,6 +8928,31 @@ export function apply(ctx, config, deps = {}) {
     'mobile/push/subscribe': { post: (body) => push.subscribe(body) },
     'mobile/push/unsubscribe': { post: (body) => push.unsubscribe(body) },
     'mobile/push/test': { post: (body) => push.test(body) },
+    // Hooks (Bots 0.34): the panel's Settings → Hooks. Not on the phone port, whose token any program of this
+    // account can read: a bot could enable its own hook there. The token is in `hooks/enable`'s answer alone.
+    hooks: { panelOnly: true, get: () => ({ items: hooks.list().map(hookView), max: MAX_HOOKS, port: hookPort() }) },
+    'hooks/save': {
+      panelOnly: true,
+      post: (body) => {
+        const fields = hookFields({ name: body?.name, bot: body?.botId, project: body?.projectId, autoStart: body?.autoStart });
+        return { ok: true, hook: hookView(body?.id ? hooks.update(String(body.id), fields) : hooks.create({ ...fields, createdBy: 'user' })) };
+      },
+    },
+    'hooks/enable': {
+      panelOnly: true,
+      post: (body) => {
+        const { hook, token } = hooks.enable(String(body?.id ?? ''));
+        return { ok: true, hook: hookView(hook), token };
+      },
+    },
+    'hooks/revoke': { panelOnly: true, post: (body) => ({ ok: true, hook: hookView(hooks.revoke(String(body?.id ?? ''))) }) },
+    'hooks/delete': {
+      panelOnly: true,
+      post: (body) => {
+        if (!hooks.remove(String(body?.id ?? ''))) throw new Error('no such hook');
+        return { ok: true };
+      },
+    },
     // Projects (Bots 0.12): what the cards on the board are filed under.
     projects: { get: () => ({ items: projects.list().map(projectView) }) },
     // Issue #69: the projects panel's PR tab and the rail's 待审批 count. A repo/token pair is read at most
@@ -9881,7 +10059,10 @@ export function apply(ctx, config, deps = {}) {
     void pump();
   }
 
-  /** Every route goes to Harness's web server (the panel) and to the phone port (the app), which then listens. */
+  /**
+   * Every route goes to Harness's web server (the panel) and to the phone port (the app), which then listens;
+   * one marked `panelOnly` to the first alone.
+   */
   const mountRoutes = (scope) => {
     if (!scope.webServer?.register) return;
     // Local viewer credentials belong to the authenticated Web panel only, never mobile
@@ -9912,10 +10093,10 @@ export function apply(ctx, config, deps = {}) {
       };
     });
     const targets = [scope.webServer, mobile.registry];
-    const web = { register: (route) => {
+    const web = { register: (route, panelOnly = false) => {
       // What comes through Harness's server is the panel, shown somewhere: noted, so the phone is not buzzed meanwhile.
       const seen = { ...route, handler: (req, res) => ((panelSeenAt = nowMs()), route.handler(req, res)) };
-      const offs = targets.map((t) => t.register(t === scope.webServer ? seen : route));
+      const offs = (panelOnly ? targets.slice(0, 1) : targets).map((t) => t.register(t === scope.webServer ? seen : route));
       return () => offs.forEach((off) => typeof off === 'function' && off());
     } };
     for (const head of Object.keys(paramRoutes)) {
@@ -9945,7 +10126,7 @@ export function apply(ctx, config, deps = {}) {
             res.statusCode = 405;
             res.end();
           },
-        }),
+        }, route.panelOnly),
       );
     }
     scope.effect(() => web.register({ kind: 'prefix', path: `${R}/avatar`, handler: (req, res) => serveAvatar(dir, req, res) }));

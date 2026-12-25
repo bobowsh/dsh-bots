@@ -17,14 +17,14 @@
   看门狗每 5 分钟检查一遍：临时错误自动重试，没动静的催一次，卡住了就标出来。
   分派时模型多填了汇报用的状态，也会照常派出。
 - **看板。** 你要的每件事是一张卡，按项目编号（`OPC-12`），能设先后顺序；从待办拖到进行中就开工。
-- **像聊天软件一样聊。** 回复任意一条消息就开一个讨论串，bot 只看得到那条消息和它之前的内容。消息操作按钮（回复、最终交付的「已读」）放在每条消息右下角，上翻阅读时提供「回到底部」快捷按钮，结构化提问支持直接点选选项回复。可以发图片、引用电脑上的任意文件；
+- **像聊天软件一样聊。** 回复任意一条消息就开一个讨论串，bot 只看得到那条消息和它之前的内容。消息操作按钮（回复、最终交付的「已读」）放在每条消息右下角，上翻阅读时提供「回到底部」快捷按钮，结构化提问支持直接点选选项或输入多行回答，输入时新消息不会把输入框顶走。可以发图片、引用电脑上的任意文件；
   bot 交付的文件显示成卡片，点开就在旁边预览（Markdown 正文随预览区宽度自动调整）。面板侧栏显示每个 bot 的主会话未读数，回到聊天能看到未读消息分界线；
   bot 思考或执行时，点开状态行就能直接展开查看这一轮的步骤与耗时，不必跳进 Harness 原生会话。
 - **越用越懂你的记忆。** 个人、全局、小队、项目四层笔记，每做完一件事自动记一笔，每晚整理一次，都能在面板里查看和修改。
 - **每个 bot 用自己的模型。** Harness 里已有的模型、任意 OpenAI / Anthropic / Gemini 兼容端点、Codex CLI 的登录，
   或者让本机的 Claude Code、Antigravity CLI 自己来跑 bot。
 - **接上你在用的工具。** 应用库里有二十多个应用（GitHub、Stripe、飞书、Notion、Sentry……），也能添加任意 MCP 服务，Key 填一次全队共用；
-  技能直接用 Harness 里装好的，或从 GitHub 导入。给 GitHub issue 打个标签，团队就接手。
+  技能直接用 Harness 里装好的，或从 GitHub 导入。给 GitHub issue 打个标签，团队就接手；本机的脚本和工具也能通过 Hook 派活、查进展。
 - **用量看得清。** 按 bot、模型、任务和日期统计 tokens 和估算费用。
 - **数据在你自己的电脑上。** 每一处联网都写在[存储与外发](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#存储与外发)里。
 
@@ -72,12 +72,14 @@
 >
 > **Compass → 你**：本周进展：bug 已清零；公告草稿明天给你审；需要你决定：新版本定价是否上调。
 
+Bots 导航栏左上角的 **←** 返回 Harness；打开 Bots 时会自动收起 Harness 原生左栏。
+
 调度员 Atlas 把活交给一人公司的负责人 Compass，Compass 发给队友的三条消息各开一个任务，三个任务同时进行，最后由 Compass 统一答复你。
 
 ## 看板
 
 你要的每件事是一张卡。需要回答、审批或介入的卡片放在「等你处理」。团队做完的卡片先放在「待查看」，侧栏显示还有几个结果没看。
-点开卡片看过结果（或在聊天里的最终交付消息上点「已读」），它就移到「已完成」。卡片页默认按最新到最旧展示交付内容与文件成果，支持折叠原话、悬浮查看关联任务以及直接打开成果汇总。你自己标记完成的卡片直接进「已完成」。
+点开卡片看过结果（或在聊天里的最终交付消息上点「已读」），它就移到「已完成」。卡片页默认按最新到最旧展示交付内容与文件成果，支持折叠原话、悬浮查看关联任务与各层子任务（可切换「列表 / 脉络」）以及直接打开成果汇总。你自己标记完成的卡片直接进「已完成」。
 
 ![看板](https://raw.githubusercontent.com/kadaliao/dsh-bots/main/docs/board.png)
 
@@ -107,7 +109,7 @@ https://raw.githubusercontent.com/kadaliao/dsh-plugins/main/marketplace.json
 - [团队、负责人和调度员](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#一键雇用一支团队)
 - [聊天与讨论串](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#聊天回复一条消息就开一个讨论串) · [看板](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#看板每件事一张卡按项目归档) · [任务](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#任务分派出去的工作各有各的会话)
 - [能力、技能、应用和定时任务](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#充分利用-harness-已有的能力) · [模型](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#每个-bot-用自己的模型) · [记忆](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#记忆) · [用量](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#用量)
-- [手机 App](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#在手机上用-bots) · [飞书、Telegram、Slack、Discord](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#在飞书telegramslack-或-discord-里给团队发消息) · [GitHub issue](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#从-github-issue-派活)
+- [手机 App](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#在手机上用-bots) · [飞书、Telegram、Slack、Discord](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#在飞书telegramslack-或-discord-里给团队发消息) · [GitHub issue](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#从-github-issue-派活) · [脚本和其他工具](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#从脚本和其他工具派活)
 - [原理](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#原理) · [存储与外发](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#存储与外发) · [限制](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md#限制)
 - [bot 工具的参数（API.md）](https://github.com/kadaliao/dsh-bots/blob/main/API.md) · [更新日志](https://github.com/kadaliao/dsh-bots/blob/main/CHANGELOG.md)
 

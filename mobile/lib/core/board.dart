@@ -140,6 +140,9 @@ class NeedRow {
   /// Its tasks are under way: marking it done closes them, so the panel asks first.
   bool get open => status == 'waiting' || status == 'working' || status == 'failed';
 
+  /// Filed on the board as a card, by hand or by a script's hook: its title and description are the words it came with.
+  bool get filed => via == 'board' || via == 'hook';
+
   /// In To do, or dropped: it can be started.
   bool get startable => status == 'todo' || status == 'stopped';
 
@@ -187,11 +190,14 @@ class NeedRow {
 
 /// One of the person's messages about a card.
 class NeedAsk {
-  const NeedAsk({required this.at, required this.text, this.via = '', this.from = ''});
+  const NeedAsk({required this.at, required this.text, this.via = '', this.who = '', this.from = ''});
 
   final int at;
   final String text;
   final String via;
+
+  /// Whose words: a person in a chat app, or the hook a script sent them through.
+  final String who;
 
   /// Moved in from another card by a merge: that card's id (Bots 0.24).
   final String from;
@@ -236,7 +242,7 @@ class NeedView {
     // Filed on the board: the words it was filed with are its title and description, shown above; words merged in
     // from other cards are shown.
     final said = [for (final a in asks) if (a.text.trim().isNotEmpty) a];
-    final own = row.via == 'board' ? said.where((a) => a.from.isEmpty).firstOrNull : null;
+    final own = row.filed ? said.where((a) => a.from.isEmpty).firstOrNull : null;
     return [for (final a in said) if (!identical(a, own)) a];
   }
 
@@ -254,7 +260,7 @@ class NeedView {
       row: row,
       asks: [
         for (final a in jList(m['asks']))
-          if (a is Map) NeedAsk(at: jMs(a['at']), text: jStr(a['text']), via: jStr(a['via']), from: jStr(a['from'])),
+          if (a is Map) NeedAsk(at: jMs(a['at']), text: jStr(a['text']), via: jStr(a['via']), who: jStr(a['who']), from: jStr(a['from'])),
       ],
       description: jStr(m['description']),
       images: ChatImage.list(m['images']),

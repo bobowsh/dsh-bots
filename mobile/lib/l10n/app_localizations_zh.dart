@@ -1090,6 +1090,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get needYourWords => '你的原话';
 
   @override
+  String get needHookWords => '脚本补充的内容';
+
+  @override
   String get needAutoHint => '标题取自你的原话，调度者没有另外转述。';
 
   @override

@@ -1872,6 +1872,42 @@ async function mountPanel(options) {
   return { hooks, posts, panel, get tree() { return tree; }, rerender };
 }
 
+test('the window can be moved by the top of every view; menus and dividers over it stay clickable', async () => {
+  // Harness on macOS drags the window by the rows marked `data-window-drag`, and by nothing else.
+  const v = await mountPanel();
+  const rows = (tree) => findAll(tree, (n) => n.props['data-window-drag']);
+  const main = () => findAll(v.tree, (n) => n.props.className === 'dshb-preview-main')[0];
+  assert.ok(rows(v.tree).some((n) => n.props['data-dsh-bots-rail-head']));
+  assert.ok(rows(v.tree).some((n) => n.props['data-dsh-bots-notices']));
+  // The strip comes before the notices and the page: where they overlap, what those exclude wins.
+  const [column] = findAll(v.tree, (n) => n.props.style?.container === 'dshb-content / inline-size');
+  assert.ok(column.children[0].props['data-dsh-bots-drag-strip']);
+  const header = () => rows(main());
+  assert.equal(header().length, 1, 'bot');
+  for (const [entry, title] of [['needs-entry', /Requests/], ['tasks-entry', /Tasks/], ['activity', /Activity/], ['usage-entry', /Usage/], ['memory-entry', /memory/i], ['apps-entry', /Apps/]]) {
+    click(v.tree, `data-dsh-bots-${entry}`);
+    await v.rerender();
+    assert.equal(header().length, 1, entry);
+    assert.match(collect(header()[0]).join(' '), title, entry);
+  }
+  for (const [entry, row, id] of [['needs-entry', 'data-dsh-bots-need', 'nwaiting1'], ['tasks-entry', 'data-dsh-bots-task', 'tquestion']]) {
+    click(v.tree, `data-dsh-bots-${entry}`);
+    await v.rerender();
+    click(v.tree, row, id);
+    await v.rerender();
+    assert.deepEqual(header().map((n) => n.type), ['header'], id);
+  }
+  // The gallery scrolls under its own title, so only the strip moves the window there.
+  click(v.tree, 'data-dsh-bots-teams-entry');
+  await v.rerender();
+  assert.deepEqual(header(), []);
+  click(v.tree, 'data-dsh-bots-new');
+  await v.rerender();
+  const [menu] = findAll(v.tree, (n) => n.props.role === 'menu');
+  assert.equal(menu.props['data-window-drag-exclude'], true);
+  v.hooks.runCleanups();
+});
+
 test('teams: an (almost) empty roster shows the hero with team cards; details show skill chips and timing', async () => {
   await withRoster([BOTS[0]], async () => {
     const v = await mountPanel();
@@ -5428,6 +5464,119 @@ test('requests: one request shows your words, the question waiting for you, what
   w.hooks.runCleanups();
 });
 
+/** A `localStorage` for one test; `broken` throws on every use, as a browser that blocks it does. */
+function withStorage(t, { broken = false } = {}) {
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const kept = new Map();
+  const use = (fn) => (...args) => {
+    if (broken) throw new Error('blocked');
+    return fn(...args);
+  };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: use((k) => kept.get(k) ?? null), setItem: use((k, v) => void kept.set(k, String(v))), removeItem: use((k) => void kept.delete(k)) } });
+  t.after(() => (old ? Object.defineProperty(globalThis, 'localStorage', old) : delete globalThis.localStorage));
+  return kept;
+}
+
+/** The request `nworking1` with two tasks of its own and sub-tasks two levels down, one of them with a parent that is gone. */
+function withSubtasks(t, subtasks = [
+  { ...TICKETS[4], parentId: 'tworking1' },
+  { ...TICKETS[0], parentId: 'tgone0001' },
+  { ...TICKETS[2], parentId: 'tqueued01' },
+]) {
+  const old = NEED_DETAIL.nworking1;
+  NEED_DETAIL.nworking1 = { tickets: [TICKETS[3], TICKETS[5]], ...(subtasks ? { subtasks } : {}) };
+  t.after(() => (old ? (NEED_DETAIL.nworking1 = old) : delete NEED_DETAIL.nworking1));
+}
+async function openNeedTasks(id) {
+  const v = await openView('data-dsh-bots-needs-entry');
+  click(v.tree, 'data-dsh-bots-need', id);
+  await v.rerender();
+  click(v.tree, 'data-dsh-bots-need-tasks-toggle', id);
+  await v.rerender(1);
+  // Not measured, as on a narrow page: the card floating over it.
+  return { v, card: () => findAll(v.tree, (n) => n.props['data-dsh-bots-need-tasks-popover'] === id)[0] };
+}
+
+test('requests: the list of tasks shows every sub-task after the task that handed it on, named with it (#80)', async (t) => {
+  withStorage(t);
+  withSubtasks(t);
+  const { v, card } = await openNeedTasks('nworking1');
+  assert.match(collect(card()).join(' '), /The tasks behind it \(5\)/);
+  assert.match(collect(findAll(v.tree, (n) => n.props['data-dsh-bots-need-tasks-toggle'] === 'nworking1')[0]).join(' '), /Tasks 5/);
+  const rows = findAll(card(), (n) => n.props['data-dsh-bots-task']);
+  assert.deepEqual(rows.map((n) => n.props['data-dsh-bots-task']), ['tworking1', 'tqueued01', 'tstalled1', 'tdone0001', 'tfailed01']);
+  assert.deepEqual(
+    rows.map((n) => findAll(n, (x) => x.props['data-dsh-bots-task-parent']).map((x) => collect(x).join(''))[0]),
+    [undefined, 'Sub-task of “Fix the login bug”', 'Sub-task of “Translate the docs”', undefined, undefined],
+  );
+  click(v.tree, 'data-dsh-bots-task', 'tstalled1');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket'] === 'tstalled1').length, 1);
+  v.hooks.runCleanups();
+});
+
+test('requests: the tasks also show as a tree of who handed what to whom, remembered in this browser; a node opens its task (#80)', async (t) => {
+  const kept = withStorage(t);
+  withSubtasks(t);
+  let { v, card } = await openNeedTasks('nworking1');
+  const active = () => findAll(card(), (n) => n.props['data-dsh-bots-tasks-view'] && n.props['aria-checked']).map((n) => n.props['data-dsh-bots-tasks-view']);
+  assert.deepEqual(active(), ['list']);
+  click(v.tree, 'data-dsh-bots-tasks-view', 'tree');
+  await v.rerender(1);
+  assert.deepEqual(active(), ['tree']);
+  assert.equal(kept.get('dsh-bots:need-tasks-view'), 'tree');
+  assert.equal(findAll(card(), (n) => n.props['data-dsh-bots-task']).length, 0, 'the tree in place of the list');
+  // The request on top, each sub-task inside the task that handed it on, one whose parent is gone beside the request's own.
+  const [tree] = findAll(card(), (n) => n.props['data-dsh-bots-task-tree'] === 'nworking1');
+  assert.match(collect(tree).join(' '), /^OPC-1 · Q3 competitor pricing table .*Lines show who handed work to whom, not the order it runs in\.$/);
+  const branch = (ul) => ul.children.map((li) => [li.children[0].props['data-dsh-bots-task-node'], ...li.children.slice(1).map(branch)]);
+  assert.deepEqual(branch(tree.children.find((n) => n.type === 'ul')), [['tworking1', [['tqueued01', [['tstalled1']]]]], ['tdone0001'], ['tfailed01']]);
+  const node = findAll(tree, (n) => n.props['data-dsh-bots-task-node'] === 'tqueued01')[0];
+  assert.match(collect(node).join(' '), /Translate the docs .*Queued/);
+  // From the card floating over a narrow page, opening a task leaves for its page.
+  node.props.onClick();
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket'] === 'tqueued01').length, 1);
+  v.hooks.runCleanups();
+  // The next request opens as it was left; the list is one click away again.
+  ({ v, card } = await openNeedTasks('nwaiting1'));
+  assert.deepEqual(active(), ['tree']);
+  assert.equal(findAll(card(), (n) => n.props['data-dsh-bots-task-node']).length, 1, 'without sub-tasks: the request and its task');
+  click(v.tree, 'data-dsh-bots-tasks-view', 'list');
+  await v.rerender(1);
+  assert.equal(kept.get('dsh-bots:need-tasks-view'), 'list');
+  assert.equal(findAll(card(), (n) => n.props['data-dsh-bots-task'] === 'tquestion').length, 1);
+  v.hooks.runCleanups();
+});
+
+test('requests: a Host that sends no sub-tasks, a browser that keeps nothing and a request without tasks all still show their tasks (#80)', async (t) => {
+  withStorage(t, { broken: true });
+  withSubtasks(t, null);
+  const { v, card } = await openNeedTasks('nworking1');
+  assert.deepEqual(findAll(card(), (n) => n.props['data-dsh-bots-task']).map((n) => n.props['data-dsh-bots-task']), ['tworking1', 'tdone0001'], 'the list');
+  click(v.tree, 'data-dsh-bots-tasks-view', 'tree');
+  await v.rerender(1);
+  assert.equal(findAll(card(), (n) => n.props['data-dsh-bots-task-node']).length, 2, 'the tree, for as long as the page is open');
+  v.hooks.runCleanups();
+  const none = await openNeedTasks('ntodo0001');
+  assert.ok(none.card());
+  assert.equal(findAll(none.card(), (n) => n.props['data-dsh-bots-tasks-view']).length, 0, 'nothing to show either way');
+  none.v.hooks.runCleanups();
+});
+
+test('the words of a request\'s list and tree of tasks: English and Chinese, in the client and in locale/ (#80)', async () => {
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const { en, zh } = seen.locale.dict;
+  const files = Object.fromEntries(['en', 'zh'].map((l) => [l, JSON.parse(readFileSync(join(root, 'locale', `${l}.json`), 'utf8'))]));
+  for (const k of ['tasksView', 'tasksView_list', 'tasksView_tree', 'tasksTreeHint', 'subtaskOf']) {
+    assert.ok(en[k] && zh[k] && en[k] !== zh[k], k);
+    assert.equal(files.en[k], en[k], `locale/en.json ${k}`);
+    assert.equal(files.zh[k], zh[k], `locale/zh.json ${k}`);
+  }
+});
+
 test('requests: everything said about a request shows beside its page, oldest first; a message about it goes to its route; its tasks open their own conversations', async () => {
   const v = await openView('data-dsh-bots-needs-entry');
   click(v.tree, 'data-dsh-bots-need', 'nwaiting1');
@@ -5689,7 +5838,8 @@ test('board count: the number beside the filters follows the cards actually list
 });
 
 test('board archive: Archived lists the cards put away, page by page, searched like the board; Restore and the card\'s page post to their routes', async () => {
-  const card = (id, title, over = {}) => ({ id, title, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: Date.now() - 40 * 24 * 60 * MIN, updatedAt: Date.now() - 30 * 24 * 60 * MIN, archivedAt: Date.now() - 20 * 24 * 60 * MIN, ...over });
+  const now = Date.now(); // One clock for every card: they tie on time, so a millisecond passing in between must not reorder them.
+  const card = (id, title, over = {}) => ({ id, title, status: 'done', done: 1, total: 1, bots: ['bot-b'], createdAt: now - 40 * 24 * 60 * MIN, updatedAt: now - 30 * 24 * 60 * MIN, archivedAt: now - 20 * 24 * 60 * MIN, ...over });
   const shelf = [card('narchive01', 'Quote for Berlin'), card('narchive02', 'Old logo', { status: 'stopped' }), card('narchive03', 'Spring newsletter')];
   const { v, asked } = await openBoard((url) => {
     if (url.pathname === '/__dsh_bots/needs/narchive01') return { asks: [], results: [], tickets: [], ...shelf[0] };
@@ -7732,9 +7882,9 @@ test('threads: a Host that runs another Bots than this page says to restart Harn
   const stale = await threadsChat({ state: { botsVersion: '0.9.0' } });
   const [banner] = findAll(stale.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined);
   assert.equal(banner?.props['data-dsh-bots-version-stale'], '0.9.0');
-  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.32\.0\. Quit and reopen Harness/);
+  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.35\.0\. Quit and reopen Harness/);
   stale.hooks.runCleanups();
-  for (const state of [{ botsVersion: '0.32.0' }, { version: 7 }, {}]) {
+  for (const state of [{ botsVersion: '0.35.0' }, { version: 7 }, {}]) {
     const v = await threadsChat({ state });
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined).length, 0, JSON.stringify(state));
     v.hooks.runCleanups();
@@ -7871,6 +8021,37 @@ test('threads: showing the Bots view folds Harness\'s left sidebar away (#104)',
   }
 });
 
+test('the rail goes back to Harness, and a topic that just started does not bring the panel back (#74)', async (t) => {
+  const subs = new Set();
+  const layout = {
+    info: { activePanelId: 'bots' },
+    selected: [],
+    selectPanel(id) {
+      layout.selected.push(id);
+      layout.info = { activePanelId: id };
+      for (const fn of [...subs]) fn();
+    },
+    panelInfo: { getSnapshot: () => layout.info, subscribe: (fn) => (subs.add(fn), () => subs.delete(fn)) },
+  };
+  const v = await threadsChat({ services: { layout }, state: { rotatedAt: Date.now() } });
+  click(v.tree, 'data-dsh-bots-new-topic', 'chat');
+  const [back] = findAll(v.tree, (n) => n.props['data-dsh-bots-leave']);
+  assert.equal(back.props.title, 'Back to Harness');
+  back.props.onClick();
+  for (let i = 0; i < 4; i += 1) await flush();
+  assert.deepEqual(layout.selected, [null]);
+  // Opened again, the next topic brings it back as before.
+  layout.selectPanel('bots');
+  layout.selectPanel(null);
+  await flush();
+  assert.deepEqual(layout.selected, [null, 'bots', null, 'bots']);
+  v.hooks.runCleanups();
+  // A Harness whose layout cannot show panels has no button.
+  const w = await threadsChat({ services: { layout: {} } });
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-leave']).length, 0);
+  w.hooks.runCleanups();
+});
+
 test('threads: the Bots view opens by itself when the page starts (#118)', async () => {
   // A layout whose panelInfo is observable, like Harness's; null = the Conversation shows.
   const layoutWith = (activePanelId = null) => {
@@ -7932,6 +8113,7 @@ test('threads: the Bots view opens by itself when the page starts (#118)', async
   c.notify();
   assert.equal(attempts, 2, 'once entered, later changes do not try again');
   assert.deepEqual(c.st.selects, ['bots']);
+
 });
 
 test('threads: every new word has English and Chinese', async () => {
@@ -10603,6 +10785,147 @@ test('issue #54 chat: bottom-right actions, delivery mark-read button, jump-to-b
   v.hooks.runCleanups();
 });
 
+for (const kind of ['chat', 'thread']) {
+  test(`${kind}: an answer being typed under a question stays where it is as messages arrive; otherwise the bottom is followed (#77)`, async (t) => {
+    const timers = [];
+    t.mock.method(globalThis, 'setInterval', (fn, ms) => timers.push({ fn, ms }));
+    t.mock.method(globalThis, 'clearInterval', () => {});
+    const shim = (key, value) => {
+      const old = Object.getOwnPropertyDescriptor(globalThis, key);
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+      t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+    };
+    shim('ResizeObserver', class {
+      constructor(measure) { this.measure = measure; }
+      observe(el) { el.grow = () => this.measure([{ contentRect: { width: 0 } }]); }
+      disconnect() {}
+    });
+    const events = { addEventListener() {}, removeEventListener() {} };
+    shim('document', { ...events, visibilityState: 'visible', hasFocus: () => false, activeElement: null });
+    const chat = kind === 'chat';
+    const question = { id: 'mtyping1', from: 'bot-a', to: 'user', chat: 'bot-a', kind: 'reply', ticket: 'tquestion', status: 'question', text: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], at: T0 + 20 * MIN, ...(chat ? {} : { topic: 'pbeijing1' }) };
+    const v = await threadsChat(chat ? { items: [...mainItems(), question] } : { replies: { pbeijing1: [...beijingReplies(), question] } });
+    Object.assign(window, events);
+    if (!chat) {
+      click(v.tree, 'data-dsh-bots-thread-bar', 'pbeijing1');
+      await v.rerender();
+    }
+    const scroller = () => (chat ? mainOf(v.tree) : findAll(pane(v.tree), (n) => n.props['data-dsh-bots-thread-body'] !== undefined)[0]);
+    const jump = () => findAll(v.tree, (n) => n.props[chat ? 'data-dsh-bots-jump-bottom' : 'data-dsh-bots-thread-jump-bottom']).length;
+    const field = { tagName: 'TEXTAREA' };
+    let unread = null;
+    const el = { ...events, scrollHeight: 2000, clientHeight: 500, scrollTop: 1500, contains: (x) => x === field, querySelector: () => unread, querySelectorAll: () => [], getBoundingClientRect: () => ({ top: 0 }) };
+    const content = {};
+    scroller().props.ref.current = el;
+    scroller().children[0].props.ref.current = content;
+    await v.rerender(1);
+    /** One more message, `height` tall. */
+    let n = 0;
+    const arrive = async (height, extra = {}) => {
+      n += 1;
+      const m = { id: `mlater${n}`, from: 'bot-a', to: 'user', chat: 'bot-a', kind: 'reply', text: `Update ${n}`, at: T0 + (20 + n) * MIN, ...(chat ? {} : { topic: 'pbeijing1' }), ...extra };
+      if (chat) v.host.items = [...v.host.items, m];
+      else v.host.replies = { pbeijing1: [...v.host.replies.pbeijing1, m] };
+      el.scrollHeight += height;
+      timers.filter((x) => x.ms === 3000).forEach((x) => x.fn());
+      await v.rerender();
+      content.grow();
+      await v.rerender(1);
+    };
+
+    // Nobody typing: the bottom is followed.
+    await arrive(200);
+    assert.equal(el.scrollTop, 2200);
+    assert.equal(jump(), 0);
+
+    // Typing: nothing moves, and the way to the latest message shows once it is out of view.
+    el.scrollTop = 1700;
+    document.activeElement = field;
+    await arrive(40);
+    assert.equal(el.scrollTop, 1700);
+    assert.equal(jump(), 0, 'still about at the bottom');
+    await arrive(200);
+    assert.equal(el.scrollTop, 1700);
+    assert.equal(jump(), 1);
+    // Something shown already that grows (a picture, a link card) moves nothing either.
+    el.scrollHeight += 300;
+    content.grow();
+    await v.rerender(1);
+    assert.equal(el.scrollTop, 1700);
+    // Nor does the first unread message, which is otherwise brought to the top.
+    if (chat) {
+      unread = { getBoundingClientRect: () => ({ top: 400 }) };
+      await arrive(100, { unread: true });
+      assert.deepEqual(attrs(v.tree, 'data-dsh-bots-unread-start'), [`mlater${n}`]);
+      assert.equal(el.scrollTop, 1700);
+    }
+
+    // Leaving the field makes no jump; from here it is the reader who goes back.
+    document.activeElement = null;
+    await arrive(100);
+    assert.equal(el.scrollTop, 1700);
+    click(v.tree, chat ? 'data-dsh-bots-jump-bottom' : 'data-dsh-bots-thread-jump-bottom');
+    await v.rerender(1);
+    assert.equal(el.scrollTop, el.scrollHeight);
+    assert.equal(jump(), 0);
+    await arrive(100);
+    assert.equal(el.scrollTop, el.scrollHeight, 'followed again');
+
+    // Sending the answer goes to the bottom, and stays there.
+    el.scrollTop = el.scrollHeight - el.clientHeight;
+    document.activeElement = field;
+    await arrive(200);
+    assert.equal(jump(), 1);
+    const other = () => findAll(scroller(), (x) => x.props['data-dsh-bots-question-other'] === 'mtyping1')[0];
+    other().props.onChange({ target: { value: 'Red' } });
+    await v.rerender(1);
+    other().props.onKeyDown({ key: 'Enter', preventDefault() {} });
+    // Disabled while it is being sent, the field is no longer typed in.
+    field.disabled = true;
+    await v.rerender();
+    assert.equal(v.posts.find((p) => p.path === '/__dsh_bots/send').body.text, 'Red');
+    assert.equal(el.scrollTop, el.scrollHeight);
+    assert.equal(jump(), 0);
+    await arrive(100);
+    assert.equal(el.scrollTop, el.scrollHeight);
+    v.hooks.runCleanups();
+  });
+}
+
+test('questions: your own answer takes several lines; Enter sends it, Shift+Enter and an input method do not (#77)', async () => {
+  const question = { id: 'mlines01', from: 'bot-b', to: 'user', chat: 'bot-a', kind: 'reply', ticket: 'tquestion', status: 'question', text: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], at: T0 + 20 * MIN };
+  const check = async (v, other, sent) => {
+    assert.equal(other().type, 'textarea');
+    assert.equal(other().props.rows, 1);
+    assert.equal(other().props['aria-label'], 'Or type your own answer');
+    other().props.onChange({ target: { value: 'Red,\nor nearly' } });
+    await v.rerender(1);
+    assert.equal(other().props.value, 'Red,\nor nearly');
+    // What it is as tall as.
+    assert.deepEqual(attrs(v.tree, 'data-dsh-bots-grow').filter(Boolean), ['Red,\nor nearly']);
+    let stopped = 0;
+    const press = (e) => other().props.onKeyDown({ key: 'Enter', preventDefault: () => { stopped += 1; }, ...e });
+    press({ shiftKey: true });
+    press({ nativeEvent: { isComposing: true } });
+    await v.rerender();
+    assert.equal(stopped, 0, 'left to the field');
+    assert.equal(sent().length, 0);
+    press({});
+    await v.rerender();
+    assert.equal(stopped, 1);
+    assert.equal(sent().length, 1);
+    return sent()[0].body;
+  };
+  const v = await threadsChat({ items: [...mainItems(), question] });
+  const body = await check(v, () => findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-question-other'] === 'mlines01')[0], () => v.posts.filter((p) => p.path === '/__dsh_bots/send'));
+  assert.deepEqual(body, { to: 'bot-a', text: 'Red,\nor nearly', replyTo: 'mlines01' });
+  v.hooks.runCleanups();
+  await withAsks({ asks: [DB_ASK] }, async (w) => {
+    const answer = await check(w, () => findAll(w.tree, (n) => n.props['data-dsh-bots-ask-other'] === 'db')[0], () => w.posts.filter((p) => p.path.includes('/asks/')));
+    assert.deepEqual(answer, { answers: [{ id: 'db', selected: [], custom: 'Red,\nor nearly' }] });
+  });
+});
+
 test('preview: Markdown documents fill the preview pane width while keeping padding, wrapping, and code/table scrolling (#49)', async () => {
   const file = resultFile('ticket-doc', '/work/design-spec.md');
   const markdown = [
@@ -10652,3 +10975,190 @@ test('preview: Markdown documents fill the preview pane width while keeping padd
   assert.match(css, /\.dshb-mdf-table\{[^}]*\boverflow-x\s*:\s*auto\b/i);
   v.hooks.runCleanups();
 });
+test('settings → hooks: a hook is made and enabled in one step, its token is shown once, and what can go wrong is said', async () => {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const { en, zh } = seen.locale.dict;
+  const enLocale = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8'));
+  const zhLocale = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8'));
+  const keys = Object.keys(en).filter((k) => /^(?:hook[A-Z]|setHooks|needHookWords)/.test(k));
+  assert.ok(keys.length > 30);
+  for (const k of keys) {
+    assert.ok(zh[k], k);
+    assert.equal(enLocale[k], en[k], `locale/en.json ${k}`);
+    assert.equal(zhLocale[k], zh[k], `locale/zh.json ${k}`);
+  }
+
+  const url = (id) => `http://127.0.0.1:7878/__dsh_bots/hooks/${id}`;
+  // One a bot made from chat waits for the person; the bot of the other was removed.
+  let items = [
+    { id: 'hpending01', name: 'Backup', botId: 'bot-b', projectId: 'pjopc00001', autoStart: true, createdBy: 'bot-a', state: 'pending', url: url('hpending01') },
+    { id: 'hgone00001', name: 'Monitor', botId: 'bot-gone', projectId: '', autoStart: false, createdBy: 'user', state: 'on', lastUsedAt: Date.now() - 60_000, url: url('hgone00001') },
+  ];
+  let port = { on: true, running: true, port: 7878, configured: 7878 };
+  const posts = [];
+  mockFetch(posts);
+  const baseFetch = globalThis.fetch;
+  globalThis.fetch = async (path, init) => {
+    const json = (v) => ({ ok: true, json: async () => v });
+    if (path === '/__dsh_bots/hooks') return json({ items, max: 50, port });
+    if (init?.method === 'POST' && String(path).startsWith('/__dsh_bots/hooks/')) {
+      const body = JSON.parse(init.body);
+      const act = String(path).split('/').at(-1);
+      posts.push({ path: String(path), body });
+      if (act === 'save' && !body.id) items = [...items, { ...body, id: 'hnew000001', createdBy: 'user', state: 'pending', url: url('hnew000001') }];
+      if (act === 'delete') items = items.filter((x) => x.id !== body.id);
+      items = items.map((x) => (x.id !== (body.id ?? 'hnew000001') ? x : { ...x, ...(act === 'save' ? body : {}), ...(act === 'enable' ? { state: 'on' } : act === 'revoke' ? { state: 'off' } : {}) }));
+      const hook = items.find((x) => x.id === (body.id ?? 'hnew000001'));
+      return json({ ok: true, ...(hook ? { hook } : {}), ...(act === 'enable' ? { token: `secret-${body.id}` } : {}) });
+    }
+    return baseFetch(path, init);
+  };
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  let tree = await renderSettled(panel, {}, hooks);
+  const rerender = async (n = 5) => {
+    for (let i = 0; i < n; i += 1) {
+      await flush();
+      hooks.rewind();
+      tree = panel({});
+    }
+  };
+  const one = (attr, value) => findAll(tree, (n) => (value === undefined ? n.props[attr] !== undefined : n.props[attr] === value))[0];
+  const row = (id) => one('data-dsh-bots-hook', id);
+  const press = async (id, act) => {
+    findAll(row(id), (n) => n.props['data-dsh-bots-hook-act'] === act)[0].props.onClick();
+    await rerender();
+  };
+  one('data-dsh-bots-settings').props.onClick();
+  await rerender();
+  assert.match(collect(row('hpending01')).join(' '), /Backup.*Not enabled yet/s);
+  assert.match(collect(row('hpending01')).join(' '), /OPC · starts by itself · made by/);
+  assert.ok(findAll(row('hpending01'), (n) => n.props['data-dsh-bots-hook-warning']).length, 'one that starts by itself says what that means before it is enabled');
+  assert.match(collect(row('hgone00001')).join(' '), /The bot that took its cards was removed/);
+  assert.equal(findAll(row('hpending01'), (n) => n.props['data-dsh-bots-hook-act'] === 'revoke').length, 0);
+
+  // Enabled: the token and an example that does not hold it.
+  await press('hpending01', 'enable');
+  assert.deepEqual(posts.at(-1), { path: '/__dsh_bots/hooks/enable', body: { id: 'hpending01' } });
+  assert.match(collect(one('data-dsh-bots-hook-token', 'hpending01')).join(' '), /only this once.*secret-hpending01/s);
+  const example = collect(one('data-dsh-bots-hook-code', 'example')).join('');
+  assert.ok(example.includes(url('hpending01')) && example.includes('$HOOK_TOKEN') && !example.includes('secret-'), example);
+  assert.deepEqual(JSON.parse(/-d '(.*)'$/s.exec(example)[1]), { title: 'Build failed', text: 'Build 7 of main did not pass', key: 'build-7' });
+  one('data-dsh-bots-hook-token-done').props.onClick();
+  await rerender();
+  assert.ok(!collect(tree).join(' ').includes('secret-'));
+
+  // Revoking and deleting ask first.
+  await press('hgone00001', 'revoke');
+  assert.ok(!posts.some((p) => p.path.endsWith('/revoke')));
+  one('data-dsh-bots-hook-yes', 'revoke').props.onClick();
+  await rerender();
+  assert.deepEqual(posts.at(-1).body, { id: 'hgone00001' });
+  assert.equal(row('hgone00001').props['data-state'], 'off');
+  await press('hgone00001', 'remove');
+  one('data-dsh-bots-hook-yes', 'remove').props.onClick();
+  await rerender();
+  assert.equal(row('hgone00001'), undefined);
+
+  // A new one: automatic start is off unless switched on, which says what it risks; made, it is on at once.
+  one('data-dsh-bots-hook-new').props.onClick();
+  await rerender();
+  assert.equal(one('data-dsh-bots-hook-save').props.disabled, true);
+  assert.equal(one('data-dsh-bots-hook-field', 'autoStart').props['data-on'], false);
+  one('data-dsh-bots-hook-field', 'name').props.onChange({ target: { value: ' CI ' } });
+  one('data-dsh-bots-hook-field', 'autoStart').props.onClick();
+  await rerender(2);
+  assert.ok(findAll(one('data-dsh-bots-hook-form', 'new'), (n) => n.props['data-dsh-bots-hook-warning']).length);
+  one('data-dsh-bots-hook-field', 'autoStart').props.onClick();
+  await rerender(2);
+  one('data-dsh-bots-hook-save').props.onClick();
+  await rerender();
+  assert.deepEqual(posts.slice(-2), [
+    { path: '/__dsh_bots/hooks/save', body: { name: 'CI', botId: '', projectId: '', autoStart: false } },
+    { path: '/__dsh_bots/hooks/enable', body: { id: 'hnew000001' } },
+  ]);
+  assert.match(collect(one('data-dsh-bots-hook-token', 'hnew000001')).join(' '), /secret-hnew000001/);
+
+  // Changed in place: no new token.
+  await press('hnew000001', 'edit');
+  one('data-dsh-bots-hook-field', 'bot').props.onChange({ target: { value: 'bot-b' } });
+  await rerender(2);
+  one('data-dsh-bots-hook-save').props.onClick();
+  await rerender();
+  assert.deepEqual(posts.at(-1), { path: '/__dsh_bots/hooks/save', body: { id: 'hnew000001', name: 'CI', botId: 'bot-b', projectId: '', autoStart: false } });
+
+  // The local port off, or on another number than the scripts know.
+  assert.equal(one('data-dsh-bots-hook-port'), undefined);
+  port = { on: true, running: true, port: 50123, configured: 7878, moved: true };
+  await press('hnew000001', 'revoke');
+  one('data-dsh-bots-hook-yes', 'revoke').props.onClick();
+  await rerender();
+  assert.match(collect(one('data-dsh-bots-hook-port', 'moved')).join(' '), /Port 7878 is taken.*50123/);
+  port = { on: false, running: false, port: 7878, configured: 7878 };
+  await press('hnew000001', 'enable');
+  assert.match(collect(one('data-dsh-bots-hook-port', 'off')).join(' '), /The local port is off/);
+  hooks.runCleanups();
+});
+
+test('a card a hook filed says so on the board and on its page, and what the script added is marked as its own', async () => {
+  const row = { id: 'nhook00001', title: 'Build failed', ref: 'OPC-20', projectId: 'pjopc00001', number: 20, status: 'working', done: 0, total: 1, bots: ['bot-b'], via: 'hook', who: 'CI', createdAt: Date.now() - 60_000, updatedAt: Date.now() - 30_000 };
+  const task = { id: 'thook0001', title: 'Build failed', botId: 'bot-b', stage: 'working', requester: { kind: 'bot', botId: 'bot-a' }, via: 'hook', board: true, createdAt: Date.now() - 60_000, updatedAt: Date.now() - 30_000 };
+  NEEDS.push(row);
+  NEED_DETAIL[row.id] = {
+    description: 'main is red',
+    tickets: [task],
+    asks: [
+      { at: Date.now() - 60_000, text: 'Build failed\n\nmain is red', via: 'hook', who: 'CI' },
+      { at: Date.now() - 30_000, text: 'Still red after a rerun', via: 'hook', who: 'CI' },
+    ],
+  };
+  try {
+    const v = await openView('data-dsh-bots-needs-entry');
+    const card = findAll(v.tree, (n) => n.props['data-dsh-bots-need'] === row.id)[0];
+    assert.match(collect(card).join(' '), /Hook · CI/);
+    card.props.onClick();
+    await v.rerender();
+    const page = collect(v.tree).join(' ');
+    assert.match(page, /filed /);
+    assert.match(page, /What the script added/);
+    assert.doesNotMatch(page, /What you said/);
+    const asks = findAll(v.tree, (n) => n.props['data-dsh-bots-need-asks'] !== undefined)[0];
+    assert.equal(asks.props['data-dsh-bots-need-asks'], 1);
+    assert.match(collect(asks).join(' '), /Hook · CI.*Still red after a rerun/);
+    // Its task, among the tasks: the hook asked for it, not the person.
+    TICKETS.push(task);
+    const tasks = await openView('data-dsh-bots-tasks-entry');
+    const line = collect(findAll(tasks.tree, (n) => n.props['data-dsh-bots-task'] === task.id)[0]).join(' ');
+    assert.match(line, /asked by Hook/);
+    assert.doesNotMatch(line, /asked by you/);
+  } finally {
+    NEEDS.splice(NEEDS.indexOf(row), 1);
+    if (TICKETS.includes(task)) TICKETS.splice(TICKETS.indexOf(task), 1);
+    delete NEED_DETAIL[row.id];
+  }
+});
+
+/** The chat with a message box to type in: `type` puts text there (the caret at `caret`, or its end), `press` a key; `items` is what the list offers. */
+async function openComposer(state = {}) {
+  const v = await threadsChat({ state });
+  const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0].props;
+  return {
+    v,
+    text: () => box().value,
+    items: () => attrs(v.tree, 'data-dsh-bots-suggest-item'),
+    chosen: () => findAll(v.tree, (n) => n.props['data-dsh-bots-suggest-item'] !== undefined && n.props['aria-selected'] === 'true').map((n) => n.props['data-dsh-bots-suggest-item'])[0],
+    note: () => findAll(v.tree, (n) => n.props['data-dsh-bots-suggest-note']).length,
+    async type(value, { caret = value.length, composing = false } = {}) {
+      box().onChange({ target: { value, selectionStart: caret, selectionEnd: caret }, nativeEvent: { isComposing: composing } });
+      await v.rerender(1);
+    },
+    async press(key, extra = {}) {
+      const seen = { prevented: false, stopped: false };
+      box().onKeyDown({ key, shiftKey: false, preventDefault: () => (seen.prevented = true), stopPropagation: () => (seen.stopped = true), ...extra });
+      await v.rerender(1);
+      return seen;
+    },
+    sent: () => v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body.text),
+  };
+}

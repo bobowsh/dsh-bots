@@ -114,7 +114,7 @@ class TaskRowView extends ConsumerWidget {
     final s = ref.watch(botsProvider.select((v) => v.shown));
     final bot = s?.bot(row.botId);
     final live = s?.taskLive[row.id]?.activity ?? row.activity;
-    final requester = row.requesterBot.isEmpty ? l.askedByYou : l.askedBy(s?.bot(row.requesterBot)?.displayName ?? row.requesterBot);
+    final requester = row.requesterBot.isEmpty ? (row.via == 'hook' ? l.askedBy(channelName(l, row.via)) : l.askedByYou) : l.askedBy(s?.bot(row.requesterBot)?.displayName ?? row.requesterBot);
     final meta = [bot?.displayName ?? row.botId, requester, fmtAgo(context, row.updatedAt)].where((x) => x.isNotEmpty).join(' · ');
     final last = live != null ? activityLine(l, live) : row.lastReportPreview;
     final actions = <(String, String)>[

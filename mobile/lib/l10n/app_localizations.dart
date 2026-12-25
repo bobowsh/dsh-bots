@@ -1970,6 +1970,12 @@ abstract class AppLocalizations {
   /// **'What you said'**
   String get needYourWords;
 
+  /// No description provided for @needHookWords.
+  ///
+  /// In en, this message translates to:
+  /// **'What the script added'**
+  String get needHookWords;
+
   /// No description provided for @needAutoHint.
   ///
   /// In en, this message translates to:
