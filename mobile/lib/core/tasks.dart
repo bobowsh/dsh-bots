@@ -27,6 +27,7 @@ class TicketRow {
     this.asking = false,
     this.askingApproval = false,
     this.triage = false,
+    this.moot = false,
   });
 
   final String id;
@@ -50,8 +51,11 @@ class TicketRow {
   final bool asking;
   final bool askingApproval;
 
-  /// It is blocked, failed or stuck, and the bot that handed it out deals with that first: not the person's yet.
+  /// It is blocked, failed or stuck, and the bot that handed it out (a sub-task's parent task) deals with that: not the person's.
   final bool triage;
+
+  /// It is blocked, failed or stuck, but what it was for is over: nobody needs to deal with it.
+  final bool moot;
 
   bool get open => !kFinished.contains(stage);
 
@@ -80,6 +84,7 @@ class TicketRow {
       asking: jTrue(m['asking']),
       askingApproval: jTrue(m['askingApproval']),
       triage: jTrue(m['triage']),
+      moot: jTrue(m['moot']),
     );
   }
 }

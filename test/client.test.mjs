@@ -4096,6 +4096,19 @@ test('tasks: one whose trouble the bot that asked deals with is in progress, and
   });
 });
 
+test('tasks: one that failed for a request that is over is listed with the finished ones, as failed (#78)', async () => {
+  const rows = [ticketRow('tmoot0001', 'bot-b', 'failed', 'Deploy the site', { moot: true, updatedAt: Date.now() })];
+  TICKETS.push(...rows);
+  try {
+    const v = await openView('data-dsh-bots-tasks-entry');
+    const inGroup = (id) => findAll(findAll(v.tree, (n) => n.props['data-dsh-bots-task-group'] === id)[0], (n) => n.props['data-dsh-bots-task'] === 'tmoot0001');
+    assert.deepEqual([inGroup('needs').length, inGroup('progress').length, inGroup('done').length], [0, 0, 1]);
+    assert.match(collect(inGroup('done')[0]).join(' '), /Failed/);
+  } finally {
+    TICKETS.splice(TICKETS.length - rows.length);
+  }
+});
+
 test('tasks: the rail badge counts what needs you; the view groups needs you, in progress and recently done', async () => {
   await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
     const v = await openView('data-dsh-bots-tasks-entry');

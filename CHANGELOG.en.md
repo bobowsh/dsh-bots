@@ -5,6 +5,10 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## Unreleased
+
+- **Fixed: a blocked sub-task stayed under "Needs you" while its request went on, or was even done.** A sub-task that is blocked, fails or gets stuck is now for the task that opened it to deal with: it reads **Bot on it**, does not count as waiting for you and does not notify your phone. You hear of the task that opened it when that one cannot go on either. When that task ends, or the request is marked done or dropped, its sub-tasks that are still blocked or stuck stop too; and once a request is done or dropped, a task of it that failed no longer counts as waiting for you and is listed under **Recently done**. Sub-tasks left behind this way before are cleared by themselves after you upgrade and restart Harness. Questions and approvals in a sub-task still come to you. The phone app's waiting list and notifications follow at once; how it groups the failed tasks of finished requests comes with its next release. (#78)
+
 ## 0.36.0 — 2026-12-27
 
 - **Mobile board adds "To review" tab and syncs reviewed status with the web panel.** The mobile board now includes a

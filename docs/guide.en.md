@@ -358,10 +358,15 @@ for you. You don't open tasks yourself: you ask the dispatcher (or any bot), and
   when that bot passes it on; when its turn ends without dealing with it; when it takes longer than the "stuck after"
   minutes; when Harness restarts before it is dealt with; or when trouble comes back after it dealt with it twice in a
   row (a message from you starts the count anew). What only you can settle (an account, a permission, a payment, an
-  approval, a decision), the bot doing the task asks you directly. A sub-task's trouble is for the task that opened it
-  and is not posted in a chat by itself; a task you hand to a bot from the board yourself still comes straight to you.
+  approval, a decision), the bot doing the task asks you directly. A task you hand to a bot from the board yourself
+  still comes straight to you.
 - **Sub-tasks**: a bot working on a task can ask a teammate for help; that opens a sub-task, whose report comes back
-  to the task that asked for it.
+  to the task that asked for it. A sub-task that is blocked, fails or gets stuck is for that task to deal with, not for
+  you: it reads **Bot on it**, is not under **Needs you** and does not notify your phone. You hear of the task that
+  opened it, as above, when that one cannot go on either. A question or an approval in a sub-task still comes to you.
+  When a task ends, its sub-tasks that are still blocked or stuck stop with it; those at work go on.
+- **Once a request is done or dropped**, a task of it that failed no longer counts as waiting for you: it is listed
+  under **Recently done**, still marked **Failed**.
 - **How many at once**: 4 tasks are worked on at the same time; more wait in line and start as others finish. A
   person's message to a task that has already started (a follow-up, an answer) may use one place more, so new work
   cannot hold it up; a bot's message to it, the dispatcher's too, waits for a free place, and the task shows as
@@ -370,7 +375,7 @@ for you. You don't open tasks yourself: you ask the dispatcher (or any bot), and
 - **Stages**: **Working**, **Queued**, **Needs your answer** (it asked a question), **Stuck** (see the watchdog
   below), **Failed** (an error, or a blocked report nobody has answered yet), **Done** and **Stopped**.
 - **Tasks** in the sidebar groups them into **Needs you** (needs your answer, stuck or failed), **In progress**
-  (working or queued) and **Recently done** (done or stopped). Task rows and cards across the Tasks view, each bot's Tasks tab,
+  (working, queued or Bot on it) and **Recently done** (done or stopped). Task rows and cards across the Tasks view, each bot's Tasks tab,
   threads, request popovers and chats display the request they belong to and include a button to open their own conversation.
   A task's page shows the bot doing it, who asked, where the request came from, what was asked, the reports, related tasks
   and the task's usage, with **Back to request** (when it belongs to a request), **Open conversation**, **Retry**, **Mark done**,

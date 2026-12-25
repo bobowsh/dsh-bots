@@ -448,9 +448,9 @@ int _finished(NeedRow r) => r.finishedAt > 0 ? r.finishedAt : (r.endedAt > 0 ? r
 /// The task list's groups (the panel's Tasks page): what needs the person, what is moving, what finished.
 enum TaskGroup { needs, progress, done }
 
-TaskGroup taskGroupOf(TicketRow r) => r.asking || (!r.triage && const ['question', 'failed', 'stalled'].contains(r.stage))
+TaskGroup taskGroupOf(TicketRow r) => r.asking || (!r.triage && !r.moot && const ['question', 'failed', 'stalled'].contains(r.stage))
     ? TaskGroup.needs
-    : (!r.triage && kFinished.contains(r.stage) ? TaskGroup.done : TaskGroup.progress);
+    : (!r.triage && (r.moot || kFinished.contains(r.stage)) ? TaskGroup.done : TaskGroup.progress);
 
 /// `GET tickets`: a page of tasks, latest change first.
 class TicketsPage {

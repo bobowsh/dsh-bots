@@ -2939,6 +2939,7 @@ export function apply(ctx, config, deps = {}) {
   /** A ticket as the panel lists it (PLAN-0.8 §6.3 `TicketRow`). */
   function ticketRow(t) {
     const last = t.reports.at(-1);
+    const covered = troubleCover(t);
     return {
       id: t.id,
       title: t.title,
@@ -2950,8 +2951,10 @@ export function apply(ctx, config, deps = {}) {
       ...(t.board ? { board: true } : {}),
       // Its conversation waits for the person's answer to a question (state `asks`): it needs you.
       ...(askingIn(t.sessionId) ? { asking: true, ...(approvalIn(t.sessionId) ? { askingApproval: true } : {}) } : {}),
-      // The bot that asked deals with its trouble; the person need not (#68).
-      ...(triaging(t) ? { triage: true } : {}),
+      // The bot that asked (a sub-task's parent task) deals with its trouble; the person need not (#68, #78).
+      ...(covered === 'bot' ? { triage: true } : {}),
+      // Nobody needs to: what it was for is over (#78).
+      ...(covered === 'over' ? { moot: true } : {}),
       // What its conversation does right now (lib/activity.mjs), while it runs.
       ...(!t.ended && activity.get(t.sessionId) ? { activity: activity.get(t.sessionId) } : {}),
       // Its own conversation, for a list to open it.
@@ -3969,6 +3972,46 @@ export function apply(ctx, config, deps = {}) {
 
   /** Whether a ticket is a sub-task: its trouble is its parent task's, and never posted in a chat by itself. */
   const isSubTask = (t) => Boolean(t.parentId || t.requester?.ticketId);
+  /** The task a sub-task works for, unless it was pruned. */
+  const parentTask = (t) => tickets.get(t.requester?.ticketId ?? t.parentId);
+  /** Blocked, failed or stalled, whoever deals with it. */
+  const inTrouble = (t) => ['failed', 'stalled'].includes(stageOf(t));
+
+  /**
+   * Whether what a task was for is over (#78): its parent task has ended, or its request is done or dropped.
+   * Not for a task taken up again since: a sub-task the person wrote to or retried, a request's task that was reopened.
+   */
+  function isMoot(t) {
+    if (isSubTask(t)) {
+      const parent = parentTask(t);
+      return (!parent || Boolean(parent.ended)) && (t.lastHumanAt ?? 0) <= (parent?.ended.at ?? 0);
+    }
+    const n = needOfTicket(t);
+    if (!n || !['done', 'stopped'].includes(needStatusOf(n).status)) return false;
+    return !n.closed || (Boolean(t.ended) && t.ended.at <= n.closed.at);
+  }
+
+  /**
+   * Why the person need not deal with a task's trouble: `bot`, the bot that asked does (#68), which for a sub-task
+   * is its parent task as long as that is open; `over`, nobody needs to any more (`isMoot`). '' when it is
+   * theirs, or there is none. A request in trouble shows through its own tasks, so these stay quiet (#78).
+   */
+  function troubleCover(t) {
+    if (inTrouble(t) && isMoot(t)) return 'over';
+    if (triaging(t)) return 'bot';
+    const parent = inTrouble(t) && isSubTask(t) ? parentTask(t) : undefined;
+    return parent && !parent.ended ? 'bot' : '';
+  }
+
+  /**
+   * Stop those of `list` that are sub-tasks in trouble whose parent task is over (#78): nobody is left to deal with
+   * them. Theirs stop with them (`ticketEnded`). One at work goes on, and so does one that waits for the person's answer.
+   */
+  function stopLeftBehind(list) {
+    for (const t of list) {
+      if (!t.ended && isSubTask(t) && inTrouble(t) && isMoot(t) && !askingIn(t.sessionId)) endTicket(t, { by: 'system', outcome: 'stopped' });
+    }
+  }
 
   /** Tell whoever asked that a task failed or stalled; the person too, when that bot is not (or no longer) the one to deal with it. */
   async function tellTrouble(t, text, key) {
@@ -3995,12 +4038,14 @@ export function apply(ctx, config, deps = {}) {
    * The person hears of a task's trouble, once per problem: the report (or the error) goes where the
    * task came from, and the task needs them from now on. `asked`: the bot that asked passes it on
    * itself; else it gets a note that does not wake it. Returns `{where}` when it was shown there.
+   * A sub-task's stays with its parent task, and of one whose request was marked done or dropped they hear
+   * nothing (#78); a part that fails once the others are done is told here, as the request then counts as done.
    */
   async function escalate(id, { asked = false } = {}) {
     const t = tickets.get(id);
     if (!t || (t.triage?.escalatedAt && !triaging(t))) return null;
     const stage = stageOf(t);
-    if (stage !== 'failed' && stage !== 'stalled') {
+    if ((stage !== 'failed' && stage !== 'stalled') || (!asked && needOfTicket(t)?.closed && isMoot(t))) {
       if (triaging(t)) tickets.patch(id, { triage: { ...t.triage, open: false } });
       return null;
     }
@@ -4060,13 +4105,15 @@ export function apply(ctx, config, deps = {}) {
   }
 
   /**
-   * A ticket ended (done, stopped, failed, canceled; by anyone): its slot frees for the next queued one, and
-   * its bot's memory summary runs now, or after the run still being recorded in its Session.
+   * A ticket ended (done, stopped, failed, canceled; by anyone): its slot frees for the next queued one, its
+   * sub-tasks in trouble stop, and its bot's memory summary runs now, or after the run still being
+   * recorded in its Session.
    */
   function ticketEnded(t) {
     slots.release(t.id);
     // Messages still waiting for a slot were for work that is over now.
     if (parkedOf(t).length) tickets.patch(t.id, { parked: undefined });
+    stopLeftBehind(tickets.children(t.id));
     void pump();
     // Its isolated worktree goes back once nothing in it is unique (Bots 0.27); unique work keeps it.
     cleanupWorktreeOf(t);
@@ -4801,6 +4848,8 @@ export function apply(ctx, config, deps = {}) {
       }
     }
     await watch(now);
+    // Sub-tasks that got into trouble after their parent task ended, or were left so by a version before 0.34 (#78).
+    stopLeftBehind(tickets.open());
     tickets.flush();
     tickets.prune();
     needs.prune();
@@ -7180,6 +7229,8 @@ export function apply(ctx, config, deps = {}) {
         } else if (action === 'escalate') {
           if (mine) throw new Error(`the person hears of trouble on your own task: report on it with bot_send_message ("question" for what only they can settle, else "blocked")`);
           if (!['failed', 'stalled'].includes(stageOf(t))) throw new Error(`task ${t.id} is ${stageOf(t)}: there is no trouble to pass on`);
+          // The person hears of its parent task instead (#78).
+          if (isSubTask(t) && troubleCover(t)) throw new Error(`task ${t.id} is a sub-task of task ${t.requester?.ticketId ?? t.parentId}, which deals with its trouble; the person hears of that task when it cannot go on`);
           const before = t.triage?.escalatedAt;
           const shown = await escalate(t.id, { asked: true });
           said = before && !shown ? `The person knows of the trouble on task ${t.id} already.` : `${shown ? `Shown to the person, in ${shown.where}` : 'It waits for the person in the panel'}: task ${t.id} needs them now. Do not repeat it; their answer goes to the task.`;
@@ -8024,7 +8075,8 @@ export function apply(ctx, config, deps = {}) {
         if ((stage !== 'failed' && stage !== 'stalled') || triaging(t)) continue;
         const key = `${stage}:${t.ended?.at ?? t.stalledAt ?? ''}:${t.reports.at(-1)?.at ?? ''}`;
         troubled.set(t.id, key);
-        if (notified.tasks.get(t.id) !== key) freshTasks.push({ t, stage });
+        // Nor is a sub-task's, or that of a request that is over (#78), and it is none later on either.
+        if (notified.tasks.get(t.id) !== key && needsPerson(t)) freshTasks.push({ t, stage });
       }
       notified.tasks = troubled;
       // What was already so when Bots started is not news.
@@ -8176,13 +8228,14 @@ export function apply(ctx, config, deps = {}) {
   }
 
   /**
-   * Tickets that need a person (not archived): an unanswered question, a failure, a stall; and a
-   * ticket the user asked for whose latest report (done, blocked, question) has no Session to go to,
-   * until the user answers it or closes the ticket.
+   * Tickets that need a person (not archived): an unanswered question, a failure, a stall (unless
+   * someone else deals with that, or nobody needs to: `troubleCover`); and a ticket the user asked for
+   * whose latest report (done, blocked, question) has no Session to go to, until the user answers it
+   * or closes the ticket.
    */
   const ATTENTION = new Set(['question', 'failed', 'stalled']);
   const needsPerson = (t) => {
-    if (triaging(t)) return false;
+    if (troubleCover(t)) return false;
     if (ATTENTION.has(stageOf(t))) return true;
     if (t.requester?.kind === 'session') return false;
     const last = t.reports.at(-1);

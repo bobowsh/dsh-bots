@@ -93,7 +93,7 @@ State = {
   oldLeads: { id, name, handle, team }[],       // see Teams: changes made at start
   leadOffers: LeadOffer[],
   teams: TeamView[],                            // hired template teams, then your own
-  attention: TicketRow[],                       // tasks that need a person (question, failed, stalled, waiting on a question or approval; not those in `triage`), newest change first, ≤ 50
+  attention: TicketRow[],                       // tasks that need a person (question, failed, stalled, waiting on a question or approval; not those marked `triage` or `moot`), newest change first, ≤ 50
   asks: Ask[],                                  // see Tasks: questions and approvals
   taskActivity: { [ticketId]: Activity & { botId, title } },   // open tasks whose Session runs now
   display: { botMessages: 'line' | 'short' | 'full' },
@@ -960,7 +960,7 @@ stage is as in the table above, but while `triage.open` the row has `triage: tru
 notifications leave the task out, and its need counts it as `working`.
 
 The requester deals with it by adding to the task, `retry`, `stop` / `close`, or `status` on a stalled one; adding,
-`retry` and `status` count a round. A sub-task's trouble goes to its parent task. The person hears of it (`escalatedAt`) when:
+`retry` and `status` count a round. The person hears of it (`escalatedAt`) when:
 - the requester calls `bot_ticket` `escalate` (not from a task conversation);
 - the requester's turn that read it ends with nothing done. While work it opened since for the same need (or
   sub-tasks of the same parent) goes on, the task waits; a failed one is stopped once such work is done;
@@ -969,8 +969,20 @@ The requester deals with it by adding to the task, `retry`, `stop` / `close`, or
 
 Then the blocked report as written, or the error in the language of the task's bot, is posted like a direct report with
 `status: 'blocked'`, once per problem, and the requester gets a `[Shown]` note. An error the requester told of itself
-in that chat is not posted again, and a sub-task's is never posted; both still show in `attention`. A person's message
-to the task or a `done` report clears `triage`.
+in that chat is not posted again; it still shows in `attention`. A person's message to the task or a `done` report
+clears `triage`.
+
+A sub-task's trouble is its parent task's as long as that is open, also once `triage.open` is over: it is never posted
+nor passed on with `escalate`, its row keeps `triage: true`, and `attention`, the badge and notifications leave it out.
+The person hears of the parent task when that cannot go on (a sub-task in trouble does not keep the watchdog from
+checking its parent). A sub-task's questions and approvals still wait for the person.
+
+Trouble of a task whose purpose is over is nobody's: the row has `moot: true` and is left out in the same places. That
+is a sub-task whose parent task has ended, unless a person wrote to it or retried it since, and a failed task of a need
+that is `done` or `stopped`, unless it was reopened after the need was `closed`. A need `closed` while the requester has
+the trouble also ends that without a post.
+A task that ends stops its open sub-tasks in trouble (`ended.by: 'system'`), and theirs; the upkeep does so for ones that
+got into trouble later. Those at work, or waiting for the person's answer, go on.
 
 ### Routes
 
@@ -978,7 +990,8 @@ to the task or a `done` report clears `triage`.
 TicketRow = { id, title, botId, stage, requester: { kind: 'bot', botId } | { kind: 'user' }, via?, board?: true,
   sessionId? /* its conversation, once it has one */, createdAt, updatedAt, lastReport?: { status, preview /* ≤ 200 characters */ },
   activity?: Activity /* while its Session runs */, asking?: true, askingApproval?: true,
-  triage?: true /* the bot that asked deals with its trouble; not in `attention` */,
+  triage?: true /* the bot that asked, or its parent task, deals with its trouble; not in `attention` */,
+  moot?: true /* in trouble, but what it was for is over (Trouble); not in `attention` */,
   need?: { id, title, ref? } /* the request/card this task serves, if any */ }
 TicketView = TicketRow & {
   text, parentId?, children: string[], requesterSessionId: string | null, origin,
@@ -1022,6 +1035,7 @@ The 5-minute upkeep (`lib/watchdog.mjs`):
   and that said nothing since (a home: a timeline `reply` not marked `notSent` and no error notice; a task Session: a
   report): one `[Reminder]` (`remindedAt`), at least a minute after the last one settled. A task Session whose task has
   ended gets none;
+- open sub-tasks in trouble whose parent task has ended are stopped ([Trouble](#trouble));
 - tasks ended `archiveHours` ago: their Session is archived and `archivedAt` set; quiet discussions are archived too.
 
 At start, only tasks that were working take their slots again. 3 s after the plugin starts, one whose Session had to
@@ -1440,7 +1454,7 @@ The stages, the board, the worker slots and the watchdog do not depend on it.
 On a task this conversation asked for (the router home and conversations of no bot: any task; a task Session: only
 its sub-tasks). `stop` ends it as stopped and `close` as done, both cancelling its running turn; `retry` opens it again
 with the assignment (a bot cannot retry one the user stopped); `status` asks an idle working task for a report (or says
-what it waits for); `escalate` passes a blocked, failed or stalled one on to the person ([Trouble](#trouble)), not from a
+what it waits for); `escalate` passes a blocked, failed or stalled one on to the person ([Trouble](#trouble)), not a sub-task nor from a
 task Session. Result `{ ok, text, ticket: TicketRow }`.
 
 ### `bot_need { need, action, title?, into?, project?, after?, start_with? }`

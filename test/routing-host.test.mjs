@@ -4037,7 +4037,193 @@ test('#68: a sub-task in trouble is its parent task\'s to deal with, and is neve
   assert.deepEqual(s.tg.c.sent, []);
   // Left alone in that turn it is still the parent task's, not the person's (#78): the request goes on.
   assert.ok(!s.api.state().attention.some((x) => x.id === child.id));
+  const row = await s.api.request('GET', `/tickets/${child.id}`);
+  assert.deepEqual([row.stage, row.triage, row.moot], ['failed', true, undefined]);
+  assert.equal(await s.needStatus(), 'working');
+  await assert.rejects(s.call('bot_ticket', { id: child.id, action: 'escalate' }, s.sid), new RegExp(`is a sub-task of task ${s.t.id}, which deals with its trouble`));
   s.dispose();
+});
+
+// --- a sub-task's trouble is no news while its request goes on (#78) ---------------------------------
+
+/** The task of `troubled` with sub-tasks: `sub(text)` opens one for Scout from the task, `sub(text, from)` one for Quill from that sub-task. */
+async function withSubTasks(deps) {
+  const s = await troubled(deps);
+  s.api.store.save({ name: 'Quill', bio: 'Writer' });
+  const report = async (t, status, text) => {
+    const r = await s.call('bot_send_message', { status, text }, s.api.tickets.get(t.id).sessionId);
+    await settle();
+    return r;
+  };
+  return {
+    ...s, report,
+    sub: async (text, from = s.t) => {
+      const [r] = await s.h.step(from.sessionId, { calls: [{ name: 'bot_send_message', args: { to: from === s.t ? '@scout' : '@quill', text } }] });
+      await settle();
+      return s.api.tickets.get(r.ticket.id);
+    },
+    /** It reports `blocked`, and its parent task's turn ends without a word about it. */
+    leftBlocked: async (t, text) => {
+      await report(t, 'blocked', text);
+      await s.h.step(s.api.tickets.get(t.requester.ticketId).sessionId, { answer: 'Hm.' });
+      await settle();
+    },
+    row: (t) => s.api.request('GET', `/tickets/${t.id}`),
+    needsYou: () => s.api.state().attention.map((x) => x.id),
+  };
+}
+
+test('#78: a task that is done stops the sub-tasks in trouble it leaves behind, theirs too; one at work goes on', async () => {
+  const s = await withSubTasks();
+  const stuck = await s.sub('Find the server.');
+  const busy = await s.sub('Write the notes.');
+  const deep = await s.sub('Ask for the address.', stuck);
+  await s.leftBlocked(deep, 'Nobody answers.');
+  await s.leftBlocked(stuck, 'It is not listed.');
+  assert.deepEqual(s.needsYou(), []);
+  await s.report(s.t, 'done', 'Live, on the old server.');
+  assert.deepEqual([(await s.row(stuck)).stage, (await s.row(deep)).stage, (await s.row(busy)).stage], ['stopped', 'stopped', 'working']);
+  assert.equal(s.api.tickets.get(stuck.id).ended.by, 'system');
+  const card = await s.api.request('GET', `/needs/${s.need}`);
+  assert.deepEqual([card.status, card.completion], ['done', 1]);
+  assert.deepEqual(s.needsYou(), []);
+  // The one still at work gets stuck later: nobody is left to deal with it, and the next upkeep ends it.
+  await s.report(busy, 'blocked', 'Which notes?');
+  assert.deepEqual([(await s.row(busy)).stage, (await s.row(busy)).moot], ['failed', true]);
+  assert.deepEqual(s.needsYou(), []);
+  await s.api.ticketUpkeep();
+  assert.equal((await s.row(busy)).stage, 'stopped');
+  assert.deepEqual(s.tg.c.sent.map((m) => m.text), ['【Forge】\nLive, on the old server.']);
+  s.dispose();
+});
+
+test('#78: a request marked done or dropped leaves nothing for the person: blocked sub-tasks stop, failed tasks count as over', async () => {
+  for (const [action, status] of [['done', 'done'], ['drop', 'stopped']]) {
+    const s = await withSubTasks();
+    const child = await s.sub('Find the server.');
+    await s.leftBlocked(child, 'It is not listed.');
+    const [other] = await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Announce it.', need: s.need } }] });
+    const failed = s.api.tickets.get(other.ticket.id);
+    s.h.emit('agent/error', { agent: s.h.agentsById.get(failed.sessionId), turn: 1, step: 1, error: Object.assign(new Error('insufficient_quota'), { status: 429 }) });
+    await settle();
+    await s.h.step(s.sid, { answer: 'NO_REPLY' });
+    await settle();
+    // Still under way: the task that failed is the person's, as nobody else dealt with it.
+    assert.deepEqual([await s.needStatus(), s.needsYou()], ['working', [failed.id]]);
+    await s.api.request('POST', `/needs/${s.need}/${action}`, {});
+    assert.equal(await s.needStatus(), status);
+    assert.deepEqual(s.needsYou(), []);
+    assert.equal((await s.row(child)).stage, 'stopped');
+    assert.deepEqual([(await s.row(failed)).stage, (await s.row(failed)).moot, (await s.row(failed)).triage], ['failed', true, undefined]);
+    // The person has it tried again, and it fails again: that is news.
+    await s.api.request('POST', `/tickets/${failed.id}/retry`, {});
+    await new Promise((r) => setTimeout(r, 5));
+    s.h.emit('agent/error', { agent: s.h.agentsById.get(failed.sessionId), turn: 2, step: 1, error: Object.assign(new Error('insufficient_quota'), { status: 429 }) });
+    await settle();
+    await s.h.step(s.sid, { answer: 'NO_REPLY' });
+    await settle();
+    assert.deepEqual(s.needsYou(), [failed.id]);
+    s.dispose();
+  }
+});
+
+test('#78: a part that fails after the rest of its request is done is told once, and the request is done', async () => {
+  // `rounds`: how often the bot that asked dealt with it before; at the most, it goes to the person at once.
+  for (const rounds of [0, 2]) {
+    const s = await withSubTasks();
+    const [other] = await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Announce it.', need: s.need } }] });
+    await s.report(other.ticket, 'done', 'Announced.');
+    if (rounds) s.api.tickets.patch(s.t.id, { triage: { at: Date.now(), kind: 'failed', rounds, open: false } });
+    await s.fail();
+    assert.equal(await s.needStatus(), rounds ? 'done' : 'working');
+    await s.h.step(s.sid, { answer: 'NO_REPLY' });
+    await settle();
+    assert.equal(s.tg.c.sent.length, 1);
+    assert.match(s.tg.c.sent[0].text, /"Deploy the site\.?" failed: insufficient_quota/);
+    const card = await s.api.request('GET', `/needs/${s.need}`);
+    assert.deepEqual([card.status, card.failed, s.needsYou()], ['done', 1, []]);
+    s.dispose();
+  }
+});
+
+test('#78: a request the dispatcher closes in the turn that read of a failure posts nothing about it', async () => {
+  const s = await troubled();
+  await s.fail();
+  await s.h.step(s.sid, { calls: [{ name: 'bot_need', args: { need: s.need, action: 'drop' } }], answer: 'NO_REPLY' });
+  await settle();
+  assert.deepEqual(s.tg.c.sent, []);
+  assert.equal(s.attention(), false);
+  assert.equal(await s.needStatus(), 'stopped');
+  s.dispose();
+});
+
+test('#78: a task that cannot go on without its sub-task is the one the person hears of; one that says nothing is found by the watchdog', async () => {
+  const s = await withSubTasks();
+  const child = await s.sub('Find the server.');
+  await s.leftBlocked(child, 'It is not listed.');
+  await s.report(s.t, 'blocked', 'Nobody knows the server.');
+  assert.deepEqual(s.needsYou(), [], 'the bot that asked comes first');
+  await s.h.step(s.sid, { answer: 'NO_REPLY' });
+  await settle();
+  assert.deepEqual(s.tg.c.sent.map((m) => m.text), ['【Forge】\nNobody knows the server.']);
+  assert.deepEqual([s.needsYou(), await s.needStatus()], [[s.t.id], 'waiting']);
+  s.dispose();
+
+  const clock = { t: Date.now() };
+  const quiet = await withSubTasks({ now: () => clock.t });
+  await quiet.leftBlocked(await quiet.sub('Find the server.'), 'It is not listed.');
+  // A sub-task in trouble is no work the task waits for: it is asked, and is stuck when it does not answer.
+  clock.t += 21 * 60_000;
+  await quiet.api.ticketUpkeep(clock.t);
+  assert.ok(quiet.h.agentsById.get(quiet.t.sessionId).deliveries.some((d) => /^\[Status check\]/.test(textOfMsg(d.message))));
+  clock.t += 21 * 60_000;
+  await quiet.api.ticketUpkeep(clock.t);
+  assert.equal((await quiet.row(quiet.t)).stage, 'stalled');
+  await quiet.h.step(quiet.sid, { answer: 'NO_REPLY' });
+  await settle();
+  assert.deepEqual(quiet.needsYou(), [quiet.t.id]);
+  quiet.dispose();
+});
+
+test('#78: what a sub-task asks the person still finds them, and so does the trouble of one they took up themselves', async () => {
+  const s = await withSubTasks();
+  const asks = await s.sub('Pick a domain.');
+  await s.report(asks, 'question', 'Which domain?');
+  assert.deepEqual(s.needsYou(), [asks.id]);
+  await s.call('bot_ticket', { id: asks.id, action: 'stop' }, s.t.sessionId);
+  const child = await s.sub('Find the server.');
+  await s.leftBlocked(child, 'It is not listed.');
+  await s.report(s.t, 'done', 'Live.');
+  assert.equal((await s.row(child)).stage, 'stopped');
+  await new Promise((r) => setTimeout(r, 5));
+  await s.api.request('POST', `/tickets/${child.id}/message`, { text: 'Look in the wiki.' });
+  await s.report(child, 'blocked', 'No access to the wiki.');
+  await s.api.ticketUpkeep();
+  assert.equal((await s.row(child)).stage, 'failed');
+  assert.deepEqual(s.needsYou(), [child.id]);
+  s.dispose();
+});
+
+test('#78: sub-tasks an older version left blocked are no longer the person\'s, and the first upkeep ends them', async () => {
+  const s = await withSubTasks();
+  const child = await s.sub('Find the server.');
+  await s.leftBlocked(child, 'It is not listed.');
+  await s.report(s.t, 'done', 'Live.');
+  s.dispose();
+  // As 0.33 wrote it: the parent done, the sub-task still open, its trouble passed to the person.
+  const file = join(s.home, 'cache', 'bots', 'tickets.json');
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  const old = data.tickets.find((x) => x.id === child.id);
+  delete old.ended;
+  old.triage = { at: old.updatedAt, kind: 'blocked', rounds: 2, open: false, escalatedAt: old.updatedAt };
+  writeFileSync(file, JSON.stringify(data));
+  const next = boot({ home: s.home });
+  await next.api.startup();
+  assert.equal(next.api.tickets.get(child.id).ended, undefined);
+  assert.deepEqual(next.api.state().attention, []);
+  await next.api.ticketUpkeep();
+  assert.equal(next.api.tickets.get(child.id).ended.outcome, 'stopped');
+  next.dispose();
 });
 
 test('board: a task whose project folder is gone fails to start and says why', async () => {
@@ -5378,7 +5564,14 @@ test('notifications: an approval and a bot’s answer reach a subscribed phone, 
     api.tickets.patch(task.id, { triage: { ...api.tickets.get(task.id).triage, open: false } });
     await wait(3);
     assert.deepEqual([got.length, read(2).task, read(2).badge], [3, task.id, 2]);
+    // Nor is a sub-task's, which its parent task answers for (#78), the bot having had its go at it or not.
+    const parent = api.tickets.create({ title: 'Compare prices', text: 'Compare prices', botId: scout.id, requester: { kind: 'session', sessionId: sid, botId: atlas.id } });
+    const part = api.tickets.create({ title: 'Read the list', text: 'Read the list', botId: scout.id, requester: { kind: 'session', sessionId: `ticket-${parent.id}`, botId: scout.id, ticketId: parent.id } });
+    api.tickets.end(part.id, { by: 'system', outcome: 'failed', error: 'no access' });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(got.length, 3);
     api.tickets.archive(task.id);
+    api.tickets.archive(parent.id);
 
     // At the computer: nothing.
     here = true;
