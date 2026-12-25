@@ -18333,7 +18333,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setHooks: 'Hook',
         setHooksHint: '让这台电脑上的工具和脚本给团队派活：脚本往 Hook 的地址发一段 JSON，看板上就多一张卡片。Harness 要开着才收得到。这一节的改动立即生效，不用点保存。',
         hookNew: '新建 Hook',
-        hookNone: '还没有 Hook。可以在这里新建，也可以在聊天里让调度员和你一起设置。',
+        hookNone: '还没有 Hook。可以在这里新建，也可以在聊天里让产品经理和你一起设置。',
         hookPortOff: '本机端口关着，脚本连不上 Hook。请打开下面「手机」里的「经 SSH 连接」。',
         hookPortMoved: '端口 {want} 被占用，Hook 暂时用 {port}，还在连 {want} 的脚本会失败。把那个端口空出来，或者在下面「手机」里换一个端口。',
         hookState_on: '已启用',

@@ -5162,8 +5162,19 @@ async function hookBoot({ home } = {}) {
   assert.ok(api.mobile.localPort, 'the local listener is up');
   const post = (path, body) => api.request('POST', `/${path}`, body);
   const send = async (hook, token, body, card = '', method = 'POST') => {
-    const res = await fetch(`http://127.0.0.1:${api.mobile.localPort}/__dsh_bots/hooks/${hook.id}${card ? `/cards/${card}` : ''}`, { method, headers: { authorization: `Bearer ${token}` }, ...(method === 'POST' ? { body: JSON.stringify(body) } : {}) });
-    return { status: res.status, ...(await res.json()) };
+    // Use node:http rather than global fetch: client.test.mjs deletes globalThis.fetch in the shared --test-isolation=none process.
+    const { request } = await import('node:http');
+    const text = await new Promise((resolve, reject) => {
+      const rq = request({ host: '127.0.0.1', port: api.mobile.localPort, path: `/__dsh_bots/hooks/${hook.id}${card ? `/cards/${card}` : ''}`, method, headers: { authorization: `Bearer ${token}` } }, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+      });
+      rq.on('error', reject);
+      if (method === 'POST') rq.write(JSON.stringify(body));
+      rq.end();
+    });
+    return { status: text.status, ...JSON.parse(text.body) };
   };
   /** A hook the person made and enabled in the panel. */
   const enabled = async (fields) => {
