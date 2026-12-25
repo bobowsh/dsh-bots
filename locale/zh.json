@@ -95,6 +95,7 @@
   "subtaskOf": "所属任务：{title}",
   "subtasks": "子任务",
   "taskBackToNeed": "返回需求",
+  "openNeed": "打开需求",
   "markDeliveryRead": "已读",
   "markDeliveryReadHint": "将「{title}」标为已读",
   "deliveryMarkedRead": "已标为已读。",

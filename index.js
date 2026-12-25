@@ -2235,8 +2235,10 @@ export function apply(ctx, config, deps = {}) {
     // A card started from the board (Bots 0.12): the chat links it, by its reference on the board.
     const n = m.need ? needs.get(m.need) : undefined;
     const withCard = n ? { ...base, card: { id: n.id, title: n.title, ...(cardRefOf(n) ? { ref: cardRefOf(n) } : {}) } } : base;
+    // The request its task serves (a sub-task's is its parent's), for the chat to open beside the task (#81).
+    const { need: request } = cardOfTicketView(tickets.get(m.ticket));
     // Final delivery message for a request's current unviewed completion round: only when exact need & round still await review.
-    let withReview = withCard;
+    let withReview = request ? { ...withCard, request } : withCard;
     if (m.kind === 'reply' && m.to === 'user' && rawDelivery && typeof rawDelivery === 'object' && typeof rawDelivery.need === 'string' && Number.isSafeInteger(rawDelivery.completion) && rawDelivery.completion > 0) {
       const dn = needs.get(rawDelivery.need);
       if (dn && dn.id === rawDelivery.need && dn.completion === rawDelivery.completion && awaitingReview(dn, needStatusOf(dn).status)) {

@@ -3100,6 +3100,39 @@ test('needs: with no `need` the person\'s words name it; work nobody asked for g
   env.dispose();
 });
 
+test('needs: a message about a task says which request it serves, a sub-task its parent\'s; one for no request says none (#81)', async (t) => {
+  const env = boardBoot();
+  t.after(env.dispose);
+  const { h, api, call } = env;
+  api.store.save({ name: 'Scout', bio: 'Researcher' });
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'One-person company', key: 'OPC' } });
+  const card = await api.request('POST', '/needs/create', { title: 'Launch deck', projectId: project.id, assignee: '@forge' });
+  const task = api.tickets.get(card.tickets[0].id);
+  const sub = await call('bot_send_message', { to: '@scout', text: 'Gather metrics' }, task.sessionId);
+  const subTask = api.tickets.get(sub.ticket.id);
+  await h.step(subTask.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'Metrics gathered.' } }] });
+  await h.step(task.sessionId, { calls: [{ name: 'bot_send_message', args: { status: 'done', text: 'The deck is ready.' } }] });
+  // A teammate asks on its own account: nobody's request.
+  const scoutHome = await api.userSend(api.store.find('scout'), 'Ask Forge for the release date');
+  const other = await call('bot_send_message', { to: '@forge', text: 'When is the release?' }, scoutHome);
+
+  const request = { id: card.id, title: 'Launch deck', ref: 'OPC-1' };
+  const about = async (id) => (await api.request('GET', '/messages')).items.filter((m) => m.ticket === id);
+  for (const id of [task.id, subTask.id]) {
+    const list = await about(id);
+    assert.ok(list.some((m) => m.status === 'done'), 'its report is among them');
+    for (const m of list) assert.deepEqual(m.request, request, m.text);
+  }
+  assert.ok((await about(other.ticket.id)).length > 0);
+  assert.ok((await about(other.ticket.id)).every((m) => !('request' in m)));
+  assert.ok((await api.request('GET', '/messages')).items.filter((m) => !m.ticket).every((m) => !('request' in m)));
+
+  // Read from the board each time: a new title shows at once, and nothing of it is kept in the log.
+  await api.request('POST', `/needs/${card.id}/save`, { title: 'Launch deck, final' });
+  assert.equal((await about(task.id)).at(-1).request.title, 'Launch deck, final');
+  assert.equal(api.store.messages({ limit: 100 }).some((m) => 'request' in m), false);
+});
+
 test('needs: dropping one stops its open tasks; merging moves tasks and words; the panel renames and drops through its routes', async () => {
   const env = boot();
   const { h, api, call } = env;

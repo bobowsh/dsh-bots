@@ -732,6 +732,7 @@ Message = {
   quote?: { id, from, text /* ≤ 140 */, who?, via? },   // inside a thread: the person's message it replies to (else the root); a bot's: the person's latest of the thread before it
   pending?: true,                   // a panel message no model has taken yet (or waiting for a task to start or a worker slot)
   card?: { id, title, ref? },       // the card a message started
+  request?: { id, title, ref? },    // with `ticket`: the request (card) that task counts toward, a sub-task's through its parent; absent when it counts toward none
   review?: { need, completion, title, ref? },   // present on a final delivery reply only while that exact unmerged need & completion round still awaits review
   answered?: true,                  // on a `question` report with `options` once the task has moved past that question
 }

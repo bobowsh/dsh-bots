@@ -176,6 +176,7 @@
   "notSentChats": "没有发到任何聊天：这一轮涉及多个聊天（{chats}）。",
   "deliveredNotSent": "未发送到话题",
   "openTask": "打开任务",
+  "openNeed": "打开需求",
   "addedToTask": "补充",
   "scheduled": "定时",
   "newTopic": "新话题",

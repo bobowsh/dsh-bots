@@ -111,13 +111,19 @@ class Quote {
   }
 }
 
-/// A card on the board a message started.
+/// A card on the board, as a message names it: the one it started, or the request its task serves.
 class CardRef {
   const CardRef(this.id, this.title, this.ref);
 
   final String id;
   final String title;
   final String ref;
+
+  static CardRef? parse(Object? v) {
+    final m = jMap(v);
+    final id = jStr(m['id']);
+    return id.isEmpty ? null : CardRef(id, jStr(m['title']), jStr(m['ref']));
+  }
 }
 
 /// One timeline message, as `GET messages` lists it.
@@ -150,6 +156,7 @@ class Message {
     this.quote,
     this.pending = false,
     this.card,
+    this.request,
     this.local = false,
   });
 
@@ -193,6 +200,9 @@ class Message {
   final bool pending;
   final CardRef? card;
 
+  /// The request its task serves; null for a task of no request, and from a Host that does not say.
+  final CardRef? request;
+
   /// Sent from this phone and not listed by the Host yet.
   final bool local;
 
@@ -226,6 +236,7 @@ class Message {
         quote: quote,
         pending: pending ?? this.pending,
         card: card,
+        request: request,
         local: local ?? this.local,
       );
 
@@ -235,7 +246,6 @@ class Message {
     final id = rawId is String ? rawId : (rawId is num ? '$rawId' : '');
     if (id.isEmpty) return null;
     final ticket = m['ticket'] is Map ? jStr(jMap(m['ticket'])['id']) : jStr(m['ticket'] ?? m['ticketId']);
-    final card = jMap(m['card']);
     return Message(
       id: id,
       from: jStr(m['from']),
@@ -263,7 +273,8 @@ class Message {
       hidden: jTrue(m['hidden']),
       quote: Quote.parse(m['quote']),
       pending: jTrue(m['pending']),
-      card: card['id'] is String ? CardRef(card['id'] as String, jStr(card['title']), jStr(card['ref'])) : null,
+      card: CardRef.parse(m['card']),
+      request: CardRef.parse(m['request']),
     );
   }
 }

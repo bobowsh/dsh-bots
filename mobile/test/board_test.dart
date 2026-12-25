@@ -1,5 +1,17 @@
+import 'dart:async';
+
+import 'package:dsh_bots/core/api.dart';
 import 'package:dsh_bots/core/board.dart';
+import 'package:dsh_bots/core/models.dart';
 import 'package:dsh_bots/core/tasks.dart';
+import 'package:dsh_bots/core/timeline.dart';
+import 'package:dsh_bots/state/board_state.dart';
+import 'package:dsh_bots/state/chat_state.dart';
+import 'package:dsh_bots/state/providers.dart';
+import 'package:dsh_bots/ui/card_page.dart';
+import 'package:dsh_bots/ui/chat_widgets.dart';
+import 'package:dsh_bots/ui/task_page.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -106,6 +118,43 @@ void main() {
       expect(cols.stopped.map((r) => r.id), ['nstopnew1', 'nstopold1']);
       expect(cols.columns[BoardColumn.working]!.map((r) => r.id), ['nworknew1', 'nworkold1']);
       expect(([...page.items]..sort(byFinished)).first.id, 'ndonelast', reason: 'Archived lists them the same way');
+    });
+
+    test('To review: columns, finishedAt order, older Bots fallback, weekOf and BotsState.withLive', () {
+      final page = NeedsPage.parse({
+        'items': [
+          card('nrevold', 'done', at: t0 + 9 * hour, extra: {'review': true, 'completion': 1, 'finishedAt': t0 + hour}),
+          card('nrevnew', 'done', at: t0 + 3 * hour, extra: {'review': true, 'completion': 2, 'finishedAt': t0 + 4 * hour}),
+          // Older Bots omits review and completion: still goes to Done.
+          card('noldbot', 'done', at: t0 + 5 * hour, extra: {'endedAt': t0 + 5 * hour}),
+          // Invalid completion is ignored as 0.
+          card('nrevbad', 'done', at: t0 + 2 * hour, extra: {'review': true, 'completion': -3, 'finishedAt': t0 + 2 * hour}),
+        ],
+        'next_offset': null,
+      })!;
+      expect(page.items[0].review, isTrue);
+      expect(page.items[0].completion, 1);
+      expect(page.items[1].completion, 2);
+      expect(page.items[2].review, isFalse);
+      expect(page.items[2].completion, 0);
+      expect(page.items[3].completion, 0);
+
+      final cols = boardColumns(page.items);
+      expect(cols.columns[BoardColumn.review]!.map((r) => r.id), ['nrevnew', 'nrevbad', 'nrevold'], reason: 'sorted by finishedAt newest first, ignoring later updatedAt');
+      expect(cols.columns[BoardColumn.done]!.map((r) => r.id), ['noldbot'], reason: 'older Bots without review stays in Done');
+      expect(weekOf(page.items, now: DateTime.fromMillisecondsSinceEpoch(t0 + 10 * hour)).done, 4, reason: 'review cards still count as done');
+
+      final state = BotsState.parse({
+        ...sampleState(),
+        'needs': {'waiting': 1, 'working': 2, 'review': 3},
+      });
+      expect(state.needsReview, 3);
+      expect(state.waiting, 3, reason: 'waiting count does not include needs.review');
+      final withLive = state.withLive(const LiveSnapshot(bots: {'b1': LiveBot(status: 'running')}, tasks: {}, at: 99));
+      expect(withLive.needsReview, 3, reason: 'withLive preserves needsReview');
+
+      final older = BotsState.parse(sampleState());
+      expect(older.needsReview, 0, reason: 'older Bots without needs.review reads as 0');
     });
 
     test('a card view: its words after the card itself, what waits, what was delivered, its tasks', () {
@@ -244,7 +293,10 @@ void main() {
       final api = await board(tester);
       await tester.tap(find.text('Ship the site'));
       await settle(tester);
-      expect(find.text('What you said'), findsOneWidget);
+      // Something was delivered: the words that asked for it are folded away until their heading is tapped.
+      expect(find.text('Also add a sitemap'), findsNothing);
+      await tester.tap(find.text('What you said'));
+      await settle(tester);
       expect(find.text('Also add a sitemap'), findsOneWidget);
       expect(find.text('What was delivered'), findsOneWidget);
       expect(find.text('Staging is up.'), findsOneWidget);
@@ -272,6 +324,47 @@ void main() {
       await settle(tester);
       expect(api.posts.last.$2, {'into': 'nwait0001'});
       expect(find.textContaining('newer Bots'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    test('newestFirst: newest on top, the later of two at once first, places kept', () {
+      expect(newestFirst([5, 7, 7, 6], (x) => x), [(n: 2, item: 7), (n: 1, item: 7), (n: 3, item: 6), (n: 0, item: 5)]);
+      expect(newestFirst(<int>[], (x) => x), isEmpty);
+    });
+
+    testWidgets('what was delivered and what a task reported: newest on top and open, older ones folded, each keeping its state', (tester) async {
+      // Many short lines: long enough to fold, and together no taller than a paragraph.
+      String long(String name) => [name, for (var i = 0; i < 16; i++) 'l$i'].join('\n');
+      Map<String, Object?> entry(int at, String text) => {'at': t0 + at, 'status': 'progress', 'botId': 'b2', 'ticket': 'tk1', 'text': long(text)};
+      List<(String, bool)> shown(Type page) => [
+            for (final e in find.descendant(of: find.byType(page), matching: find.byType(Folded, skipOffstage: false), skipOffstage: false).evaluate())
+              if ((e.widget as Folded).text.startsWith('No. '))
+                ((e.widget as Folded).text.split('\n').first, find.descendant(of: find.byWidget(e.widget, skipOffstage: false), matching: find.text('Show less', skipOffstage: false), skipOffstage: false).evaluate().isNotEmpty),
+          ];
+      final entries = [entry(1000, 'No. 1'), entry(2000, 'No. 2')];
+      final api = await board(tester);
+      tester.view.physicalSize = const Size(1179, 6000); // all of it on screen, so every entry is built
+      api.gets['needs/nwork0001'] = () => {...sampleCard(), 'results': [...entries]};
+      api.gets['tickets/tk1'] = () => {'id': 'tk1', 'title': 'Deploy the site', 'botId': 'b2', 'stage': 'working', 'reports': [...entries]};
+      await tester.tap(find.text('Ship the site'));
+      await settle(tester);
+      expect(shown(CardPage), [('No. 2', true), ('No. 1', false)]);
+
+      // A third comes in on top: it is open, and the others stay as they were.
+      entries.add(entry(3000, 'No. 3'));
+      final app = ProviderScope.containerOf(tester.element(find.byType(CardPage)));
+      unawaited(app.read(needProvider('nwork0001').notifier).reload());
+      await settle(tester);
+      expect(shown(CardPage), [('No. 3', true), ('No. 2', true), ('No. 1', false)]);
+
+      // The task's own page, the same way.
+      unawaited(tester.state<NavigatorState>(find.byType(Navigator).first).push(MaterialPageRoute<void>(builder: (_) => const TaskPage(ticketId: 'tk1'))));
+      await settle(tester);
+      expect(shown(TaskPage), [('No. 3', true), ('No. 2', false), ('No. 1', false)]);
+      entries.add(entry(3000, 'No. 4'));
+      unawaited(app.read(ticketProvider('tk1').notifier).reload());
+      await settle(tester);
+      expect(shown(TaskPage), [('No. 4', true), ('No. 3', true), ('No. 2', false), ('No. 1', false)]);
       await tester.pumpWidget(const SizedBox());
     });
 
@@ -312,6 +405,354 @@ void main() {
       await tester.tap(find.text('Deploy the site'));
       await settle(tester);
       expect(find.textContaining('Its card · OPC-2'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('a message about a task opens its request too, from its header and its menu; between bots also on a narrow phone', (tester) async {
+      final api = await openApp(tester);
+      tester.view.physicalSize = const Size(1080, 2400); // 360 wide
+      const request = {'id': 'nwork0001', 'title': 'Ship the site', 'ref': 'OPC-2'};
+      Map<String, Object?> m(String id, String from, String to, String kind, String ticket, int at, {String status = '', Object? request}) => {
+            'id': id,
+            'from': from,
+            'to': to,
+            'chat': 'b1',
+            'kind': kind,
+            'text': 'Words of $id',
+            'at': t0 + at * hour,
+            'ticket': ticket,
+            if (status.isNotEmpty) 'status': status,
+            'request': ?request,
+          };
+      api.gets['messages'] = () => {
+            'items': [
+              m('follow', 'user', 'b2', 'user', 'tk1', 1, request: request),
+              m('between', 'b2', 'b1', 'dm', 'tk1', 2, status: 'blocked', request: request),
+              m('report', 'b2', 'user', 'reply', 'tk1', 3, status: 'done', request: request),
+              // A schedule's task is for no request; an older Host says of none.
+              m('none', 'b3', 'user', 'reply', 'tk3', 4, status: 'done'),
+            ],
+            'threads': {},
+          };
+      api.gets['needs/nwork0001'] = sampleCard;
+      api.gets['projects'] = sampleProjects;
+      api.state = {...sampleState(), 'display': {'botMessages': 'full'}};
+      await ProviderScope.containerOf(tester.element(find.byType(Scaffold).first)).read(botsProvider.notifier).refreshState();
+      await tester.tap(find.text('Atlas').first);
+      await settle(tester);
+      expect(tester.takeException(), isNull, reason: 'the header of a message between bots fits');
+      Finder inRow(Type row, String text, String label) => find.descendant(of: find.ancestor(of: find.text(text), matching: find.byType(row)), matching: find.text(label));
+      for (final (row, id, n) in [(UserMessage, 'follow', 1), (TrafficItem, 'between', 1), (BotMessage, 'report', 1), (BotMessage, 'none', 0)]) {
+        expect(inRow(row, 'Words of $id', 'Open task'), findsOneWidget, reason: id);
+        expect(inRow(row, 'Words of $id', 'Open request'), findsNWidgets(n), reason: id);
+      }
+
+      await tester.tap(inRow(BotMessage, 'Words of report', 'Open request'));
+      await settle(tester);
+      expect(find.byType(CardPage), findsOneWidget);
+      expect(find.text('Ship the site'), findsWidgets);
+      await tester.tap(find.byType(BackButton).last);
+      await settle(tester);
+
+      await tester.longPress(find.text('Words of follow'));
+      await settle(tester);
+      expect(find.text('OPC-2 Ship the site'), findsOneWidget);
+      // On its side the menu is short, and scrolls to its last entry.
+      tester.view.physicalSize = const Size(2400, 1080);
+      await settle(tester);
+      expect(tester.takeException(), isNull);
+      await tester.ensureVisible(find.widgetWithText(ListTile, 'Open request'));
+      await settle(tester);
+      await tester.tap(find.widgetWithText(ListTile, 'Open request'));
+      await settle(tester);
+      expect(find.byType(CardPage), findsOneWidget);
+    });
+
+    testWidgets('Board badge shows review count separately from Waiting and app icon badge', (tester) async {
+      final push = FakePush();
+      final api = await openApp(tester, push: push);
+      api.state = {
+        ...sampleState(),
+        'needs': {'waiting': 1, 'working': 0, 'review': 2},
+      };
+      final container = ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+      await container.read(botsProvider.notifier).refreshState();
+      await settle(tester);
+
+      // Waiting badge is 3 (2 asks + 1 failed task); Board badge is 2; app icon badge stays 3.
+      final navBar = find.byType(NavigationBar);
+      expect(find.descendant(of: navBar, matching: find.text('3')), findsOneWidget);
+      expect(find.descendant(of: navBar, matching: find.text('2')), findsOneWidget);
+      expect(push.badge, 3, reason: 'app icon badge tracks Waiting only, never To review');
+
+      // Board tab shows fixed 5 tabs and empty state for To review when none await.
+      api.gets['needs'] = sampleNeeds;
+      api.gets['projects'] = sampleProjects;
+      await tester.tap(find.text('Board'));
+      await settle(tester);
+      final reviewTab = find.descendant(of: find.byType(TabBar), matching: find.text('To review'));
+      await tester.ensureVisible(reviewTab);
+      await tester.tap(reviewTab);
+      await settle(tester);
+      expect(find.text('No results to review.'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('opening a card in To review sends viewed once using canonical id, refreshes board and state, and retries after failure', (tester) async {
+      final api = await openApp(tester);
+      var review = true;
+      var completion = 1;
+      var failStep = 0;
+
+      Map<String, Object?> reviewCard() => {
+            ...card('nrev0001', 'done', title: 'Ship the report', ref: 'OPC-9', projectId: 'pj1', at: t0 + 5 * hour, extra: {
+              'endedAt': t0 + 5 * hour,
+              'finishedAt': t0 + 5 * hour,
+              if (review) ...{'review': true, 'completion': completion},
+            }),
+            'asks': const <Object?>[],
+            'results': [
+              {'at': t0 + 5 * hour, 'botId': 'b2', 'ticket': 'tk9', 'text': 'Report is ready.'},
+            ],
+            'tickets': const <Object?>[],
+          };
+
+      void syncState() {
+        api.state = {
+          ...sampleState(),
+          'needs': {'waiting': 1, 'working': 0, 'review': review ? 1 : 0},
+        };
+      }
+
+      syncState();
+      api.gets['needs'] = () => {'items': [reviewCard()], 'next_offset': null};
+      api.gets['projects'] = sampleProjects;
+      api.gets['needs/nrev0001'] = reviewCard;
+      api.gets['needs/OPC-9'] = reviewCard;
+      api.answers['needs/nrev0001/viewed'] = (body) {
+        failStep++;
+        if (failStep == 1) throw const ApiException(ApiFailure.unreachable, 'temporary failure');
+        if (failStep == 2) return {'ok': false, 'reason': 'busy'};
+        if (body['completion'] == completion) {
+          review = false;
+          syncState();
+        }
+        return {'ok': true, 'review': review};
+      };
+
+      final container = ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+      await container.read(botsProvider.notifier).refreshState();
+      await settle(tester);
+
+      // Open CardPage by reference (OPC-9): path must still use canonical id nrev0001.
+      final nav = Navigator.of(tester.element(find.byType(Scaffold).first));
+      unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => const CardPage(needRef: 'OPC-9'))));
+      await settle(tester);
+
+      // First attempt threw -> allowed to retry on reload.
+      expect(api.posts.where((p) => p.$1 == 'needs/OPC-9/viewed'), isEmpty, reason: 'must use canonical id, never ref');
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0001/viewed').length, 1);
+      expect(review, isTrue, reason: 'first attempt threw');
+
+      // Second attempt returned ok:false -> still allowed to retry on reload.
+      await container.read(needProvider('OPC-9').notifier).reload();
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0001/viewed').length, 2);
+      expect(review, isTrue, reason: 'second attempt returned ok:false');
+
+      // Third attempt succeeds once.
+      await container.read(needProvider('OPC-9').notifier).reload();
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0001/viewed').length, 3);
+      expect(api.posts.last.$2, {'completion': 1});
+      expect(review, isFalse);
+      expect(container.read(botsProvider).state?.needsReview, 0, reason: 'state refreshed');
+
+      // Rebuilding or reloading again does not re-send the same completion.
+      await container.read(needProvider('OPC-9').notifier).reload();
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0001/viewed').length, 3);
+
+      // Second completion round triggers a new reminder and a new viewed receipt.
+      review = true;
+      completion = 2;
+      syncState();
+      await container.read(needProvider('OPC-9').notifier).reload();
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0001/viewed').length, 4);
+      expect(api.posts.last.$2, {'completion': 2});
+      expect(review, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('does not send viewed while app is in background or card page is covered; sends once visible', (tester) async {
+      final api = await openApp(tester);
+      var review = true;
+      var completion = 1;
+
+      Map<String, Object?> reviewCard() => {
+            ...card('nrev0002', 'done', title: 'Audit logs', ref: 'OPC-10', projectId: 'pj1', at: t0 + 5 * hour, extra: {
+              'endedAt': t0 + 5 * hour,
+              'finishedAt': t0 + 5 * hour,
+              if (review) ...{'review': true, 'completion': completion},
+            }),
+            'asks': const <Object?>[],
+            'results': [
+              {'at': t0 + 5 * hour, 'botId': 'b2', 'ticket': 'tk10', 'text': 'Audit complete.'},
+            ],
+            'tickets': [
+              {'id': 'tk10', 'title': 'Run audit', 'botId': 'b2', 'stage': 'done', 'requester': {'kind': 'user'}, 'createdAt': t0, 'updatedAt': t0 + 5 * hour},
+            ],
+          };
+
+      api.gets['needs'] = () => {'items': [reviewCard()], 'next_offset': null};
+      api.gets['projects'] = sampleProjects;
+      api.gets['needs/nrev0002'] = reviewCard;
+      api.gets['tickets/tk10'] = () => {'id': 'tk10', 'title': 'Run audit', 'botId': 'b2', 'stage': 'done'};
+      api.answers['needs/nrev0002/viewed'] = (body) {
+        if (body['completion'] == completion) review = false;
+        return {'ok': true, 'review': review};
+      };
+
+      final container = ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+
+      // 1. Background: opening card while hidden does not send viewed.
+      container.read(foregroundProvider.notifier).set(false);
+      await tester.pump();
+      final nav = Navigator.of(tester.element(find.byType(Scaffold).first));
+      unawaited(nav.push(MaterialPageRoute<void>(builder: (_) => const CardPage(needRef: 'nrev0002'))));
+      await settle(tester);
+      expect(find.text('Audit logs'), findsOneWidget);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0002/viewed'), isEmpty, reason: 'app is in background');
+
+      // Returning to foreground sends viewed once.
+      container.read(foregroundProvider.notifier).set(true);
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0002/viewed').length, 1);
+      expect(review, isFalse);
+
+      // 2. Covered by another page: push TaskPage over CardPage, then complete round 2 underneath.
+      await tester.scrollUntilVisible(find.text('Run audit'), 200);
+      await tester.tap(find.text('Run audit'));
+      await settle(tester);
+      review = true;
+      completion = 2;
+      await container.read(needProvider('nrev0002').notifier).reload();
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0002/viewed').length, 1, reason: 'card page is covered by task page');
+
+      // Popping TaskPage brings CardPage back on top -> sends viewed for completion 2.
+      nav.pop();
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0002/viewed').length, 2);
+      expect(api.posts.last.$2, {'completion': 2});
+      expect(review, isFalse);
+
+      // 3. Real AppLifecycleState transition through LifecycleGate: inactive -> hidden prevents viewed until inactive -> resumed.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      review = true;
+      completion = 3;
+      await container.read(needProvider('nrev0002').notifier).reload();
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0002/viewed').length, 2, reason: 'LifecycleGate marks hidden as background');
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0002/viewed').length, 3);
+      expect(api.posts.last.$2, {'completion': 3});
+      expect(review, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+    });
+
+    testWidgets('opening a To review card from BoardTab moves it to Done and clears the Board badge; already-done card sends no viewed', (tester) async {
+      final api = await openApp(tester);
+      var review = true;
+
+      Map<String, Object?> reviewCard() => {
+            ...card('nrev0003', 'done', title: 'Monthly summary', ref: 'OPC-11', projectId: 'pj1', at: t0 + 6 * hour, extra: {
+              'endedAt': t0 + 6 * hour,
+              'finishedAt': t0 + 6 * hour,
+              if (review) ...{'review': true, 'completion': 1},
+            }),
+            'asks': const <Object?>[],
+            'results': [
+              {'at': t0 + 6 * hour, 'botId': 'b2', 'ticket': 'tk11', 'text': 'Summary done.'},
+            ],
+            'tickets': const <Object?>[],
+          };
+      Map<String, Object?> oldDoneCard() => {
+            ...card('ndone0002', 'done', title: 'Previous release', ref: 'OPC-1', projectId: 'pj1', at: t0 + hour, extra: {'endedAt': t0 + hour}),
+            'asks': const <Object?>[],
+            'results': const <Object?>[],
+            'tickets': const <Object?>[],
+          };
+
+      void syncState() {
+        api.state = {
+          ...sampleState(),
+          'needs': {'waiting': 1, 'working': 0, 'review': review ? 1 : 0},
+        };
+      }
+
+      syncState();
+      api.gets['needs'] = () => {'items': [reviewCard(), oldDoneCard()], 'next_offset': null};
+      api.gets['projects'] = sampleProjects;
+      api.gets['needs/nrev0003'] = reviewCard;
+      api.gets['needs/ndone0002'] = oldDoneCard;
+      api.answers['needs/nrev0003/viewed'] = (body) {
+        if (body['completion'] == 1) {
+          review = false;
+          syncState();
+        }
+        return {'ok': true, 'review': review};
+      };
+
+      final container = ProviderScope.containerOf(tester.element(find.byType(Scaffold).first));
+      await container.read(botsProvider.notifier).refreshState();
+      await settle(tester);
+
+      // Board icon badge shows 1.
+      final navBar = find.byType(NavigationBar);
+      expect(find.descendant(of: navBar, matching: find.text('1')), findsOneWidget);
+
+      await tester.tap(find.text('Board'));
+      await settle(tester);
+      final reviewTab = find.descendant(of: find.byType(TabBar), matching: find.text('To review'));
+      await tester.ensureVisible(reviewTab);
+      await tester.tap(reviewTab);
+      await settle(tester);
+      expect(find.text('Monthly summary'), findsOneWidget);
+      expect(find.text('Previous release'), findsNothing);
+
+      // Open the To review card -> marks viewed, refreshes board & state.
+      await tester.tap(find.text('Monthly summary'));
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1 == 'needs/nrev0003/viewed').length, 1);
+
+      // Navigate back -> card left To review, Board badge cleared, card now in Done.
+      await tester.tap(find.byType(BackButton).last);
+      await settle(tester);
+      expect(find.text('Monthly summary'), findsNothing);
+      expect(find.text('No results to review.'), findsOneWidget);
+      expect(find.descendant(of: navBar, matching: find.text('1')), findsNothing);
+
+      final doneTab = find.descendant(of: find.byType(TabBar), matching: find.text('Done'));
+      await tester.ensureVisible(doneTab);
+      await tester.tap(doneTab);
+      await settle(tester);
+      expect(find.text('Monthly summary'), findsOneWidget);
+      expect(find.text('Previous release'), findsOneWidget);
+
+      // Opening an already-done card (without review flag) does not send viewed.
+      await tester.tap(find.text('Previous release'));
+      await settle(tester);
+      expect(api.posts.where((p) => p.$1.endsWith('/viewed')).length, 1);
+
       await tester.pumpWidget(const SizedBox());
     });
   });

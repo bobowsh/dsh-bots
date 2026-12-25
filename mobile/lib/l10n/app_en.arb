@@ -507,6 +507,7 @@
   },
   "deliveredNotSent": "Not sent to a topic",
   "openTask": "Open task",
+  "openNeed": "Open request",
   "addedToTask": "Added",
   "scheduled": "Scheduled",
   "newTopic": "New topic",

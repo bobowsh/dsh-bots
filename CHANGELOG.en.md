@@ -7,6 +7,7 @@ version is out ([Updates](docs/guide.en.md#updates)).
 
 ## Unreleased
 
+- **A chat opens the request a task is for.** A message about a task has **Open request** beside **Open task**, so you no longer go through the task's page and **Back to request**; the request's number and title show on hover. What bots say to each other is one line each by default: a click on the line still opens the task, and the icon at its right opens the request. A task that is for no request, such as one a schedule opened, has no such button. The phone app has it on messages and in their long-press menu too, from its next release. (#81)
 - **Fixed: a blocked sub-task stayed under "Needs you" while its request went on, or was even done.** A sub-task that is blocked, fails or gets stuck is now for the task that opened it to deal with: it reads **Bot on it**, does not count as waiting for you and does not notify your phone. You hear of the task that opened it when that one cannot go on either. When that task ends, or the request is marked done or dropped, its sub-tasks that are still blocked or stuck stop too; and once a request is done or dropped, a task of it that failed no longer counts as waiting for you and is listed under **Recently done**. Sub-tasks left behind this way before are cleared by themselves after you upgrade and restart Harness. Questions and approvals in a sub-task still come to you. The phone app's waiting list and notifications follow at once; how it groups the failed tasks of finished requests comes with its next release. (#78)
 
 ## 0.36.0 — 2026-12-27

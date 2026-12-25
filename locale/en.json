@@ -95,6 +95,7 @@
   "subtaskOf": "Sub-task of “{title}”",
   "subtasks": "Sub-tasks",
   "taskBackToNeed": "Back to request",
+  "openNeed": "Open request",
   "markDeliveryRead": "Mark read",
   "markDeliveryReadHint": "Mark {title} as read",
   "deliveryMarkedRead": "Marked as read.",

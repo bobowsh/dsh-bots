@@ -647,6 +647,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get openTask => 'Open task';
 
   @override
+  String get openNeed => 'Open request';
+
+  @override
   String get addedToTask => 'Added';
 
   @override

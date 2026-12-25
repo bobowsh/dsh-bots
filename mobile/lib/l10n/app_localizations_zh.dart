@@ -627,6 +627,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get openTask => '打开任务';
 
   @override
+  String get openNeed => '打开需求';
+
+  @override
   String get addedToTask => '补充';
 
   @override
