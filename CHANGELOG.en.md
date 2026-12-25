@@ -5,6 +5,12 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## Unreleased
+
+- **Cards on the board can show less, and a result can be marked read without opening it.** At the right of the filters, **Show progress** can be switched off to leave out the line under a card's title with its latest report; cards under **Waiting for you** keep it, since it says what a bot asks or what went wrong. It is on by default, and this browser remembers your choice. Cards under **To review** have **Mark read** at the bottom right: when knowing that it is done is enough, one click moves the card to **Done**. The phone app's board has neither for now. See [The board](docs/guide.en.md#the-board-every-request-as-a-card-filed-under-projects). (#91)
+
+## 0.36.0 — 2026-12-25
+
 ## 0.36.0 — 2026-12-27
 
 - **Computer Use's permission request can be answered in the Bots panel, on a card that looks like the conversation's.** It used to be answerable only in the conversation that asked, so you had to switch there first; now a bot's chat and its task page show the same content: a "Waiting for approval" strip, the application's icon and name, the title, the risk notice (on the application-access question only), the scope paragraph, and the buttons. The words and control order are copied from Harness's own approval card rather than invented. There are two real shapes, as in Harness: when it can persist the grant the card shows a **Remember my choice for this app** box with **Reject** and **Allow** — leaving it unticked allows this once, ticking it and choosing Allow holds for that application (through Computer Use's own application permissions; undo it in **Settings → Computer Use**); when it cannot, there is no box and only **Reject** / **Allow for this session**. A decision in the panel leaves a log line, persistent ones included. Deciding never steals focus: the card shows up in Bots only, no window comes forward and no system notification is posted.

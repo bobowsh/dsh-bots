@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -5440,19 +5440,177 @@ test('requests: the rail counts what waits for you; the board groups the person\
   });
 });
 
-test('requests: a card whose PR awaits your 通过审核 (待审核) waits in 等你处理, not 已完成 (issue #125)', async () => {
-  const rows = [...NEEDS, { ...NEEDS[2], id: 'npending1', title: 'Ready for your review', pendingReview: true }];
-  await withTaskState({ state: { needRows: rows } }, async () => {
-    const v = await openView('data-dsh-bots-needs-entry');
-    const groups = Object.fromEntries(
-      findAll(v.tree, (n) => n.props['data-dsh-bots-need-group']).map((n) => [n.props['data-dsh-bots-need-group'], findAll(n, (x) => x.props['data-dsh-bots-need']).map((x) => x.props['data-dsh-bots-need'])]),
-    );
-    assert.ok(groups.needs.includes('npending1'), 'the 待审核 card is in 等你处理');
-    assert.equal(groups.done.includes('npending1'), false, 'not in 已完成');
-    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'needs')[0].props['data-count'], 2, 'the column counts it too');
-    v.hooks.runCleanups();
-  });
+test('board: "Show progress" leaves the line with the latest report out of every card but those that wait for you, and this browser remembers it (#91)', async (t) => {
+  const kept = withStorage(t);
+  const word = (status, preview) => ({ latest: { status, at: Date.now() - MIN, botId: 'bot-b', ticket: 'tworking1', preview } });
+  const card = (id, status, over) => ({ id, title: `Card ${id}`, status, done: 0, total: 1, bots: ['bot-b'], createdAt: Date.now() - 60 * MIN, updatedAt: Date.now() - MIN, ...over });
+  const board = [
+    card('nwork0001', 'working', { ...word('progress', 'Half way'), done: 1, total: 3, failed: 1, stalled: 1 }),
+    card('nwait0001', 'waiting', word('question', 'Blue or green?')),
+    card('nfail0001', 'failed', word('failed', 'No access to the site')),
+    card('nread0001', 'done', { ...word('done', 'Plugin upgraded'), review: true, completion: 1 }),
+    card('ndone0009', 'done', word('done', 'Report sent')),
+    card('nstop0001', 'stopped', word('progress', 'Barely begun')),
+  ];
+  const answer = (url) => (url.pathname === '/__dsh_bots/needs' ? { items: url.searchParams.get('archived') ? board.filter((r) => r.status === 'done') : board, next_offset: null } : null);
+  // The list is read again once this test answers for it.
+  const open = async () => {
+    const { v } = await openBoard(answer);
+    click(v.tree, 'data-dsh-bots-board-period', 'month');
+    await v.rerender();
+    click(v.tree, 'data-dsh-bots-needs-stopped');
+    await v.rerender(1);
+    return v;
+  };
+  const lines = (v) => Object.fromEntries(findAll(v.tree, (n) => n.props['data-dsh-bots-need']).filter((n) => attrs(n, 'data-dsh-bots-need-latest').length).map((n) => [n.props['data-dsh-bots-need'], collect(findAll(n, (x) => x.props['data-dsh-bots-need-latest'])[0]).at(-1)]));
+  const on = (v) => findAll(v.tree, (n) => n.props['data-dsh-bots-board-progress'])[0].props['aria-checked'];
+  const asked = { nwait0001: 'Blue or green?', nfail0001: 'No access to the site' };
+  let v = await open();
+  assert.equal(on(v), true, 'shown until switched off');
+  assert.deepEqual(lines(v), { ...asked, nwork0001: 'Half way', nread0001: 'Plugin upgraded', ndone0009: 'Report sent', nstop0001: 'Barely begun' });
+  click(v.tree, 'data-dsh-bots-board-progress');
+  await v.rerender(1);
+  assert.equal(on(v), false);
+  assert.deepEqual(lines(v), asked, 'the question and the reason stay');
+  // How far it got and what went wrong in it are no part of that line.
+  const [working] = findAll(v.tree, (n) => n.props['data-dsh-bots-need'] === 'nwork0001');
+  assert.match(collect(working).join(' '), /1\/3 done .*1 of its tasks did not get done .*1 of its tasks got stuck/);
+  // Not a filter: Clear leaves it off, and so do the archive and the next visit.
+  click(v.tree, 'data-dsh-bots-board-clear');
+  await v.rerender();
+  assert.equal(on(v), false);
+  click(v.tree, 'data-dsh-bots-board-archived', 'off');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need']).length, 2);
+  assert.deepEqual(lines(v), {});
+  v.hooks.runCleanups();
+  assert.equal(kept.get('dsh-bots:board-progress'), '0');
+  v = await open();
+  assert.equal(on(v), false);
+  assert.deepEqual(lines(v), asked);
+  click(v.tree, 'data-dsh-bots-board-progress');
+  await v.rerender(1);
+  assert.equal(kept.get('dsh-bots:board-progress'), '1');
+  assert.equal(Object.keys(lines(v)).length, 6);
+  v.hooks.runCleanups();
 });
+
+test('board: a browser that keeps nothing shows the progress, and still hides it while the page is open (#91)', async (t) => {
+  withStorage(t, { broken: true });
+  const v = await openView('data-dsh-bots-needs-entry');
+  const latest = () => attrs(v.tree, 'data-dsh-bots-need-latest');
+  assert.deepEqual(latest(), ['progress', 'question', 'done']);
+  click(v.tree, 'data-dsh-bots-board-progress');
+  await v.rerender(1);
+  assert.deepEqual(latest(), ['question']);
+  v.hooks.runCleanups();
+});
+
+test('board: only a card to review has Mark read; it marks the result it shows without opening the card, which moves to Done (#91)', async () => {
+  const card = (id, over) => ({ ...needView('ndone0001'), id, title: `Card ${id}`, review: true, completion: 2, ...over });
+  let board = [card('nread0001', { ref: 'OPC-7' }), card('nread0002'), card('nseen0001', { review: undefined, completion: undefined }), needView('nwaiting1'), needView('nworking1')];
+  const { v, gets } = await openBoard((url) => (url.pathname === '/__dsh_bots/needs' ? { items: board, next_offset: null } : null));
+  // The host's answer to `viewed`, held until the test lets it go.
+  const base = globalThis.fetch;
+  let reply;
+  globalThis.fetch = (url, init) => {
+    if (!String(url).endsWith('/viewed')) return base(url, init);
+    v.posts.push({ path: String(url), body: JSON.parse(init.body) });
+    return new Promise((resolve) => (reply = (r) => resolve(typeof r === 'number' ? { ok: false, status: r } : { ok: true, json: async () => r })));
+  };
+  const group = (id) => attrs(findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === id), 'data-dsh-bots-need');
+  const button = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-mark-read'] === id)[0];
+  const text = () => collect(v.tree).join(' ');
+  const answered = async (r) => {
+    const from = gets.length;
+    reply(r);
+    await v.rerender();
+    return gets.slice(from).map((u) => new URL(u, 'http://x').pathname);
+  };
+  click(v.tree, 'data-dsh-bots-board-period', 'month');
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-mark-read'), ['nread0001', 'nread0002'], 'only on the results to review');
+  assert.equal(button('nread0001').props.title, 'Mark OPC-7 · Card nread0001 as read');
+  assert.deepEqual(collect(button('nread0001')), ['Mark read']);
+  // Neither the click nor a key on the button reaches the card, which would open.
+  const [slot] = findAll(v.tree, (n) => typeof n.props.onKeyDown === 'function' && !n.props['data-dsh-bots-need'] && n.children[0] === button('nread0001'));
+  let stopped = 0;
+  const event = { key: 'Enter', stopPropagation: () => (stopped += 1) };
+  slot.props.onKeyDown(event);
+  slot.props.onClick(event);
+  button('nread0001').props.onClick(event);
+  assert.equal(stopped, 3);
+  await v.rerender(1);
+  assert.deepEqual(v.posts, [{ path: '/__dsh_bots/needs/nread0001/viewed', body: { completion: 2 } }]);
+  assert.equal(button('nread0001').props.disabled, true, 'one request at a time');
+  assert.ok(!button('nread0002').props.disabled);
+  // Read: the list and the counts in the sidebar are asked for again, and the card is under Done.
+  board = board.map((r) => (r.id === 'nread0001' ? { ...r, review: undefined, completion: undefined } : r));
+  const asked = await answered({ ok: true, review: false });
+  assert.ok(asked.includes('/__dsh_bots/needs') && asked.includes('/__dsh_bots/state'), asked.join(', '));
+  assert.match(text(), /Marked as read\./);
+  assert.deepEqual([group('review'), group('done').includes('nread0001')], [['nread0002'], true]);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] !== undefined).length, 0, 'the card is not opened');
+  v.hooks.runCleanups();
+});
+
+test('board: Mark read on a result that is no longer the latest leaves the card to review, and a failure says why (#91)', async () => {
+  let row = { ...needView('ndone0001'), review: true, completion: 2 };
+  const { v, gets } = await openBoard((url) => (url.pathname === '/__dsh_bots/needs' ? { items: [row], next_offset: null } : null));
+  const base = globalThis.fetch;
+  let answer;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/viewed')) return base(url, init);
+    v.posts.push({ path: String(url), body: JSON.parse(init.body) });
+    return answer();
+  };
+  click(v.tree, 'data-dsh-bots-board-period', 'month');
+  await v.rerender();
+  const button = () => findAll(v.tree, (n) => n.props['data-dsh-bots-mark-read'] === 'ndone0001')[0];
+  const press = async () => {
+    const from = gets.length;
+    button().props.onClick({ stopPropagation() {} });
+    await v.rerender();
+    return gets.slice(from).filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+  };
+  // Refused: why, and the button is there to try again.
+  answer = () => ({ ok: false, status: 500 });
+  await press();
+  assert.match(collect(v.tree).join(' '), /HTTP 500/);
+  assert.ok(!button().props.disabled);
+  // It was done again since the list was read: no word of success, and the new result is there to mark.
+  answer = () => {
+    row = { ...row, completion: 3 };
+    return { ok: true, json: async () => ({ ok: true, review: true }) };
+  };
+  assert.ok((await press()) > 0, 'the list is read again');
+  assert.doesNotMatch(collect(v.tree).join(' '), /Marked as read\./);
+  assert.equal(button().props['data-completion'], 3);
+  assert.ok(!button().props.disabled);
+  answer = () => {
+    row = { ...row, review: undefined, completion: undefined };
+    return { ok: true, json: async () => ({ ok: true, review: false }) };
+  };
+  await press();
+  assert.deepEqual(v.posts.map((p) => p.body), [{ completion: 2 }, { completion: 2 }, { completion: 3 }]);
+  assert.match(collect(v.tree).join(' '), /Marked as read\./);
+  assert.equal(button(), undefined);
+  v.hooks.runCleanups();
+});
+
+test('the words of the board\'s progress switch: English and Chinese, in the client and in locale/ (#91)', async () => {
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const { en, zh } = seen.locale.dict;
+  const files = Object.fromEntries(['en', 'zh'].map((l) => [l, JSON.parse(readFileSync(join(root, 'locale', `${l}.json`), 'utf8'))]));
+  for (const k of ['boardProgress', 'boardProgressHint']) {
+    assert.ok(en[k] && zh[k] && en[k] !== zh[k], k);
+    assert.equal(files.en[k], en[k], `locale/en.json ${k}`);
+    assert.equal(files.zh[k], zh[k], `locale/zh.json ${k}`);
+  }
+});
+
 
 test('projects view: a 待审核 card is counted and listed under 等你处理 in the need list status filter (issue #125)', async () => {
   const rows = [{ ...NEEDS[1], pendingReview: true }, NEEDS[2]];

@@ -76,6 +76,8 @@
   "needsReviewHint": "{n} to review",
   "needsReviewEmpty": "No results to review.",
   "boardReviewOnly": "Only show results to review",
+  "boardProgress": "Show progress",
+  "boardProgressHint": "The line under a card’s title with its latest report. Cards that wait for you always show it.",
   "chatUnread": "{n} unread",
   "unreadStart": "Unread messages",
   "liveStepsShow": "Show this turn’s steps",
