@@ -211,3 +211,27 @@ test('persona/optimize keeps unrelated model errors raw instead of mapping them 
   assert.equal(res.ok, false);
   assert.equal(res.reason, 'invalid model output: empty choices');
 });
+
+test('persona/optimize keeps the LlmError code of a llm.stream finish failure and maps it to no-model', async () => {
+  const llm = {
+    stream: async function* () {
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: 'provider rejected the request', code: 'UNKNOWN_MODEL' } } };
+    },
+  };
+  const api = harness({}, { llm });
+  const res = await api.request('POST', '/persona/optimize', baseBody);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'no-model');
+});
+
+test('persona/optimize maps pi-ai "does not own provider" finish failure without a code to no-model', async () => {
+  const llm = {
+    stream: async function* () {
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: 'pi-ai adapter does not own provider "magpie"' } } };
+    },
+  };
+  const api = harness({}, { llm });
+  const res = await api.request('POST', '/persona/optimize', baseBody);
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, 'no-model');
+});

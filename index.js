@@ -1167,8 +1167,8 @@ export function apply(ctx, config, deps = {}) {
     return { provider, model, ...(effort ? { reasoningEffort: effort } : {}) };
   };
   /** LlmError codes (and a few message texts) that mean the chosen model cannot be used here. */
-  const MODEL_UNAVAILABLE_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED']);
-  const MODEL_UNAVAILABLE_TEXT = /no\s+adapter|no\s+configured\s+model|no\s+model\s+service|is\s+not\s+supported\s+by|unknown\s+model|model\s+not\s+found/i;
+  const MODEL_UNAVAILABLE_CODES = new Set(['NO_ADAPTER', 'UNKNOWN_MODEL', 'MODEL_UNSUPPORTED', 'INVALID_CONFIG']);
+  const MODEL_UNAVAILABLE_TEXT = /no\s+adapter|does\s+not\s+own\s+provider|no\s+configured\s+model|no\s+model\s+service|is\s+not\s+supported\s+by|unknown\s+model|model\s+not\s+found/i;
   /** The model a bot runs on now: its own choice, its conversation's, else the Harness default. */
   function modelOfBot(bot) {
     if (bot?.model) return selectionOf(bot.model);
@@ -1211,9 +1211,14 @@ export function apply(ctx, config, deps = {}) {
     for await (const c of llm.stream({ provider: sel.provider, model: sel.model, system, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens, purpose, signal, sessionId })) {
       if (c?.type === 'text-delta') parts.set(c.index, (parts.get(c.index) ?? '') + c.text);
       else if (c?.type === 'usage') usage = c.usage;
-      else if (c?.type === 'finish' && (c.reason?.kind === 'error' || c.reason?.kind === 'aborted')) failure = c.reason.failure?.message ?? c.reason.kind;
+      else if (c?.type === 'finish' && (c.reason?.kind === 'error' || c.reason?.kind === 'aborted')) failure = c.reason.failure && typeof c.reason.failure === 'object' ? c.reason.failure : { message: String(c.reason.failure ?? c.reason.kind) };
     }
-    if (failure) throw new Error(String(failure));
+    if (failure) {
+      // Keep the LlmError code so callers can tell a model that cannot be used here from other failures.
+      const err = new Error(String(failure.message ?? failure));
+      if (failure.code) err.code = failure.code;
+      throw err;
+    }
     return { text: [...parts.entries()].sort((a, b) => a[0] - b[0]).map(([, t]) => t).join(''), usage };
   }
 
