@@ -11414,3 +11414,29 @@ test('issue #167: recalling a leading-/ entry after Escape keeps subsequent ↑/
     v.hooks.runCleanups();
   }
 });
+
+test('issue #167: rejected workspaceDraft writes keep the browsing cursor; accepted writes reset it', () => {
+  const start = source.indexOf('workspaceDraft.current = (path, prompt) => {');
+  const end = source.indexOf('return () => { workspaceDraft.current = null; };', start);
+  assert.ok(start > 0 && end > start, 'workspaceDraft callback found');
+  const run = (state, path, prompt) => {
+    const historyNav = { current: { index: 0 } };
+    const written = [];
+    const fn = new Function('workspaceDraft', 'sending', 'toast', 't', 'att', 'historyNav', 'MAX_ATTACH', 'writeText', 'field', 'document', 'requestAnimationFrame',
+      `${source.slice(start, end)} return workspaceDraft.current;`);
+    const cb = fn({}, state.sending, () => {}, (k) => k, { files: state.files, includes: (p) => state.files.includes(p), addFile() {} }, historyNav, 10, (v) => written.push(v), { current: null }, {}, () => {});
+    const ok = cb(path, prompt);
+    return { ok, cursor: historyNav.current, written };
+  };
+  const busy = run({ sending: true, files: [] }, 'a.txt', '补充');
+  assert.equal(busy.ok, false);
+  assert.deepEqual(busy.cursor, { index: 0 }, 'sending rejection keeps browsing cursor');
+  const full = run({ sending: false, files: Array.from({ length: 10 }, (_, i) => `f${i}`) }, 'new.txt', '补充');
+  assert.equal(full.ok, false);
+  assert.deepEqual(full.cursor, { index: 0 }, 'MAX_ATTACH rejection keeps browsing cursor');
+  const accepted = run({ sending: false, files: [] }, null, '补充');
+  assert.equal(accepted.ok, true);
+  assert.equal(accepted.cursor, null, 'accepted write resets browsing cursor');
+  assert.equal(accepted.written.length, 1);
+  assert.equal(accepted.written[0](''), '补充');
+});
