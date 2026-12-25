@@ -214,6 +214,23 @@ window.__ModuleLoader__.load({
     const CACHE_LIMIT = 128;
     // Issue #124: how many composer drafts the panel keeps; the least recently written goes first.
     const DRAFT_LIMIT = 200;
+    // Issue #167: per-composer sent bodies for ↑/↓ recall. Page memory only (cleared on reload),
+    // bash ignoredups (only a consecutive repeat of the tail is skipped), at most 100 entries.
+    const HISTORY_LIMIT = 100;
+    const HISTORY_KEY_LIMIT = 200; // same bound as store.drafts (DRAFT_LIMIT): oldest draftKey evicted first
+    const composerHistory = new Map(); // draftKey -> string[] (oldest first)
+    function pushComposerHistory(draftKey, body) {
+      if (!body) return;
+      let list = composerHistory.get(draftKey);
+      if (!list) {
+        list = [];
+        composerHistory.set(draftKey, list);
+        while (composerHistory.size > HISTORY_KEY_LIMIT) composerHistory.delete(composerHistory.keys().next().value);
+      }
+      if (list[list.length - 1] === body) return;
+      list.push(body);
+      while (list.length > HISTORY_LIMIT) list.shift();
+    }
     function cachedResponse(path, maxAge = CACHE_MS) {
       const hit = responseCache.get(path);
       return hit && Date.now() - hit.at < maxAge ? hit.value : null;
@@ -3920,10 +3937,19 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [slashItems, setSlashItems] = useState(null);
       const [slashIndex, setSlashIndex] = useState(0);
       const [slashClosed, setSlashClosed] = useState('');
+      // Issue #167: ↑/↓ history cursor — null is editing, { index } is browsing. Browsing uses
+      // setText only so store.drafts keeps owning the unsent draft (#124); ↓ past newest reads it back.
+      const historyNav = useRef(null);
+      const historyNavKey = useRef(draftKey);
+      if (historyNavKey.current !== draftKey) {
+        historyNavKey.current = draftKey;
+        historyNav.current = null;
+      }
       // The suggestions in an empty chat can fill the draft from outside the composer.
       useEffect(() => {
         if (!draftRef) return;
         draftRef.current = (v) => {
+          historyNav.current = null;
           writeText(v);
           setCaret(null);
           setSlashClosed('');
@@ -3943,6 +3969,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             toast?.(t('filesMax', { n: MAX_ATTACH }), 'error');
             return false;
           }
+          historyNav.current = null;
           if (path) att.addFile(path);
           if (prompt) writeText((before) => (before ? before + '\n\n' : '') + prompt);
           const el = field.current;
@@ -3971,7 +3998,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         att.clear();
       };
       const send = () => {
-        if (canSend) onSend(body, att.images, att.files, clear);
+        if (!canSend) return;
+        historyNav.current = null;
+        if (body) pushComposerHistory(draftKey, body);
+        onSend(body, att.images, att.files, clear);
       };
       // The `/` menu under the caret (issue #113): its candidates come from the Host once per bot.
       // Only a leading token opens it — a picked `/name` must still be the start of what is sent.
@@ -4070,7 +4100,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             onPaste: dropper.onPaste,
             onKeyDown: (e) => {
               if (slashOpen) {
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                // While browsing ↑/↓ history a recalled `/...` body may re-open the menu; arrows still belong to history.
+                if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && historyNav.current === null) {
                   e.preventDefault();
                   setSlashIndex((i) => (e.key === 'ArrowDown' ? (Math.min(i, slashList.length - 1) + 1) % slashList.length : (Math.max(i, 0) - 1 + slashList.length) % slashList.length));
                   return;
@@ -4088,6 +4119,27 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 if (e.key === 'Escape') {
                   e.stopPropagation?.();
                   setSlashClosed(`${slashLive.start}:${slashLive.query}`);
+                  return;
+                }
+              }
+              if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.isComposing && !e.nativeEvent?.isComposing) {
+                const list = composerHistory.get(draftKey) ?? [];
+                const nav = historyNav.current;
+                if (e.key === 'ArrowUp' ? list.length > 0 : nav !== null) {
+                  e.preventDefault();
+                  setCaret(null);
+                  setSlashClosed('');
+                  if (e.key === 'ArrowUp') {
+                    const nextIndex = nav ? Math.max(0, nav.index - 1) : list.length - 1;
+                    historyNav.current = { index: nextIndex };
+                    setText(list[nextIndex]);
+                  } else if (nav.index < list.length - 1) {
+                    historyNav.current = { index: nav.index + 1 };
+                    setText(list[nav.index + 1]);
+                  } else {
+                    historyNav.current = null;
+                    setText(store.drafts.get(draftKey) ?? '');
+                  }
                   return;
                 }
               }
