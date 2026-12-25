@@ -5,6 +5,10 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.33.1 — 2026-12-25
+
+- **Fixed: in the macOS desktop app, dragging the top of the Bots panel did not move the window.** The top of every Bots page now moves it: the Bots title on the left, each page's header, the notices above it, and the header of the outputs and file pane on the right. Buttons, tabs, fields and menus there work as before. The team templates page has no fixed header; drag the narrow strip at its very top.
+
 ## 0.32.0 — 2026-12-22
 
 - **Expand a bot’s live thinking and execution steps in place.** While a bot is thinking or running tools, click its live status row in chat, a thread, or a task’s page to see this turn’s completed stages, active or parallel tool calls, and each step’s duration updating live—without opening the Harness conversation. Only the latest 100 observable steps of the current turn are kept in memory and cleared when the turn ends, the task stops, or you switch sessions; tool summaries strip keys and tokens, and tool outputs and raw internal reasoning are never shown.

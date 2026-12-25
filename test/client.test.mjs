@@ -1872,6 +1872,42 @@ async function mountPanel(options) {
   return { hooks, posts, panel, get tree() { return tree; }, rerender };
 }
 
+test('the window can be moved by the top of every view; menus and dividers over it stay clickable', async () => {
+  // Harness on macOS drags the window by the rows marked `data-window-drag`, and by nothing else.
+  const v = await mountPanel();
+  const rows = (tree) => findAll(tree, (n) => n.props['data-window-drag']);
+  const main = () => findAll(v.tree, (n) => n.props.className === 'dshb-preview-main')[0];
+  assert.ok(rows(v.tree).some((n) => n.props['data-dsh-bots-rail-head']));
+  assert.ok(rows(v.tree).some((n) => n.props['data-dsh-bots-notices']));
+  // The strip comes before the notices and the page: where they overlap, what those exclude wins.
+  const [column] = findAll(v.tree, (n) => n.props.style?.container === 'dshb-content / inline-size');
+  assert.ok(column.children[0].props['data-dsh-bots-drag-strip']);
+  const header = () => rows(main());
+  assert.equal(header().length, 1, 'bot');
+  for (const [entry, title] of [['needs-entry', /Requests/], ['tasks-entry', /Tasks/], ['activity', /Activity/], ['usage-entry', /Usage/], ['memory-entry', /memory/i], ['apps-entry', /Apps/]]) {
+    click(v.tree, `data-dsh-bots-${entry}`);
+    await v.rerender();
+    assert.equal(header().length, 1, entry);
+    assert.match(collect(header()[0]).join(' '), title, entry);
+  }
+  for (const [entry, row, id] of [['needs-entry', 'data-dsh-bots-need', 'nwaiting1'], ['tasks-entry', 'data-dsh-bots-task', 'tquestion']]) {
+    click(v.tree, `data-dsh-bots-${entry}`);
+    await v.rerender();
+    click(v.tree, row, id);
+    await v.rerender();
+    assert.deepEqual(header().map((n) => n.type), ['header'], id);
+  }
+  // The gallery scrolls under its own title, so only the strip moves the window there.
+  click(v.tree, 'data-dsh-bots-teams-entry');
+  await v.rerender();
+  assert.deepEqual(header(), []);
+  click(v.tree, 'data-dsh-bots-new');
+  await v.rerender();
+  const [menu] = findAll(v.tree, (n) => n.props.role === 'menu');
+  assert.equal(menu.props['data-window-drag-exclude'], true);
+  v.hooks.runCleanups();
+});
+
 test('teams: an (almost) empty roster shows the hero with team cards; details show skill chips and timing', async () => {
   await withRoster([BOTS[0]], async () => {
     const v = await mountPanel();
@@ -7732,9 +7768,9 @@ test('threads: a Host that runs another Bots than this page says to restart Harn
   const stale = await threadsChat({ state: { botsVersion: '0.9.0' } });
   const [banner] = findAll(stale.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined);
   assert.equal(banner?.props['data-dsh-bots-version-stale'], '0.9.0');
-  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.32\.0\. Quit and reopen Harness/);
+  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.33\.1\. Quit and reopen Harness/);
   stale.hooks.runCleanups();
-  for (const state of [{ botsVersion: '0.32.0' }, { version: 7 }, {}]) {
+  for (const state of [{ botsVersion: '0.33.1' }, { version: 7 }, {}]) {
     const v = await threadsChat({ state });
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined).length, 0, JSON.stringify(state));
     v.hooks.runCleanups();

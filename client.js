@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     const NS = 'bots';
     const PANEL_ID = 'bots';
     /** The Bots this page is (package.json): the Host says which one it runs, and a stale Host is pointed out. */
-    const BOTS_VERSION = '0.32.0';
+    const BOTS_VERSION = '0.33.1';
     /** The version and GitHub link at the foot of the rail, from the shared update block once apply(ctx) has run. */
     let About = null;
     /** What the page can ask of Harness for a file card (`canPreview`, `previewFile`), once apply(ctx) has run. */
@@ -1348,6 +1348,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       });
     }
 
+    /**
+     * Moving the window (Harness on macOS has no title bar): each row at the window's top edge marks itself
+     * `data-window-drag`, and Harness makes its box a drag region, less the buttons, links and fields in it.
+     * Later elements win where boxes overlap, so what can lie over such a row (menus, the floating task card,
+     * the panes' dividers) carries `data-window-drag-exclude`; modals are under <body>, which Harness excludes.
+     * Both marks do nothing in a browser or on Windows.
+     *
+     * This strip is the row of a page without a fixed header (the teams gallery, one still loading). It lies
+     * over the top padding of whatever comes first and takes no room.
+     */
+    const DragStrip = () => h('div', { 'data-dsh-bots-drag-strip': true, 'data-window-drag': true, 'aria-hidden': true, style: { flex: 'none', height: 18, marginBottom: -18, pointerEvents: 'none' } });
+
     /** A small popover menu anchored at its parent's corner. */
     function Menu({ items, onClose, align = 'right' }) {
       const ref = useRef(null);
@@ -1371,6 +1383,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         {
           ref,
           role: 'menu',
+          'data-window-drag-exclude': true,
           className: 'dshb-fade',
           style: { position: 'absolute', top: 'calc(100% + 6px)', [align]: 0, zIndex: 20, minWidth: 180, padding: 4, borderRadius: 10, background: C.layer3, border: `1px solid ${C.border}`, boxShadow: '0 10px 30px rgba(0,0,0,.28)' },
         },
@@ -1658,7 +1671,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }, [wide]);
       return h('aside', { ...props, id: `dshb-${kind}-pane`, ref: setPane, style: { ...style, '--dshb-pane-width': wide ? `${width}px` : undefined } }, children,
         wide ? h('div', {
-          className: 'dshb-resizer', role: 'separator', tabIndex: 0, 'data-dsh-bots-resize': kind,
+          className: 'dshb-resizer', 'data-window-drag-exclude': true, role: 'separator', tabIndex: 0, 'data-dsh-bots-resize': kind,
           'aria-label': t(label), title: t(label), 'aria-orientation': 'vertical', 'aria-controls': `dshb-${kind}-pane`,
           'aria-valuemin': min, 'aria-valuemax': max, 'aria-valuenow': width, 'aria-valuetext': `${width} px`,
           onKeyDown: (e) => {
@@ -1942,7 +1955,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           // reopen / New Session controls sit over the panel's top-left corner, and the frame publishes
           // --dsh-frame-leading-clearance (160px on macOS) while they do. The rail is too narrow to make room
           // beside them, so its head moves down below their 11–39px band; 0 when nothing is there.
-          { 'data-dsh-bots-rail-head': true, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '14px 14px 10px', paddingTop: 'calc(14px + min(var(--dsh-frame-leading-clearance, 0px), 32px))' } },
+          { 'data-dsh-bots-rail-head': true, 'data-window-drag': true, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '14px 14px 10px', paddingTop: 'calc(14px + min(var(--dsh-frame-leading-clearance, 0px), 32px))' } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15 } }, h(BotsGlyph, { size: 18, active: true }), t('title')),
           h(
             'div',
@@ -4454,7 +4467,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}` } },
+          { 'data-window-drag': true, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}` } },
           h('span', { style: { width: 44, height: 44, borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: C.layer2, color: C.label } }, Icon.activity(20)),
           h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 700, fontSize: 17 } }, t('activity')), h('div', { style: { fontSize: SMALL, color: C.muted } }, t('activitySub'))),
           h(
@@ -5578,7 +5591,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { 'data-dsh-bots-tasks': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}` } },
+          { 'data-window-drag': true, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}` } },
           h('span', { style: { width: 44, height: 44, borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: C.layer2, color: C.label } }, Icon.tasks(20)),
           h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 700, fontSize: 17 } }, t('tasks')), h('div', { style: { fontSize: SMALL, color: C.muted } }, t('tasksSub'))),
           h(
@@ -6661,7 +6674,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { 'data-dsh-bots-needs': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}`, flexWrap: 'wrap' } },
+          { 'data-window-drag': true, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}`, flexWrap: 'wrap' } },
           h('span', { style: { width: 44, height: 44, borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: C.layer2, color: C.label, flex: 'none' } }, Icon.target(20)),
           h('div', { style: { flex: '1 1 220px', minWidth: 0 } }, h('div', { style: { fontWeight: 700, fontSize: 17 } }, t('needs')), h('div', { style: { fontSize: SMALL, color: C.muted } }, t('needsSub'))),
           h(
@@ -6857,7 +6870,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { ref: detail, 'data-dsh-bots-need-detail': v.id, 'data-status': v.status, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'header',
-          { className: 'dshb-need-head' },
+          { className: 'dshb-need-head', 'data-window-drag': true },
           h('div', null, back),
           h(
             'div',
@@ -7521,7 +7534,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { 'data-dsh-bots-ticket': id, 'data-stage': stage, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'header',
-          { style: { padding: '14px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 8 } },
+          { style: { padding: '14px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 8 }, 'data-window-drag': true },
           h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } }, back, outputs.button(t)),
           h(
             'div',
@@ -8650,7 +8663,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       if (view) return h(ArtifactView, { ...props, grant: view.token,
         page: { ...page, origin: view.origin, url: view.origin + '/p/' + page.id } });
       return h(ResizablePane, { kind: 'preview', t, className: 'dshb-preview' },
-        h('div', { className: 'dshb-preview-head' }, h('b', { style: { flex: 1 } }, page.title),
+        h('div', { className: 'dshb-preview-head', 'data-window-drag': true }, h('b', { style: { flex: 1 } }, page.title),
           h(Btn, { kind: 'ghost', title: t('close'), icon: Icon.close(), onClick: onClose })),
         h('div', { className: 'dshb-results-empty', role: 'status' }, t(view === null ? 'oaLocalFail' : 'loading'),
           view === null ? h(Btn, { onClick: () => setRetry((n) => n + 1) }, t('refresh')) : null));
@@ -8743,7 +8756,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         if (composer.current(null, prompt)) notify(t('wsAdded'));
       };
       return h(ResizablePane, { kind: 'preview', t, className: 'dshb-preview', 'aria-label': t('oaPage'), 'data-dsh-bots-artifact-pane': current.id },
-        h('div', { className: 'dshb-preview-head' },
+        h('div', { className: 'dshb-preview-head', 'data-window-drag': true },
           h('button', { type: 'button', className: 'dshb-dfile-act', 'aria-label': t('wsTitle'), onClick: onBack }, Icon.back(16)),
           h('div', { style: { flex: 1, minWidth: 0 } },
             h('div', { className: 'dshb-dfile-name', style: { color: C.primary } }, current.title),
@@ -8906,7 +8919,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       ];
       const file = path ? baseName(path) : t('wsTitle');
       return h(ResizablePane, { kind: 'preview', t, className: 'dshb-preview', 'data-dsh-bots-preview-pane': file, 'aria-label': file },
-        h('div', { className: 'dshb-preview-head' },
+        h('div', { className: 'dshb-preview-head', 'data-window-drag': true },
           path ? h('button', { type: 'button', className: 'dshb-dfile-act', title: t('wsTitle'), 'aria-label': t('wsTitle'), 'data-dsh-bots-results-back': true,
             onClick: () => onSelect({ ...preview, path: '', onGone: undefined }) }, Icon.back(16)) : Icon.layers(18),
           h('div', { style: { flex: 1, minWidth: 0 } },
@@ -11256,7 +11269,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { 'data-dsh-bots-apps-view': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'header',
-          { style: { padding: '18px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 2 } },
+          { 'data-window-drag': true, style: { padding: '18px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 2 } },
           h('span', { style: { fontWeight: 700, fontSize: 19 } }, t('navApps')),
           h('span', { style: { fontSize: SMALL, color: C.muted } }, t('appsSub')),
         ),
@@ -12003,7 +12016,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       else if (tab === 'memory') body = h(MemoryTab, { key: bot.id, t, bot, env, toast, onSettings });
       const renderHeader = (chatActions) => h(
           'header',
-          { className: 'dshb-detail-header', style: { borderBottom: `1px solid ${C.border1}` } },
+          { className: 'dshb-detail-header', 'data-window-drag': true, style: { borderBottom: `1px solid ${C.border1}` } },
           h(
             'div',
             { className: 'dshb-detail-heading' },
@@ -12374,7 +12387,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { 'data-dsh-bots-usage': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'header',
-          { style: { padding: '18px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
+          { 'data-window-drag': true, style: { padding: '18px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 200 } }, h('span', { style: { fontWeight: 700, fontSize: 19 } }, t('usage')), h('span', { style: { fontSize: SMALL, color: C.muted } }, t('usageSub'))),
           h(Seg, { attr: 'data-dsh-bots-range', value: range, onChange: setRange, items: ['today', '7d', '30d', '90d', 'all'].map((id) => ({ id, label: t(`range_${id}`) })) }),
           h('select', { className: 'dshb-input', 'data-dsh-bots-usage-bot': true, value: bot, onChange: (e) => setBot(e.target.value), style: { width: 160, height: 30, fontSize: SMALL } }, h('option', { value: '' }, t('allBots')), bots.map((b) => h('option', { key: b.id, value: b.id }, b.name || `@${b.handle}`))),
@@ -12797,7 +12810,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { 'data-dsh-bots-team-memory': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'header',
-          { style: { padding: '18px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
+          { 'data-window-drag': true, style: { padding: '18px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
           h(
             'div',
             { style: { display: 'flex', flexDirection: 'column', gap: 2, flex: 1, minWidth: 220 } },
@@ -14639,44 +14652,49 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         h(
           'div',
           { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0, container: 'dshb-content / inline-size' } },
-          hostVersion(s.state) && hostVersion(s.state) !== BOTS_VERSION ? h(VersionBanner, { t, server: hostVersion(s.state) }) : null,
-          !noticeGone && routerNotice.pending(s.state)
-            ? h(RouterNoticeBanner, {
-                t,
-                onOpenDispatcher: primaryId ? () => openBotTab(primaryId, 'profile') : null,
-                onDismiss: () => {
-                  setNoticeGone(true);
-                  void Promise.resolve(routerNotice.dismiss()).then(() => refreshState());
-                },
-              })
-            : null,
-          (() => {
-            const offer = (Array.isArray(s.state?.leadOffers) ? s.state.leadOffers : []).find((o) => o?.team && o.lead && !offersGone.includes(o.team));
-            return offer
-              ? h(LeadOfferBanner, {
-                  key: `offer-${offer.team}`,
+          h(DragStrip),
+          h(
+            'div',
+            { 'data-dsh-bots-notices': true, 'data-window-drag': true, style: { flex: 'none', display: 'flex', flexDirection: 'column' } },
+            hostVersion(s.state) && hostVersion(s.state) !== BOTS_VERSION ? h(VersionBanner, { t, server: hostVersion(s.state) }) : null,
+            !noticeGone && routerNotice.pending(s.state)
+              ? h(RouterNoticeBanner, {
                   t,
-                  offer,
+                  onOpenDispatcher: primaryId ? () => openBotTab(primaryId, 'profile') : null,
+                  onDismiss: () => {
+                    setNoticeGone(true);
+                    void Promise.resolve(routerNotice.dismiss()).then(() => refreshState());
+                  },
+                })
+              : null,
+            (() => {
+              const offer = (Array.isArray(s.state?.leadOffers) ? s.state.leadOffers : []).find((o) => o?.team && o.lead && !offersGone.includes(o.team));
+              return offer
+                ? h(LeadOfferBanner, {
+                    key: `offer-${offer.team}`,
+                    t,
+                    offer,
+                    onDone: () => {
+                      setOffersGone((g) => [...g, offer.team]);
+                      void refreshState();
+                    },
+                    toast: showToast,
+                  })
+                : null;
+            })(),
+            !leadsGone && (s.state?.oldLeads ?? []).length
+              ? h(OldLeadsBanner, {
+                  t,
+                  leads: s.state.oldLeads,
+                  desk: bots.find((b) => b.id === primaryId) ?? null,
                   onDone: () => {
-                    setOffersGone((g) => [...g, offer.team]);
+                    setLeadsGone(true);
                     void refreshState();
                   },
                   toast: showToast,
                 })
-              : null;
-          })(),
-          !leadsGone && (s.state?.oldLeads ?? []).length
-            ? h(OldLeadsBanner, {
-                t,
-                leads: s.state.oldLeads,
-                desk: bots.find((b) => b.id === primaryId) ?? null,
-                onDone: () => {
-                  setLeadsGone(true);
-                  void refreshState();
-                },
-                toast: showToast,
-              })
-            : null,
+              : null,
+          ),
           h('div', { className: 'dshb-preview-layout' },
             h('div', { className: 'dshb-preview-main' }, main),
             preview?.page ? ((preview.page.local ? s.state?.localArtifacts : oaaOrigin(preview.page.url)) ? h(preview.page.local ? LocalArtifact : ArtifactView, {
