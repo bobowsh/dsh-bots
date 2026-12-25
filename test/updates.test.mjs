@@ -216,6 +216,8 @@ test('each plugin asks once about itself when it loads, and opening its view wit
   assert.match(textOf(bar), /bots中 有新版本 0\.18\.0/);
   assert.match(textOf(bar), /0\.17\.2 → 0\.18\.0 · 2026-11-25 发布/);
   assert.equal(textOf(action(bar, 'update')), '更新');
+  // It is the top row while it shows, so the macOS window moves by it.
+  assert.equal(bar.props['data-window-drag'], true);
   // The bar sits above the plugin's own view, which keeps its props.
   const frame = bots.frame();
   assert.equal(frame.props['data-kadaliao-update-frame'], '@kadaliao/dsh-bots');

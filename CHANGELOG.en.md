@@ -5,6 +5,10 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.33.2 — 2026-12-25
+
+- **Fixed: the bar at the top of the panel that says a new version is out did not move the window.** 0.33.1 made the top of every page move it and missed this bar; now it does too, and its buttons work as before.
+
 ## 0.33.1 — 2026-12-25
 
 - **Fixed: in the macOS desktop app, dragging the top of the Bots panel did not move the window.** The top of every Bots page now moves it: the Bots title on the left, each page's header, the notices above it, and the header of the outputs and file pane on the right. Buttons, tabs, fields and menus there work as before. The team templates page has no fixed header; drag the narrow strip at its very top.
