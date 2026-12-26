@@ -400,6 +400,7 @@ window.__ModuleLoader__.load({
         .then(() => getJson('catalog'))
         .then((c) => {
           store.catalog = c && typeof c === 'object' ? c : store.catalog;
+          store.catalogAt = Date.now();
           if (!c) store.catalogP = null;
           notify();
           return store.catalog;
@@ -409,6 +410,26 @@ window.__ModuleLoader__.load({
           return store.catalog;
         });
       return store.catalogP;
+    }
+    /** Read the catalog again unless it was read this recently (issue #132). */
+    function refreshCatalog(minAgeMs = 0) {
+      if (store.catalogAt && Date.now() - store.catalogAt < minAgeMs) return store.catalogP;
+      return loadCatalog(true);
+    }
+    /**
+     * The Host events Harness's own model picker refreshes on. Bots has to follow the same ones: a
+     * provider or model added or removed while the panel stays open must show up (or go) here too,
+     * not only after a reload (issue #132).
+     */
+    const CATALOG_EVENTS = ['llm/adapters-updated', 'llm/models-updated', 'settings/document-updated', 'credentials/record-updated', 'credentials/reference-updated'];
+    let catalogRefreshTimer = null;
+    /** One reload after a burst of host changes. */
+    function refreshCatalogSoon() {
+      if (catalogRefreshTimer !== null) return;
+      catalogRefreshTimer = setTimeout(() => {
+        catalogRefreshTimer = null;
+        void loadCatalog(true);
+      }, 250);
     }
     function useCatalog() {
       const s = useStore();
@@ -9533,6 +9554,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The dispatcher's mode is a team setting; the panel re-renders this tab once it loads.
       useEffect(() => {
         void loadOnce('settings', 'settings');
+      }, []);
+      // Issue #132: opening a bot's settings reads Harness's model catalog now, not the list a
+      // long-open page cached when it first loaded.
+      useEffect(() => {
+        void refreshCatalog(2000);
       }, []);
       const [draft, setDraft] = useState(() => profileOf(bot));
       const [busy, setBusy] = useState(false);
@@ -19813,7 +19839,26 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ctx.inject?.(['remote', 'remote.workspaceFiles'], (scope) => scope.effect(() => {
           const files = scope.remote?.workspaceFiles;
           if (typeof files?.readBytes === 'function') workspaceFiles = files;
-          return () => { workspaceFiles = null; };
+          // Issue #132: follow Harness's own model catalog while the panel stays open. Older hosts
+          // have no such events; the next open of a bot's settings still re-reads the catalog.
+          const offs = [];
+          const remote = scope.remote;
+          if (typeof remote?.$on === 'function') {
+            for (const event of CATALOG_EVENTS) {
+              try {
+                const off = remote.$on(event, refreshCatalogSoon);
+                if (typeof off === 'function') offs.push(off);
+              } catch {
+                // The event does not exist in this Harness.
+              }
+            }
+          }
+          return () => {
+            workspaceFiles = null;
+            for (const off of offs) {
+              try { off(); } catch { /* the connection is gone already */ }
+            }
+          };
         }));
         const env = {
           // The Client Session Controller (the task page's embedded view retains its Session here).
