@@ -49,6 +49,7 @@ import { maskedApp, scanExternalMcp } from './lib/mcp-import.mjs';
 import { createUnfurler } from './lib/unfurl.mjs';
 import { apiBaseOf, repoParts, reposOf } from './lib/channels/github.mjs';
 import { createPrSource, sameIssue } from './lib/prs.mjs';
+import { createGithubAuth } from './lib/github-auth.mjs';
 import { createPrApprovals } from './lib/pr-approvals.mjs';
 import { isLogoName, withLogo } from './lib/logos.mjs';
 import { SECRET_MASK, CHANNEL_LABELS, channelEntry, channelIssue, createChannels, credentialsOf, threadNote, turnFailedText } from './lib/channels.mjs';
@@ -467,33 +468,29 @@ export function apply(ctx, config, deps = {}) {
   const workdir = typeof cfg.workdir === 'string' && cfg.workdir.trim() ? cfg.workdir.trim() : join(homeDir(), 'bots', 'workspace');
   // What work belongs to (Bots 0.12): a request filed under a project is numbered there, and its tasks work in its folder.
   const projects = createProjects(dir, { now: nowMs, home });
-  // Pull requests of a project's repo, read from the configured GitHub Issues app (issue #69). The source
-  // caches each repo for a minute, so the panel polling at its usual rate costs at most one API call a minute.
+  // Pull requests of a project's repo (issue #69), read with the server's own GitHub login (issue #173):
+  // GITHUB_TOKEN / GH_TOKEN or the gh CLI login, never an app from apps.json. The source caches each repo
+  // for a minute, so the panel polling at its usual rate costs at most one API call a minute.
   const prSource = createPrSource({ now: nowMs, ...(deps.fetch ? { fetchImpl: deps.fetch } : {}) });
+  const githubAuth = deps.githubAuth ?? createGithubAuth({ env: deps.env ?? process.env });
   // Issue #69 rewrite: the dispatcher's approvals decide which PRs show as 待审核 and may be merged from a need.
   const prApprovals = createPrApprovals(dir, { now: nowMs });
   /**
-   * The GitHub token and server to read a project's PRs with. A token belongs to exactly one GitHub server, so we
-   * only ever use a `github-issues` app that watches this exact repo: its token and its server's API base stay bound
-   * together. Never fall back to an arbitrary app's token — that could send it to the project repo's (possibly
-   * different, even hostile) host. `null` means "not connected", reported plainly rather than as an empty success.
+   * The GitHub login to read a project's PRs with: only the project's own `repo` decides the host and API base.
+   * Credentials come from the server environment (`GITHUB_TOKEN`/`GH_TOKEN`, github.com only) or the gh CLI
+   * login for that host — no `github-issues` app, token or repos whitelist is consulted. A credential problem
+   * comes back as `{ ok: false, reason, message }`, reported plainly rather than as an empty success.
    */
-  function githubSourceFor(project) {
+  async function githubSourceFor(project) {
     const repo = String(project?.repo ?? '').trim();
-    if (!repo) return null;
-    const watching = repo.toLowerCase();
-    const apps = library.list().filter((a) => a.template === 'github-issues' && a.enabled !== false);
-    const app = apps.find((a) => String(a.values?.token ?? '').trim() && reposOf(a.values?.repos).some((r) => r.toLowerCase() === watching));
-    if (!app) return null;
-    const token = String(app.values.token).trim();
-    // The API base comes from the repo the app watches, i.e. the same server this token authenticates against.
-    const { host } = repoParts(watching);
-    return { repo, token, apiBase: apiBaseOf(host) };
+    if (!repo) return { ok: false, reason: 'no-repo', message: 'the project has no repository' };
+    return githubAuth.resolve(repo);
   }
   /** The PR view for one project: `{ items, approved, pending }`, or `reason` when it cannot be read. */
   async function projectPrs(project) {
-    const source = githubSourceFor(project);
-    if (!source) return { items: [], approved: 0, pending: 0, reason: project?.repo ? 'no-token' : 'no-repo' };
+    const auth = await githubSourceFor(project);
+    if (!auth?.ok) return { items: [], approved: 0, pending: 0, reason: auth?.reason ?? 'no-repo', ...(auth?.message ? { message: auth.message } : {}) };
+    const source = auth.source;
     const answer = await prSource.view(source);
     const items = answer.items.map((r) => ({ ...r, atlasApproved: prApprovals.has(source.repo, r.number) }));
     const approved = items.filter((r) => r.review === 'approved').length;
@@ -7073,7 +7070,7 @@ export function apply(ctx, config, deps = {}) {
       parameters: {
         pr: { type: 'number', required: true, description: 'The PR number.' },
         need: { type: 'string', description: 'The need card (id or OPC-12) whose linked issue this PR closes; its project repo is used.' },
-        repo: { type: 'string', description: 'owner/repo (or host/owner/repo) when no need is given. Must be a repo of a configured project watched by a github-issues app.' },
+        repo: { type: 'string', description: 'owner/repo (or host/owner/repo) when no need is given. The server needs GitHub credentials for its host: GITHUB_TOKEN/GH_TOKEN or a gh CLI login.' },
       },
       output: { schema: anyValue, render: (_a, v) => text(v.text), presentationMeta: (_a, v) => lossless({ approval: v.approval }) },
       execute: async (args, exec) => {
@@ -7090,8 +7087,9 @@ export function apply(ctx, config, deps = {}) {
           repo = p.repo;
         }
         if (!repo) throw new Error('give `need` or `repo`');
-        // Never record an approval for a repo we cannot read with a token bound to its own server.
-        if (!githubSourceFor({ repo })) throw new Error('no github-issues app watches this repo');
+        // Never record an approval for a repo the server has no GitHub credential for.
+        const auth = await githubSourceFor({ repo });
+        if (!auth?.ok) throw new Error(`cannot approve PR of ${repo}: ${auth?.message ?? 'no GitHub credentials on the server'}`);
         const number = Number(args.pr);
         const rec = prApprovals.approve({ repo, number, by: sender?.id ?? '' });
         return { ok: true, text: `PR #${rec.number} of ${rec.repo} is 待审核: the person can press 通过审核 on its need.`, approval: rec };
@@ -9011,8 +9009,9 @@ export function apply(ctx, config, deps = {}) {
         // A card filed before projects were numbered can still name its repo in its issue link.
         const p = projects.get(String(n.projectId ?? body?.project ?? ''))
           ?? projects.list().find((x) => x.repo && issueRefs.some((r) => String(r).toLowerCase().startsWith(`${x.repo.toLowerCase()}#`)));
-        const source = githubSourceFor(p);
-        if (!source) throw new Error(p?.repo ? 'no-token' : 'no-repo');
+        const auth = await githubSourceFor(p);
+        if (!auth?.ok) throw new Error(auth?.message ?? 'no-repo');
+        const source = auth.source;
         const number = Number(body?.pr);
         if (!Number.isInteger(number) || number <= 0) throw new Error('bad PR number');
         if (!prApprovals.has(source.repo, number)) throw new Error('PR is not approved by the dispatcher yet');

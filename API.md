@@ -1248,11 +1248,16 @@ initials of a Chinese name (`内容工作室` → `NRGZS`), the first three lett
 
 The panel's project detail (issue #69) lists the cards filed under it and, on each card, marks the pull request that
 closes the card's linked GitHub issue. There is no PR tab: review and merge happen on the need itself. The PRs are read
-through the token of a `github-issues` app that watches the project's repo (github.com or a GitHub Enterprise server),
-at most 40 open PRs, cached for a minute. A PR's GitHub review is **已审批** (approved) when its latest non-comment
+with the server's own GitHub login (issue #173), independent of any app in `apps.json`: `GITHUB_TOKEN` or `GH_TOKEN`
+from the server environment (github.com only), otherwise the `gh` CLI login for the project repo's host
+(`gh auth token --hostname <host>`; gh is looked up on `PATH` and in the usual install folders such as
+`C:\Program Files\GitHub CLI\gh.exe`, since the DSH host started by LinkBots may not have gh on `PATH`). The project's
+own `repo` decides the host and API base; no `github-issues` app, app token or app `repos` whitelist is consulted. An
+env token is never sent to a non-github.com host. At most 40 open PRs, cached for a minute. A PR's GitHub review is **已审批** (approved) when its latest non-comment
 review from each person has an approval and no outstanding change request; that is a different thing from **待审核**
 below, which is the dispatcher's own approval recorded locally. One PR's reviews failing leaves it pending without
-hiding the others, and a missing repo or token is reported as a `reason`, not an empty success.
+hiding the others, and a missing repo or credential is reported as a `reason` plus an actionable `message`, not an
+empty success.
 
 ```
 PrRow = { number, title, url, author, branch, draft, merged,
@@ -1263,18 +1268,19 @@ PrRow = { number, title, url, author, branch, draft, merged,
 
 | Method | Path | Body | Answer |
 |---|---|---|---|
-| GET | `prs` | `?project=<project id>` | `{ items: PrRow[], approved, pending }` for that project's repo; `pending` counts the dispatcher-approved PRs (待审核). `{}` with `reason: 'no-project' \| 'no-repo' \| 'no-token'`, or `error` when GitHub cannot be read |
-| GET | `prs/pending` | – | `{ pending, approved, byProject: { [projectId]: { pending, approved } } }`: the 待审核 PR count across every project with a repo and a configured token (used by the 项目 rail tile, and `byProject` by each project list row, issue #108) |
-| POST | `prs/merge` | `{ need, pr }` | The need's 通过审核: only after the dispatcher's approval, the server re-reads the open PR, checks it closes an issue linked to that need, then merges it (GitHub closes the issue), marks the need done and clears the approval. `{ ok, merged, issue, need }`. Refuses with `no such need`, `no-token`, `no-repo`, `bad PR number`, `PR is not approved by the dispatcher yet`, `PR does not close the issue linked to this need`, or `PR is not open`. The GitHub token never leaves the server. |
+| GET | `prs` | `?project=<project id>` | `{ items: PrRow[], approved, pending }` for that project's repo; `pending` counts the dispatcher-approved PRs (待审核). When it cannot be read: `{ items: [], approved: 0, pending: 0, reason, message? }` with `reason: 'no-project' \| 'no-repo' \| 'gh-missing' \| 'no-token' \| 'gh-failed'` (`message` is an actionable hint, e.g. run `gh auth login` or set `GITHUB_TOKEN`/`GH_TOKEN`), or `error` when GitHub answers with an error (e.g. 403 and the permission the token lacks) |
+| GET | `prs/pending` | – | `{ pending, approved, byProject: { [projectId]: { pending, approved } } }`: the 待审核 PR count across every project with a repo and a server GitHub credential (used by the 项目 rail tile, and `byProject` by each project list row, issue #108). A credential problem counts as zero rather than failing the poll |
+| POST | `prs/merge` | `{ need, pr }` | The need's 通过审核: only after the dispatcher's approval, the server re-reads the open PR, checks it closes an issue linked to that need, then merges it (GitHub closes the issue), marks the need done and clears the approval. `{ ok, merged, issue, need }`. Refuses with `no such need`, `the need has no linked GitHub issue`, a credential error (`GitHub CLI (gh) was not found on this server…`, `Not logged in to GitHub for <host>…`, or the `gh` failure detail), `bad PR number`, `PR is not approved by the dispatcher yet`, `PR does not close the issue linked to this need`, or `PR is not open`. The GitHub token never leaves the server. |
 
 The dispatcher approves a PR with the `bot_pr_approve` tool (`{ pr, need? , repo? }`, one of `need`/`repo` required, only
 from its own conversation). The approval is kept in `pr-approvals.json` under DSH home, survives a restart and can be
 redone with a later time. Only approved PRs show the 待审核 flag and the 通过审核 button on their need.
 
-Merging a PR is the one GitHub write the `github-issues` token does that needs more than Issues: read and write:
-`PUT repos/<repo>/pulls/<n>/merge` needs the token's **Contents: read and write** repository permission. Without it GitHub
-answers 403 `Resource not accessible by personal access token` (its `x-accepted-github-permissions` header names
-`contents=write`); the route's `reason` then carries GitHub's message and that permission, e.g. `GitHub 403: Resource not
+Merging a PR is a GitHub write and needs more than read access. `GITHUB_TOKEN` / `GH_TOKEN` (or a fine-grained token)
+needs **Contents: read and write** for the repo; the `gh` CLI login (`repo` scope) normally has it, while a fine-grained
+`gh auth login --with-token` token needs it granted. `PUT repos/<repo>/pulls/<n>/merge` is that write. Without the
+permission GitHub answers 403 `Resource not accessible by personal access token` (its `x-accepted-github-permissions`
+header names `contents=write`); the refusal then carries GitHub's message and that permission, e.g. `GitHub 403: Resource not
 accessible by personal access token — the GitHub token needs Contents: read and write (Repository permissions in the
 fine-grained token)`. A refused merge changes nothing: the need stays open and the approval stays set, so the button
 works once the permission is added.

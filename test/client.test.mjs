@@ -553,6 +553,8 @@ function mockFetch(posts = []) {
     if (path.startsWith('/__dsh_bots/prs')) {
       const q = new URL(path, 'http://x').searchParams;
       if (q.get('project') !== 'pjopc00001') return { ok: true, json: async () => ({ items: [], approved: 0, pending: 0, reason: 'no-project' }) };
+      // Issue #173: a server reason/message or GitHub error explaining why the PR list cannot be read.
+      if (STATE.prsUnavailable) return { ok: true, json: async () => ({ items: [], approved: 0, pending: 0, ...STATE.prsUnavailable }) };
       const items = STATE.prs ?? PRS;
       return { ok: true, json: async () => ({ items, approved: items.filter((r) => r.review === 'approved').length, pending: items.filter((r) => r.review !== 'approved').length }) };
     }
@@ -8497,6 +8499,33 @@ test('need detail: a PR awaiting the dispatcher’s review has no 通过审核 b
     await v.rerender();
     const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'ntodo0001')[0];
     assert.equal(findAll(detail, (n) => n.props['data-dsh-bots-need-approve']).length, 0);
+    v.hooks.runCleanups();
+  });
+});
+
+test('need detail and projects view: a PR list that cannot be read says why instead of silently showing nothing (#173)', async () => {
+  await withTaskState({ state: { needRows: [{ ...NEEDS[1], links: [{ kind: 'github', ref: 'acme/site#41' }] }], prsUnavailable: { reason: 'no-token', message: 'Not logged in to GitHub for github.com: run "gh auth login" on the server or set GITHUB_TOKEN / GH_TOKEN.' } } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    const projectHint = findAll(v.tree, (n) => n.props['data-dsh-bots-project-pr-problem'])[0];
+    assert.ok(projectHint, 'the projects view shows the PR read problem');
+    assert.match(collect(projectHint).join(' '), /Pull requests cannot be read: Not logged in to GitHub for github\.com/);
+    click(v.tree, 'data-dsh-bots-project-need', 'nworking1');
+    await v.rerender(5);
+    const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1')[0];
+    const hint = findAll(detail, (n) => n.props['data-dsh-bots-need-pr-problem'] === 'nworking1')[0];
+    assert.ok(hint, 'the need detail shows the PR read problem');
+    assert.match(collect(hint).join(' '), /gh auth login/);
+    assert.equal(findAll(detail, (n) => n.props['data-dsh-bots-need-approve']).length, 0, 'no approve button without a readable approved PR');
+    v.hooks.runCleanups();
+  });
+  // A GitHub error (e.g. 403 lacking Contents: read and write) is shown too.
+  await withTaskState({ state: { needRows: [{ ...NEEDS[1], links: [{ kind: 'github', ref: 'acme/site#41' }] }], prsUnavailable: { error: 'GitHub 403: Resource not accessible by personal access token — the GitHub token needs Contents: read and write' } } }, async () => {
+    const v = await openView('data-dsh-bots-projects-entry');
+    click(v.tree, 'data-dsh-bots-project-need', 'nworking1');
+    await v.rerender(5);
+    const detail = findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'nworking1')[0];
+    const hint = findAll(detail, (n) => n.props['data-dsh-bots-need-pr-problem'] === 'nworking1')[0];
+    assert.match(collect(hint).join(' '), /GitHub 403: Resource not accessible by personal access token/);
     v.hooks.runCleanups();
   });
 });

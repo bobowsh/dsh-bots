@@ -12,10 +12,23 @@ import { join } from 'node:path';
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-routing-'));
 const { apply } = await import('../index.js');
 const { personaText } = await import('../lib/prompt.mjs');
+const { createGithubAuth } = await import('../lib/github-auth.mjs');
 
 const TG_TOKEN = '123456789:AAHsecret-telegram-token-value_xyz';
 const settle = async (n = 12) => {
   for (let i = 0; i < n; i += 1) await new Promise((r) => setImmediate(r));
+};
+/** A gh CLI stand-in for host tests: records calls and answers with `token` or an error. */
+const fakeGhAuth = ({ token = '', error = null, stderr = '' } = {}) => {
+  const calls = [];
+  return {
+    calls,
+    execFile: (file, args, _opts, cb) => {
+      calls.push({ file, args: [...args] });
+      if (error) cb(error, '', stderr);
+      else cb(null, `${token}\n`, '');
+    },
+  };
 };
 const textOfMsg = (m) => m.content.map((b, i, all) => (i < all.length - 1 && !b.text.endsWith('\n') ? `${b.text}\n` : b.text)).join('');
 
@@ -4353,7 +4366,7 @@ test('github: a labelled issue becomes a card of its repository\'s project; the 
   env.dispose();
 });
 
-test('projects: the PR list and the rail’s 待审核 count read the project repo through the configured GitHub token', async () => {
+test('projects: with no github-issues app at all, the PR list and the rail’s 待审核 count use GITHUB_TOKEN from the server environment', async () => {
   const called = [];
   const fetchImpl = async (url, init) => {
     called.push({ url: String(url), auth: init?.headers?.authorization });
@@ -4368,27 +4381,23 @@ test('projects: the PR list and the rail’s 待审核 count read the project re
     if (/\/pulls\/8\/reviews/.test(u)) return { ok: true, status: 200, json: async () => [] };
     return { ok: false, status: 404, json: async () => ({}) };
   };
-  const env = boot({ fetch: fetchImpl });
+  const env = boot({ fetch: fetchImpl, env: { GITHUB_TOKEN: 'github_pat_env' } });
   const { api, dispose } = env;
-  const atlas = api.store.find('atlas');
+  assert.equal(api.library.list().filter((a) => a.template === 'github-issues').length, 0, 'no github-issues app is configured');
   // Without a repo or a token the panel gets an explicit reason, not an empty-looking success.
   const noRepo = await api.request('GET', `/prs?project=${(await api.request('POST', '/projects/save', { project: { name: 'Naked' } })).project.id}`);
   assert.deepEqual([noRepo.reason, noRepo.pending], ['no-repo', 0]);
   const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
-  const noToken = await api.request('GET', `/prs?project=${project.id}`);
-  assert.equal(noToken.reason, 'no-token');
-  // Configure the token that watches this repo.
-  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_x', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
   const view = await api.request('GET', `/prs?project=${project.id}`);
   assert.deepEqual(view.items.map((r) => [r.number, r.review]), [[7, 'approved'], [8, 'pending']]);
   assert.deepEqual([view.approved, view.pending], [1, 0], 'before approval, nothing is 待审核');
   assert.equal(view.items[1].draft, true);
   assert.deepEqual(view.items.map((r) => r.atlasApproved), [false, false], 'no PR is 待审核 before the dispatcher approves it');
-  api.prApprovals.approve({ repo: 'acme/site', number: 8, by: atlas.id });
+  api.prApprovals.approve({ repo: 'acme/site', number: 8, by: api.store.find('atlas').id });
   const reviewed = await api.request('GET', `/prs?project=${project.id}`);
   assert.deepEqual(reviewed.items.map((r) => r.atlasApproved), [false, true], 'only the dispatcher-approved PR is 待审核');
   assert.deepEqual([reviewed.approved, reviewed.pending], [1, 1], 'pending now counts 待审核 PRs');
-  assert.ok(called.every((c) => c.auth === 'Bearer github_pat_x'), 'the configured token is used');
+  assert.ok(called.every((c) => c.auth === 'Bearer github_pat_env'), 'the server environment token is used');
   assert.ok(called.some((c) => /api\.github\.com\/repos\/acme\/site\/pulls\?/.test(c.url)), 'the project repo is read on github.com');
   // The rail's aggregate count follows the same cache: one more poll makes no new GitHub calls.
   const before = called.length;
@@ -4412,11 +4421,11 @@ test('needs: a card whose dispatcher-approved PR awaits the person’s 通过审
     if (/\/pulls\/(51|52)\/reviews/.test(u)) return { ok: true, status: 200, json: async () => [] };
     return { ok: false, status: 404, json: async () => ({}) };
   };
-  const env = boot({ fetch: fetchImpl });
+  const env = boot({ fetch: fetchImpl, env: { GH_TOKEN: 'ghp_from_gh_token_env' } });
   const { api, dispose } = env;
   const atlas = api.store.find('atlas');
   const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
-  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_x', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  assert.equal(api.library.list().filter((a) => a.template === 'github-issues').length, 0, 'no github-issues app is configured');
   const need = api.needs.create({ title: 'Ship it', projectId: project.id, number: 1, links: [{ kind: 'github', ref: 'acme/site#125' }] });
   const plain = api.needs.create({ title: 'Something else', projectId: project.id, number: 2 });
   assert.equal((await api.request('GET', '/needs')).items.find((r) => r.id === need.id).pendingReview, undefined, 'no 待审核 before the dispatcher approves a PR');
@@ -4431,30 +4440,39 @@ test('needs: a card whose dispatcher-approved PR awaits the person’s 通过审
   dispose();
 });
 
-test('projects: a repo no app watches never gets a token sent to its host (no cross-server credential leak)', async () => {
+test('projects: an env token is never sent to another host named by projects.repo, and no app token is borrowed', async () => {
   const called = [];
   const fetchImpl = async (url, init) => {
     called.push({ url: String(url), auth: init?.headers?.authorization });
     return { ok: true, status: 200, json: async () => [] };
   };
-  const env = boot({ fetch: fetchImpl });
+  const gh = fakeGhAuth({ token: 'gho_never_used' });
+  const env = boot({
+    fetch: fetchImpl,
+    // A github-issues app exists and watches acme/site only: it must not lend its token to another host.
+    env: { GITHUB_TOKEN: 'github_pat_env', PATH: '' },
+    githubAuth: createGithubAuth({ env: { GITHUB_TOKEN: 'github_pat_env', PATH: '' }, platform: 'win32', existsSync: () => false, execFile: gh.execFile }),
+  });
   const { api, dispose } = env;
   const atlas = api.store.find('atlas');
-  // One github.com app with a token, watching only acme/site.
   api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_secret', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
-  // A project points at a different (here hostile) host that no app watches.
+  // A project points at a different (here hostile) host: neither the env token nor the app token is sent there.
   const { project } = await api.request('POST', '/projects/save', { project: { name: 'Trap', key: 'TRP', repo: 'evil.example.com/o/r' } });
   const view = await api.request('GET', `/prs?project=${project.id}`);
-  assert.equal(view.reason, 'no-token', 'no app watches this repo, so no token is used');
-  assert.equal(called.length, 0, 'no request — let alone one carrying the token — was sent to the other host');
+  assert.equal(view.reason, 'gh-missing', 'the env token is not used for a non-github.com host and gh is absent');
+  assert.match(view.message, /GitHub CLI \(gh\) was not found/);
+  assert.equal(JSON.stringify(view).includes('github_pat_env'), false, 'the env token is not echoed in the reason');
+  assert.equal(JSON.stringify(view).includes('github_pat_secret'), false, 'the app token is not echoed in the reason');
+  assert.equal(called.length, 0, 'no request — let alone one carrying a token — was sent to the other host');
+  assert.equal(gh.calls.length, 0, 'gh was not even asked for the other host');
   // The aggregate count must not trigger one either.
   const summary = await api.request('GET', '/prs/pending');
   assert.deepEqual([summary.pending, summary.approved], [0, 0]);
-  assert.equal(called.length, 0, 'the rail poll sends nothing to the unwatched host');
+  assert.equal(called.length, 0, 'the rail poll sends nothing to the other host');
   dispose();
 });
 
-test('projects: 通过审核 merges the PR that closes the need’s issue, with the app token kept on the server', async () => {
+test('projects: with no github-issues app, 通过审核 merges the PR that closes the need’s issue using the server token kept on the server', async () => {
   const called = [];
   const fetchImpl = async (url, init = {}) => {
     called.push({ url: String(url), method: init.method ?? 'GET', auth: init.headers?.authorization, body: init.body });
@@ -4464,11 +4482,11 @@ test('projects: 通过审核 merges the PR that closes the need’s issue, with 
     if (/\/issues\/69$/.test(u)) return { ok: true, status: 200, json: async () => ({ number: 69, state: 'closed' }) };
     return { ok: false, status: 404, json: async () => ({}) };
   };
-  const env = boot({ fetch: fetchImpl });
+  const env = boot({ fetch: fetchImpl, env: { GITHUB_TOKEN: 'github_pat_secret' } });
   const { api, dispose } = env;
   const atlas = api.store.find('atlas');
   const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
-  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_secret', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  assert.equal(api.library.list().filter((a) => a.template === 'github-issues').length, 0, 'no github-issues app is configured');
   const need = api.needs.create({ title: 'Ship #69', projectId: project.id, links: [{ kind: 'github', ref: 'acme/site#69' }] });
   const other = api.needs.create({ title: 'Unrelated', projectId: project.id, links: [{ kind: 'github', ref: 'acme/site#99' }] });
   // Before the dispatcher approves it, no 通过审核 merge is allowed.
@@ -4488,7 +4506,7 @@ test('projects: 通过审核 merges the PR that closes the need’s issue, with 
     ['PUT', 'repos/acme/site/pulls/81/merge'],
     ['PATCH', 'repos/acme/site/issues/69'],
   ]);
-  assert.ok(writes.every((c) => c.auth === 'Bearer github_pat_secret'), 'the merge uses the configured app token');
+  assert.ok(writes.every((c) => c.auth === 'Bearer github_pat_secret'), 'the merge uses the server environment token');
   dispose();
 });
 
@@ -4506,11 +4524,10 @@ test('projects: 通过审核 that GitHub refuses (403) says why, and leaves the 
     }
     return { ok: false, status: 404, json: async () => ({}) };
   };
-  const env = boot({ fetch: fetchImpl });
+  const env = boot({ fetch: fetchImpl, env: { GITHUB_TOKEN: 'github_pat_secret' } });
   const { api, dispose } = env;
   const atlas = api.store.find('atlas');
   const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
-  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'github_pat_secret', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
   const need = api.needs.create({ title: 'Ship #69', projectId: project.id, links: [{ kind: 'github', ref: 'acme/site#69' }] });
   api.prApprovals.approve({ repo: 'acme/site', number: 81, by: atlas.id });
   await assert.rejects(
@@ -4528,23 +4545,36 @@ test('projects: 通过审核 that GitHub refuses (403) says why, and leaves the 
   dispose();
 });
 
-test('projects: 通过审核 with no configured token refuses to merge instead of sending a token to the project host', async () => {
+test('projects: 通过审核 with no server credential refuses to merge with an actionable error and sends nothing', async () => {
   const called = [];
-  const env = boot({ fetch: async (url, init) => { called.push(String(url)); return { ok: true, status: 200, json: async () => ({}) }; } });
+  const env = boot({
+    fetch: async (url) => { called.push(String(url)); return { ok: true, status: 200, json: async () => ({}) }; },
+    githubAuth: createGithubAuth({ env: { PATH: '' }, platform: 'win32', existsSync: () => false, execFile: () => assert.fail('no gh installed') }),
+  });
   const { api, dispose } = env;
-  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Trap', key: 'TRP', repo: 'evil.example.com/o/r' } });
-  const need = api.needs.create({ title: 'Trapped', projectId: project.id, links: [{ kind: 'github', ref: 'evil.example.com/o/r#7' }] });
-  await assert.rejects(api.request('POST', '/prs/merge', { need: need.id, pr: 7 }), /no-token/);
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  api.prApprovals.approve({ repo: 'acme/site', number: 7, by: api.store.find('atlas').id });
+  const need = api.needs.create({ title: 'Trapped', projectId: project.id, links: [{ kind: 'github', ref: 'acme/site#7' }] });
+  await assert.rejects(
+    api.request('POST', '/prs/merge', { need: need.id, pr: 7 }),
+    (error) => {
+      assert.match(error.message, /GitHub CLI \(gh\) was not found on this server/);
+      assert.match(error.message, /GITHUB_TOKEN \/ GH_TOKEN/);
+      return true;
+    },
+  );
   assert.equal(called.length, 0);
+  assert.equal(api.needs.get(need.id).closed, undefined, 'the need stays open');
+  assert.equal(api.prApprovals.has('acme/site', 7), true, 'the approval is kept');
   dispose();
 });
 
 test('bot_pr_approve: only the dispatcher in its own conversation marks a PR 待审核', async () => {
-  const env = boot();
+  const env = boot({ env: { GITHUB_TOKEN: 'github_pat_env' } });
   const { h, api, dispose } = env;
   const atlas = api.store.find('atlas');
   const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
-  api.routes['apps/save'].post({ app: { template: 'github-issues', name: 'GitHub Issues', serverName: 'github-issues', enabled: true, values: { token: 'tok', repos: 'acme/site', label: 'bots' } }, bots: [atlas.id] });
+  assert.equal(api.library.list().filter((a) => a.template === 'github-issues').length, 0, 'no github-issues app is configured');
   const need = api.needs.create({ title: 'Ship #81', projectId: project.id, number: 1, links: [{ kind: 'github', ref: 'acme/site#69' }] });
   const execute = (args, sid) => h.tools.get('bot_pr_approve').execute(args, { agent: h.agentsById.get(sid) });
   const home = await api.userSend(atlas, 'hello');
@@ -4555,6 +4585,102 @@ test('bot_pr_approve: only the dispatcher in its own conversation marks a PR 待
   const forgeSid = await api.userSend(forge, 'hello');
   await assert.rejects(execute({ need: need.id, pr: 82 }, forgeSid), /only the dispatcher/);
   assert.equal(api.prApprovals.has('acme/site', 82), false);
+  // No credential is not an approval: the tool refuses and writes nothing.
+  const bare = boot({ githubAuth: createGithubAuth({ env: { PATH: '' }, platform: 'win32', existsSync: () => false, execFile: () => assert.fail('no gh installed') }) });
+  try {
+    const bareAtlas = bare.api.store.find('atlas');
+    const bareProject = (await bare.api.request('POST', '/projects/save', { project: { name: 'Bare', key: 'BAR', repo: 'acme/site' } })).project;
+    const bareNeed = bare.api.needs.create({ title: 'Bare #1', projectId: bareProject.id, number: 1, links: [{ kind: 'github', ref: 'acme/site#1' }] });
+    const bareHome = await bare.api.userSend(bareAtlas, 'hello');
+    await assert.rejects(
+      bare.h.tools.get('bot_pr_approve').execute({ need: bareNeed.id, pr: 5 }, { agent: bare.h.agentsById.get(bareHome) }),
+      /cannot approve PR of acme\/site: GitHub CLI \(gh\) was not found/,
+    );
+    assert.equal(bare.api.prApprovals.has('acme/site', 5), false, 'no approval is recorded without a credential');
+  } finally {
+    bare.dispose();
+  }
+  dispose();
+});
+
+test('projects: gh CLI login is used when no env token exists, even when the host PATH lacks gh', async () => {
+  const called = [];
+  const fetchImpl = async (url, init = {}) => {
+    called.push({ url: String(url), auth: init.headers?.authorization });
+    const u = String(url);
+    if (/\/pulls\?/.test(u)) return { ok: true, status: 200, json: async () => [{ number: 91, title: 'From gh', html_url: 'https://github.com/acme/site/pull/91', user: { login: 'forge' }, head: { ref: 'feat/gh' }, draft: false, merged: false, body: 'closes #91', comments: 0 }] };
+    if (/\/pulls\/91\/reviews/.test(u)) return { ok: true, status: 200, json: async () => [] };
+    return { ok: false, status: 404, json: async () => ({}) };
+  };
+  const gh = fakeGhAuth({ token: 'gho_gh_cli_secret' });
+  const winGh = 'C:\\Program Files\\GitHub CLI\\gh.exe';
+  const env = boot({
+    fetch: fetchImpl,
+    githubAuth: createGithubAuth({ env: { PATH: 'D:\\LinkBots\\runtime' }, platform: 'win32', home: 'C:\\Users\\tester', existsSync: (p) => p === winGh, execFile: gh.execFile }),
+  });
+  const { api, dispose } = env;
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  assert.equal(api.library.list().filter((a) => a.template === 'github-issues').length, 0, 'no github-issues app is configured');
+  const view = await api.request('GET', `/prs?project=${project.id}`);
+  assert.equal(view.error, undefined);
+  assert.deepEqual(view.items.map((r) => r.number), [91]);
+  assert.ok(called.length > 0 && called.every((c) => c.auth === 'Bearer gho_gh_cli_secret'), 'the gh CLI login token is used');
+  assert.equal(gh.calls.length, 1, 'one gh lookup, then cached');
+  assert.equal(gh.calls[0].file, winGh, 'gh is found at its default Windows install path without PATH');
+  assert.deepEqual(gh.calls[0].args, ['auth', 'token', '--hostname', 'github.com']);
+  assert.equal(JSON.stringify(view).includes('gho_gh_cli_secret'), false, 'the token never reaches the panel answer');
+  // The dispatcher can approve with the gh credential, and the rail count reads the same cached list.
+  const need = api.needs.create({ title: 'Ship #91', projectId: project.id, number: 1, links: [{ kind: 'github', ref: 'acme/site#91' }] });
+  assert.equal(api.prApprovals.approve({ repo: 'acme/site', number: 91, by: api.store.find('atlas').id }).number, 91);
+  const rows = (await api.request('GET', '/needs')).items;
+  assert.equal(rows.find((r) => r.id === need.id).pendingReview, true, 'pendingReview works with the gh login and no app');
+  assert.equal((await api.request('GET', '/prs/pending')).pending, 1);
+  dispose();
+});
+
+test('projects: gh present but not logged in reports no-token with an actionable message, and merges/approvals refuse', async () => {
+  const called = [];
+  const gh = fakeGhAuth({ error: Object.assign(new Error('exit 1'), { code: 1 }), stderr: 'You are not logged into any GitHub hosts. To log in, run: gh auth login\n' });
+  const env = boot({
+    fetch: async (url) => { called.push(String(url)); return { ok: true, status: 200, json: async () => [] }; },
+    githubAuth: createGithubAuth({ env: { PATH: '' }, platform: 'win32', existsSync: (p) => p === 'C:\\Program Files\\GitHub CLI\\gh.exe', execFile: gh.execFile }),
+  });
+  const { h, api, dispose } = env;
+  const atlas = api.store.find('atlas');
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  const view = await api.request('GET', `/prs?project=${project.id}`);
+  assert.equal(view.reason, 'no-token');
+  assert.match(view.message, /Not logged in to GitHub for github\.com/);
+  assert.match(view.message, /gh auth login/);
+  assert.deepEqual([view.items.length, view.pending], [0, 0]);
+  assert.deepEqual([(await api.request('GET', '/prs/pending')).pending, (await api.request('GET', '/prs/pending')).approved], [0, 0]);
+  assert.equal(called.length, 0, 'no GitHub API call is made without a token');
+  // The approve tool refuses with the same actionable message and records nothing.
+  const home = await api.userSend(atlas, 'hello');
+  const need = api.needs.create({ title: 'Ship #1', projectId: project.id, number: 1, links: [{ kind: 'github', ref: 'acme/site#1' }] });
+  await assert.rejects(
+    h.tools.get('bot_pr_approve').execute({ need: need.id, pr: 12 }, { agent: h.agentsById.get(home) }),
+    /cannot approve PR of acme\/site: Not logged in to GitHub for github\.com: run "gh auth login"/,
+  );
+  assert.equal(api.prApprovals.has('acme/site', 12), false);
+  api.prApprovals.approve({ repo: 'acme/site', number: 12, by: atlas.id });
+  await assert.rejects(api.request('POST', '/prs/merge', { need: need.id, pr: 12 }), /Not logged in to GitHub for github\.com/);
+  assert.equal(api.needs.get(need.id).closed, undefined, 'the need stays open');
+  dispose();
+});
+
+test('projects: a failing gh command is reported as gh-failed with GitHub-free detail, not as an empty list', async () => {
+  const gh = fakeGhAuth({ error: Object.assign(new Error('exit 1'), { code: 1 }), stderr: 'HTTP 502: Bad Gateway' });
+  const env = boot({
+    fetch: async () => { throw new Error('GitHub must not be called when gh failed'); },
+    githubAuth: createGithubAuth({ env: { PATH: '' }, platform: 'win32', existsSync: (p) => p === 'C:\\Program Files\\GitHub CLI\\gh.exe', execFile: gh.execFile }),
+  });
+  const { api, dispose } = env;
+  const { project } = await api.request('POST', '/projects/save', { project: { name: 'Website', key: 'WEB', repo: 'acme/site' } });
+  const view = await api.request('GET', `/prs?project=${project.id}`);
+  assert.equal(view.reason, 'gh-failed');
+  assert.match(view.message, /gh auth token for github\.com failed: HTTP 502: Bad Gateway/);
+  assert.deepEqual(view.items, []);
   dispose();
 });
 

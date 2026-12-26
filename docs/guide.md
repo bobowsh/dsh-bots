@@ -731,8 +731,11 @@ Slack 走 Socket Mode：由 Harness 主动连到 Slack，电脑不需要公网�
 - **不会误 @ 别人**：评论里提到团队的 bot 时写成代码样式的 `@forge`，GitHub 上恰好叫这个名字的人不会收到通知。
 - **GitHub Enterprise**：仓库写成地址（`https://github.example.com/owner/repo`），令牌在那台服务器上生成。应用会连那台服务器的 API
   （`/api/v3`；GHE.com 是 `api.<名字>.ghe.com`）。一个应用只连一台服务器，另一台就再添加一次。项目的 **GitHub 仓库** 也填这个地址。
-- **在需求页「通过审核」合并 PR**：合并也用这个令牌，GitHub 要求它另外有 **Contents：读写** 权限（只开 Issues：读写时点
-  「通过审核」会报 `GitHub 403: Resource not accessible by personal access token`）。在细粒度令牌的 Repository permissions 里补上。
+- **在需求页「通过审核」合并 PR 不用这个应用的令牌。** PR 列表、`bot_pr_approve` 准入和合并都复用服务端已有的 GitHub 登录态，
+  和上面的 GitHub Issues 应用互相独立（不添加该应用、不填它的令牌或仓库也能用）：优先读服务端环境变量 `GITHUB_TOKEN` / `GH_TOKEN`
+  （只用于 github.com），否则用 `gh` 命令行在这台电脑上的登录态（`gh auth login`，DSH 宿主 PATH 里没有 gh 时也会到默认安装位置找，
+  如 `C:\Program Files\GitHub CLI\gh.exe`）。仓库只取项目自身的 **GitHub 仓库**。合并需要 **Contents：读写** 权限；
+  没登录、找不到 gh 或权限不够时，需求页和报错里会直接说明原因和怎么修。重新登录 gh 后最多等几分钟缓存刷新。
 
 ## 从脚本和其他工具派活
 
