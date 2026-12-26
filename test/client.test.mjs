@@ -5902,23 +5902,24 @@ test('board archive: Archived lists the cards put away, page by page, searched l
   v.hooks.runCleanups();
 });
 
-test('board: unread results have their own column and filter, and wait for a visible detail', async (t) => {
-  await withTaskState({ state: { needs: { waiting: 1, review: 2 } } }, async () => {
+test('board: unviewed results stay in Done without a separate review column or filter, and still clear their unread receipt once seen', async (t) => {
+  const old = { ...needView('ndone0001'), review: true, completion: 2, finishedAt: 100, updatedAt: 300 };
+  const recent = { ...old, id: 'nrecent01', finishedAt: 200, updatedAt: 200 };
+  await withTaskState({ state: { needRows: [old, recent], needs: { waiting: 0, review: 2 } } }, async () => {
     const screen = receiptScreen(t);
-    const old = { ...needView('ndone0001'), review: true, completion: 2, finishedAt: 100, updatedAt: 300 };
-    const recent = { ...old, id: 'nrecent01', finishedAt: 200, updatedAt: 200 };
     let detail = { ok: false };
     const { v, asked } = await openBoard((url) => {
-      if (url.pathname === '/__dsh_bots/needs') return { items: [old, recent] };
       if (url.pathname === `/__dsh_bots/needs/${old.id}`) return detail;
     });
-    assert.deepEqual(attrs(v.tree, 'data-dsh-bots-needs-badge'), [1]);
-    click(v.tree, 'data-dsh-bots-board-review');
     await v.rerender();
-    assert.equal(asked().review, '1');
-    const [column] = findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'review');
-    // The board keeps the card-number order the person asked for (issue #67), not finish time.
-    assert.deepEqual(attrs(column, 'data-dsh-bots-need'), [old.id, recent.id]);
+    assert.deepEqual(attrs(v.tree, 'data-dsh-bots-needs-badge'), [], 'the nav badge still counts only what needs you');
+    assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-board-review'] !== undefined), [], 'no "只看未读结果" chip');
+    assert.deepEqual(findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'review'), [], 'no 待查看 column');
+    assert.equal(attrs(v.tree, 'data-dsh-bots-board-status').map((id) => id).includes('review'), false, 'status chips unchanged');
+    assert.equal(asked().review, undefined, 'the board does not request review=1');
+    const doneCols = findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'done');
+    assert.equal(doneCols.length, 1);
+    assert.deepEqual(attrs(doneCols[0], 'data-dsh-bots-need'), [old.id, recent.id], 'unviewed and read done cards share 已完成');
     click(v.tree, 'data-dsh-bots-need', old.id);
     await v.rerender();
     assert.deepEqual(v.posts, [], 'the board and a failed detail load leave it unread');

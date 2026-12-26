@@ -5740,8 +5740,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     // --- needs: what the person asked for, one level above the tasks (Bots 0.11) ------------------
 
     const NEED_COLOR = { waiting: C.warn, working: C.ok, failed: C.error, done: C.label, stopped: C.muted, canceled: C.muted, paused: C.muted, todo: C.muted };
-    /** The board's column of a card (Bots 0.12): To do, In progress, what waits for you (a question, or it did not get done), what is done but not yet read (待审核, Bots 0.28), Done; dropped, canceled and paused ones fold away. A card whose PR awaits your 通过审核 (待审核, issue #125) waits for you too. */
-    const needGroupOf = (r) => (r?.pendingReview ? 'needs' : r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? (r.review ? 'review' : 'done') : r?.status === 'stopped' || r?.status === 'canceled' || r?.status === 'paused' ? 'stopped' : 'working');
+    /** The board's column of a card (Bots 0.12): To do, In progress, what waits for you (a question, or it did not get done), Done; dropped, canceled and paused ones fold away. A card whose PR awaits your 通过审核 (待审核, issue #125) waits for you too. Unviewed deliveries stay in Done. */
+    const needGroupOf = (r) => (r?.pendingReview ? 'needs' : r?.status === 'todo' ? 'todo' : r?.status === 'waiting' || r?.status === 'failed' ? 'needs' : r?.status === 'done' ? 'done' : r?.status === 'stopped' || r?.status === 'canceled' || r?.status === 'paused' ? 'stopped' : 'working');
     const needIcon = (status) => (status === 'waiting' ? Icon.question(14) : status === 'failed' ? Icon.alert(14) : status === 'done' ? Icon.check(14) : status === 'paused' ? Icon.pause(12) : status === 'stopped' || status === 'canceled' ? Icon.stop(12) : status === 'todo' ? Icon.clock(14) : Icon.target(14));
     const needRows = (data) => (Array.isArray(data?.items) ? data.items : []).filter((r) => r && typeof r.id === 'string' && typeof r.status === 'string');
     /** The project key and number of a card reference (`OPC-12`), or null for a need not filed under a project. */
@@ -5872,7 +5872,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return { from: 0, to: 0 };
     }
     /** What the board was last filtered by. Kept while the page is open, so coming back from a card finds the same list. */
-    let boardFilters = { project: '', period: '', from: '', to: '', q: '', status: '', archived: false, review: false };
+    let boardFilters = { project: '', period: '', from: '', to: '', q: '', status: '', archived: false };
     /** One card on the board: its reference and title, how far it got, who works on it, the latest word. It can be dragged to another column. */
     function BoardCard({ t, row, onOpen, onDrag, onAction = null, action = null }) {
       const latest = row.latest && typeof row.latest === 'object' && str(row.latest.preview).trim() ? row.latest : null;
@@ -6585,7 +6585,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     /**
      * The board (Bots 0.12): every request of the person's as a card, in columns (To do, In progress,
-     * Waiting for you, To review, Done; dropped ones folded), filtered by project, by when a card was filed and by
+     * Waiting for you, Done; dropped ones folded), filtered by project, by when a card was filed and by
      * words in it. File a card here or ask in the chat; drag one to In progress to start it, or to Done
      * to mark it done. Cards the person archived are listed apart (Archived), and restored from there.
      */
@@ -6600,12 +6600,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The words in the box; `view.q` is what is searched for (an input method's unfinished text is not).
       const [typed, setTyped] = useState(view.q);
       const range = periodRange(view.period, view);
-      const filtering = Boolean(range.from || range.to || view.q || view.status || view.review);
+      const filtering = Boolean(range.from || range.to || view.q || view.status);
       // The host filters, so a match is found however old it is; the project is picked among what came back.
       // A status narrows to one group of card statuses; the host does it before the page is cut, so the
       // number shown is the number that really matches, however many cards there are.
       const statusQuery = NEED_STATUSES_OF_FILTER[view.status] ? `&status=${NEED_STATUSES_OF_FILTER[view.status]}` : '';
-      const path = `needs?limit=300${range.from ? `&from=${range.from}` : ''}${range.to ? `&to=${range.to}` : ''}${view.q ? `&q=${encodeURIComponent(view.q)}` : ''}${statusQuery}${view.archived ? '&archived=1' : ''}${view.review ? '&review=1' : ''}`;
+      const path = `needs?limit=300${range.from ? `&from=${range.from}` : ''}${range.to ? `&to=${range.to}` : ''}${view.q ? `&q=${encodeURIComponent(view.q)}` : ''}${statusQuery}${view.archived ? '&archived=1' : ''}`;
       const { data, failed, reload: reloadFirst } = useJson(path, STATE_POLL_MS);
       const { data: pdata, reload: reloadProjects } = useJson('projects', STATE_POLL_MS * 6);
       // The pages after the first, loaded when asked for; they go when the list is another one, or is read again.
@@ -6642,12 +6642,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         { id: 'todo', status: 'todo', title: t('boardTodo'), empty: t('boardTodoEmpty') },
         { id: 'working', status: 'working', title: t('needsWorking'), empty: t('needsWorkingEmpty') },
         { id: 'needs', status: 'waiting', title: t('needsYou'), empty: t('needsYouEmpty') },
-        { id: 'review', status: 'done', title: t('needsReview'), empty: t('needsReviewEmpty') },
         { id: 'done', status: 'done', title: t('needsDone'), empty: t('needsDoneEmpty') },
       ].map((g) => ({ ...g, rows: items.filter((r) => needGroupOf(r) === g.id).sort(byCardNumber) }));
       // A status filter hides the other columns; the folded group stays hidden unless that is the one asked for.
-      // A status filter hides the other columns; what awaits review shows anyway while that filter is on.
-      const columns = allColumns.filter((g) => !view.status || g.id === view.status || (view.review && g.id === 'review'));
+      const columns = allColumns.filter((g) => !view.status || g.id === view.status);
       const stopped = view.status && view.status !== 'stopped' ? [] : items.filter((r) => needGroupOf(r) === 'stopped').sort(byCardNumber);
       const done = allColumns.find((g) => g.id === 'done');
       const doneCount = done.rows.length;
@@ -6712,11 +6710,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           onCompositionEnd: (e) => search(e.target?.value),
           style: { flex: '1 1 180px', maxWidth: 280, width: 'auto', height: 26, fontSize: SMALL },
         }),
-        !view.archived && (view.review || store.state?.needs?.review > 0)
-          ? h('button', { type: 'button', className: 'dshb-chip', 'data-dsh-bots-board-review': true, 'data-active': view.review, 'aria-pressed': view.review, onClick: () => look({ review: !view.review, ...(view.review ? {} : { status: '' }) }) }, t('boardReviewOnly'))
-          : null,
         filtering || filter
-          ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '', review: false })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
+          ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '' })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
           : null,
       );
       const more = next !== null ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: SMALL, color: C.muted } }, t('boardShowing', { n: all.length }), h(Btn, { size: 'sm', onClick: () => void loadMore(), 'data-dsh-bots-board-more': next }, t('boardLoadMore'))) : null;
@@ -6760,7 +6755,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 h(
                   'div',
                   { key: 'board', 'data-dsh-bots-board': true, style: { display: 'flex', gap: 12, alignItems: 'flex-start', overflowX: 'auto', paddingBottom: 6 } },
-                  columns.filter((g) => view.review ? g.id === 'review' : g.id !== 'review' || g.rows.length).map((g) =>
+                  columns.map((g) =>
                     h(
                       BoardColumn,
                       { key: g.id, t, col: g, rows: g.rows, count: g.id === 'done' ? doneCount : undefined, dragging, over, onOver: setOver, onDropCard: runAction, onOpen, onDrag: setDragging, onAction: runAction },
@@ -6793,7 +6788,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
             onTasks ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.tasks(13), onClick: onTasks, 'data-dsh-bots-needs-tasks': true }, t('needsAllTasks')) : null,
             // The cards put away, and back to the board from there.
-            h(Btn, { size: 'sm', kind: 'ghost', icon: view.archived ? Icon.back(12) : Icon.layers(13), onClick: () => look({ archived: !view.archived, review: false }), 'data-dsh-bots-board-archived': view.archived ? 'on' : 'off' }, view.archived ? t('boardBack') : t('boardArchived')),
+            h(Btn, { size: 'sm', kind: 'ghost', icon: view.archived ? Icon.back(12) : Icon.layers(13), onClick: () => look({ archived: !view.archived }), 'data-dsh-bots-board-archived': view.archived ? 'on' : 'off' }, view.archived ? t('boardBack') : t('boardArchived')),
             h(Btn, { size: 'sm', icon: Icon.folder(13), onClick: () => setManaging(true), 'data-dsh-bots-board-projects': true }, t('projects')),
             h(Btn, { size: 'sm', kind: 'primary', icon: Icon.plus(12), onClick: () => setCreating(true), 'data-dsh-bots-board-new': true }, t('newCard')),
           ),
@@ -16410,10 +16405,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsYouEmpty: 'Nothing waits for you.',
         needsWorking: 'In progress',
         needsWorkingEmpty: 'Nothing is in progress.',
-        needsReview: 'To review',
-        needsReviewHint: '{n} to review',
-        needsReviewEmpty: 'No results to review.',
-        boardReviewOnly: 'Only show results to review',
         chatUnread: '{n} unread',
         unreadStart: 'Unread messages',
         needsDone: 'Done',
@@ -18039,10 +18030,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needsYouEmpty: '没有要你处理的事。',
         needsWorking: '进行中',
         needsWorkingEmpty: '没有进行中的事。',
-        needsReview: '待查看',
-        needsReviewHint: '{n} 个待查看',
-        needsReviewEmpty: '没有待查看的结果。',
-        boardReviewOnly: '只看未读结果',
         chatUnread: '{n} 条未读消息',
         unreadStart: '以下是未读消息',
         needsDone: '已完成',
