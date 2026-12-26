@@ -26,6 +26,8 @@ window.__ModuleLoader__.load({
     let About = null;
     /** What the page can ask of Harness for a file card (`canPreview`, `previewFile`), once apply(ctx) has run. */
     let hostEnv = null;
+    /** The host slot registry and locale face, once apply(ctx) runs: the panel mounts native `conversation.input.activity` here. */
+    let voiceBridge = null;
     /** How close to a new topic Harness closing the panel counts as caused by it (it archived the conversation behind). */
     const ROTATE_WINDOW_MS = 3000;
     const R = '/__dsh_bots/';
@@ -3915,14 +3917,129 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return url && !oaaOrigin(url) ? h('div', { 'data-dsh-bots-composer-preview': url, style: { marginBottom: 8, maxHeight: 260, overflow: 'auto' } }, h(LinkCard, { t, url })) : null;
     }
 
+    /** The native composer's voice slot key (`@deepseek-ai/dsh-experimental-client-ui-voice-input` registers here). */
+    const VOICE_SLOT = 'conversation.input.activity';
+    /** Last-resort crash fence so a failing host voice entry never blanks the Bots composer (also releases `active`). */
+    const VoiceFence = typeof React.Component === 'function'
+      ? class extends React.Component {
+          constructor(props) {
+            super(props);
+            this.state = { failed: false };
+          }
+          static getDerivedStateFromError() { return { failed: true }; }
+          componentDidCatch(err) {
+            try { console.warn('[dsh-bots] native voice input failed', err); } catch {}
+            this.props.onFail?.();
+          }
+          render() { return this.state.failed ? null : this.props.children; }
+        }
+      : null;
+
+    /** Bind a `hooks` map from an entry's inject face to the `use<Name>` selector hooks DSH's renderer builds. */
+    function voiceHookProps(face, cache) {
+      const props = {};
+      const sources = face && typeof face === 'object' && face.hooks && typeof face.hooks === 'object' ? face.hooks : {};
+      const rest = { ...(face ?? {}) };
+      delete rest.hooks;
+      for (const [name, source] of Object.entries(sources)) {
+        if (!source || typeof source.subscribe !== 'function' || typeof source.getSnapshot !== 'function') continue;
+        const key = `use${name.charAt(0).toUpperCase()}${name.slice(1)}`;
+        if (!cache.has(key)) {
+          const subscribe = (fn) => source.subscribe(fn);
+          const getSnapshot = () => source.getSnapshot();
+          cache.set(key, (selector, isEqual) => {
+            if (typeof React.useSyncExternalStore === 'function') {
+              const snap = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+              return typeof selector === 'function' ? selector(snap) : snap;
+            }
+            const [val, setVal] = useState(() => (typeof selector === 'function' ? selector(getSnapshot()) : getSnapshot()));
+            useEffect(() => subscribe(() => setVal((old) => {
+              const nextSnap = getSnapshot();
+              const next = typeof selector === 'function' ? selector(nextSnap) : nextSnap;
+              return typeof isEqual === 'function' && isEqual(old, next) ? old : next;
+            })), []);
+            return val;
+          });
+        }
+        props[key] = cache.get(key);
+      }
+      return { rest, props };
+    }
+
+    /**
+     * The host's own microphone activity (`VoiceInput` from dsh-experimental-client-ui-voice-input), rendered
+     * from the live `conversation.input.activity` registration so icon, capture row, permission/stt errors and
+     * setup dialog are byte-for-byte the native ones. Renders nothing when the host has no such entry.
+     */
+    function NativeVoiceControl({ draftKey, inputActions, locked, onActiveChange }) {
+      const bridge = voiceBridge;
+      const slots = bridge?.slots;
+      const [tick, setTick] = useState(0);
+      const [localeRev, setLocaleRev] = useState(0);
+      const hookCacheRef = useRef(new Map());
+      const faceCacheRef = useRef({ entry: undefined, face: null });
+      useEffect(() => {
+        if (!slots || typeof slots.subscribe !== 'function') return undefined;
+        try {
+          const off = slots.subscribe(VOICE_SLOT, () => setTick((n) => n + 1));
+          return typeof off === 'function' ? off : undefined;
+        } catch { return undefined; }
+      }, [slots]);
+      useEffect(() => {
+        const loc = bridge?.locale;
+        if (!loc || typeof loc.subscribe !== 'function') return undefined;
+        try {
+          const off = loc.subscribe(() => setLocaleRev((n) => n + 1));
+          return typeof off === 'function' ? off : undefined;
+        } catch { return undefined; }
+      }, [bridge?.locale]);
+      if (!slots) return null;
+      let list = [];
+      try {
+        list = typeof slots.entriesOfSlot === 'function'
+          ? slots.entriesOfSlot(VOICE_SLOT)
+          : typeof slots.entries === 'function' ? slots.entries(VOICE_SLOT) : [];
+      } catch { list = []; }
+      const entry = Array.isArray(list) && list.length > 0 ? list[0] : null;
+      void tick; void localeRev;
+      if (!entry || typeof entry.component !== 'function') return null;
+      if (faceCacheRef.current.entry !== entry) {
+        let face = {};
+        try { face = typeof entry.inject === 'function' ? entry.inject() ?? {} : {}; } catch { face = {}; }
+        faceCacheRef.current = { entry, face };
+      }
+      const face = faceCacheRef.current.face;
+      const { rest, props: hookProps } = voiceHookProps(face, hookCacheRef.current);
+      let boundT = null;
+      try { boundT = typeof bridge?.locale?.bind === 'function' && entry.locale ? bridge.locale.bind(entry.locale) : null; } catch { boundT = null; }
+      const tVoice = (key, params) => {
+        try { const out = boundT?.(key, params); if (typeof out === 'string' && out !== '') return out; } catch {}
+        return String(key);
+      };
+      const Comp = entry.component;
+      const inner = h(Comp, {
+        ...rest,
+        ...hookProps,
+        t: tVoice,
+        sessionId: draftKey,
+        inputActions,
+        locked: Boolean(locked),
+        onActiveChange,
+      });
+      return VoiceFence ? h(VoiceFence, { onFail: () => onActiveChange(false) }, inner) : inner;
+    }
+
     /** Keep draft updates, including IME preedit, out of the message list and task reports. */
     function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, workspaceDraft, quote, onCancelQuote, sending, onSend, slashId }) {
       // Issue #124: an unsent draft belongs to its composer, not to this mount: switching tab, bot or
       // view and coming back finds it again.
       const draftKey = `${kind}:${scope ?? ''}:${String(id)}`;
       const [text, setText] = useState(() => store.drafts.get(draftKey) ?? '');
+      const textRef = useRef(text);
+      textRef.current = text;
       const writeText = (v) => {
-        const next = typeof v === 'function' ? v(text) : v;
+        const next = typeof v === 'function' ? v(textRef.current) : v;
+        textRef.current = next;
         setText(next);
         store.drafts.delete(draftKey);
         if (next === '') return;
@@ -4036,6 +4153,57 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           // Caret placement is a nicety.
         }
       };
+      // Voice input adapter (issue #175): mirrors native inputActions.captureInsertion/insertText with a
+      // revision guard — if the draft changed while recording, return false so native VoiceInput keeps the
+      // transcript pending and offers its 「插入」 button at the fresh caret instead of overwriting new words.
+      const [voiceActive, setVoiceActive] = useState(false);
+      const draftRevRef = useRef(0);
+      const lastDraftRef = useRef(text);
+      if (lastDraftRef.current !== text) {
+        lastDraftRef.current = text;
+        draftRevRef.current += 1;
+      }
+      const voiceSendingRef = useRef(Boolean(sending));
+      voiceSendingRef.current = Boolean(sending);
+      const voiceComposingRef = useRef(false);
+      const voiceWriteRef = useRef(writeText);
+      voiceWriteRef.current = writeText;
+      const voiceActionsRef = useRef(null);
+      if (!voiceActionsRef.current) {
+        voiceActionsRef.current = {
+          captureInsertion() {
+            const cur = textRef.current;
+            const el = field.current;
+            let s = el && typeof el.selectionStart === 'number' ? el.selectionStart : cur.length;
+            let e = el && typeof el.selectionEnd === 'number' ? el.selectionEnd : s;
+            s = Math.max(0, Math.min(cur.length, s));
+            e = Math.max(s, Math.min(cur.length, e));
+            return { start: s, end: e, rev: draftRevRef.current };
+          },
+          insertText(value, span) {
+            if (typeof value !== 'string' || value === '' || voiceSendingRef.current || voiceComposingRef.current) return false;
+            if (!span || span.rev !== draftRevRef.current) return false;
+            const cur = textRef.current;
+            const start = Math.max(0, Math.min(cur.length, Number(span.start) || 0));
+            const end = Math.max(start, Math.min(cur.length, Number(span.end) || 0));
+            const next = cur.slice(0, start) + value + cur.slice(end);
+            const pos = start + value.length;
+            historyNav.current = null;
+            voiceWriteRef.current(next);
+            setCaret(pos);
+            const place = () => {
+              const el = field.current;
+              try { el?.focus?.({ preventScroll: true }); } catch { try { el?.focus?.(); } catch {} }
+              try { el?.setSelectionRange?.(pos, pos); } catch {}
+            };
+            try {
+              if (typeof requestAnimationFrame === 'function') requestAnimationFrame(place);
+              else setTimeout(place, 0);
+            } catch { place(); }
+            return true;
+          },
+        };
+      }
       const box = h(
         'div',
         { className: 'dshb-composer', 'data-dsh-bots-composer-box': chat || undefined, ...dropper.box },
@@ -4075,9 +4243,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         h(
           'div',
           { style: { display: 'flex', alignItems: 'flex-end', gap: 8 } },
-          h(AttachButton, { t, att, attr: kind, size }),
-          h(FileButton, { t, att, attr: kind, size }),
-          h(ShotButton, { t, att, attr: kind, size, toast }),
+          voiceActive ? null : h(AttachButton, { t, att, attr: kind, size }),
+          voiceActive ? null : h(FileButton, { t, att, attr: kind, size }),
+          voiceActive ? null : h(ShotButton, { t, att, attr: kind, size, toast }),
           h('textarea', {
             [`${prefix}composer`]: id,
             ref: field,
@@ -4098,6 +4266,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               if (typeof p === 'number') setCaret(p);
             },
             onPaste: dropper.onPaste,
+            onCompositionStart: () => { voiceComposingRef.current = true; },
+            onCompositionEnd: () => { voiceComposingRef.current = false; },
             onKeyDown: (e) => {
               if (slashOpen) {
                 // While browsing ↑/↓ history a recalled `/...` body may re-open the menu; arrows still belong to history.
@@ -4151,8 +4321,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 onCancelQuote();
               }
             },
-            style: { flex: 1, minWidth: kind === 'ticket' ? undefined : 0, minHeight: thread ? 30 : 32, maxHeight: chat ? 200 : 160, resize: 'none', border: 'none', outline: 'none', background: 'transparent', color: C.primary, font: 'inherit', fontSize: FONT, lineHeight: 1.5, padding: thread ? '5px 8px' : '6px 8px' },
+            style: { flex: voiceActive ? 1.2 : 1, minWidth: kind === 'ticket' ? undefined : 0, minHeight: thread ? 30 : 32, maxHeight: chat ? 200 : 160, resize: 'none', border: 'none', outline: 'none', background: 'transparent', color: C.primary, font: 'inherit', fontSize: FONT, lineHeight: 1.5, padding: thread ? '5px 8px' : '6px 8px' },
           }),
+          h(
+            'div',
+            { 'data-dsh-bots-voice-slot': kind, style: { flex: voiceActive ? 1 : 'none', minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' } },
+            h(NativeVoiceControl, { draftKey, inputActions: voiceActionsRef.current, locked: Boolean(sending), onActiveChange: setVoiceActive }),
+          ),
           h(Btn, { kind: 'primary', icon: Icon.send(thread ? 14 : 15), title: t('send'), disabled: !canSend, onClick: send, [`${prefix}send`]: id, style: { borderRadius: thread ? 9 : 10, width: size, height: size } }),
         ),
       );
@@ -19908,6 +20083,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           },
         };
         hostEnv = env;
+        // Native composer voice entry (`conversation.input.activity`): borrowed read-only by MessageComposer's
+        // NativeVoiceControl; the host voice plugin owns its own lifecycle and remote connection.
+        voiceBridge = { slots: ctx.slots, locale: ctx.locale };
+        ctx.effect(() => () => { voiceBridge = null; }, 'bots: native voice slot bridge');
         const withT = (Component, extra) => (props) => h(Component, { ...props, ...extra, env, t: typeof props.t === 'function' ? props.t : tr });
 
         // The model tools' cards in the conversation.
