@@ -7091,7 +7091,8 @@ export function apply(ctx, config, deps = {}) {
         const auth = await githubSourceFor({ repo });
         if (!auth?.ok) throw new Error(`cannot approve PR of ${repo}: ${auth?.message ?? 'no GitHub credentials on the server'}`);
         const number = Number(args.pr);
-        const rec = prApprovals.approve({ repo, number, by: sender?.id ?? '' });
+        // The canonical repo (`acme/site`, never `github.com/acme/site`) is the key the PR list and merge look up.
+        const rec = prApprovals.approve({ repo: auth.source.repo, number, by: sender?.id ?? '' });
         return { ok: true, text: `PR #${rec.number} of ${rec.repo} is 待审核: the person can press 通过审核 on its need.`, approval: rec };
       },
     }),

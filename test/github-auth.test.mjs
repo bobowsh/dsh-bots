@@ -175,3 +175,11 @@ test('github-auth: an enterprise host asks gh for that host and uses its API bas
   assert.deepEqual(source, { repo: 'ghe.example.com/acme/site', token: 'gho_enterprise_token', apiBase: 'https://ghe.example.com/api/v3/', source: 'gh' });
   assert.deepEqual(gh.calls[0].args, ['auth', 'token', '--hostname', 'ghe.example.com']);
 });
+
+test('github-auth: a github.com address is canonicalised to owner/repo and uses the github.com API base', async () => {
+  const auth = createGithubAuth({ env: { GITHUB_TOKEN: 'ghp_env_secret' }, existsSync: failingExists, execFile: () => assert.fail('no gh needed') });
+  for (const input of ['github.com/acme/site', 'https://github.com/acme/site', 'git@github.com:acme/site.git']) {
+    const source = await auth.sourceFor(input);
+    assert.deepEqual(source, { repo: 'acme/site', token: 'ghp_env_secret', apiBase: 'https://api.github.com/', source: 'env' }, input);
+  }
+});
