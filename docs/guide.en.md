@@ -134,7 +134,7 @@ it shows left and right arrows, and drag. Both sides move together, and the mess
 pixels to the whole chat. Double-click to go back to the default width; the keyboard works on it as on the other
 dividers. This browser remembers each of these four widths separately. When space is tight, the thread opens over the
 chat, the file preview moves below it and the chat narrows for the time being. Widen the window to restore your
-widths. The Harness sidebar stays as you left it. The tasks and requests pages use the same width for their content, and follow the chat when you drag it.
+widths. The Harness sidebar stays as you left it. The tasks and requests pages use the same width for their content: drag the chat's edges, or drag the content column's edges directly on the tasks and request pages, and all of them resize and remember the width together.
 
 The **←** at the top left of the Bots navigation goes back to Harness.
 

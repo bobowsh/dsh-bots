@@ -1075,8 +1075,13 @@ button.dshb-tline:hover{background:${C.hover}}
 .dshb-chatedge[data-dsh-bots-chat-edge=left]{right:calc(50% + var(--dshb-chat-width) / 2 + 4px)}
 .dshb-chatedge[data-dsh-bots-chat-edge=right]{left:calc(50% + var(--dshb-chat-width) / 2 + 4px)}
 .dshb-chatedge::after{content:'';position:absolute;top:0;bottom:0;left:3px;width:2px;border-radius:2px;background:${C.label};opacity:0;transition:opacity .12s}
-.dshb-chatedge:is(:hover,:focus-visible,:active)::after{opacity:1}
-.dshb-composer{display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:14px;border:1px solid ${C.border};background:${C.layer1};min-width:0;position:relative}
+    .dshb-chatedge:is(:hover,:focus-visible,:active)::after{opacity:1}
+    .dshb-coledge{position:absolute;top:0;bottom:0;width:12px;cursor:col-resize;touch-action:none;user-select:none;outline:none;z-index:3}
+    .dshb-coledge[data-dsh-bots-col-edge=left]{left:-6px}
+    .dshb-coledge[data-dsh-bots-col-edge=right]{right:-6px}
+    .dshb-coledge::after{content:'';position:absolute;top:0;bottom:0;left:5px;width:2px;border-radius:2px;background:${C.label};opacity:0;transition:opacity .12s}
+    .dshb-coledge:is(:hover,:focus-visible,:active)::after{opacity:1}
+    .dshb-composer{display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:14px;border:1px solid ${C.border};background:${C.layer1};min-width:0;position:relative}
 .dshb-slashmenu{position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:20;display:flex;flex-direction:column;max-height:280px;overflow:auto;padding:4px;border-radius:10px;border:1px solid ${C.border};background:${C.layer1};box-shadow:0 6px 24px rgba(0,0,0,.18)}
 .dshb-slashrow{display:flex;align-items:baseline;gap:8px;min-width:0;padding:5px 8px;border:none;border-radius:7px;background:transparent;color:${C.primary};font:inherit;font-size:12px;text-align:left;cursor:pointer;flex:none}
 .dshb-slashrow[data-active=true]{background:${tint(C.label, 12)}}
@@ -1780,7 +1785,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // One edge is the separator a keyboard reaches; the other is for the pointer only.
       const edge = (side) => h('div', {
         key: side > 0 ? 'right' : 'left',
-        className: 'dshb-chatedge', 'data-dsh-bots-chat-edge': side > 0 ? 'right' : 'left', title: t('resizeChatHint'),
+        className: 'dshb-chatedge', 'data-window-drag-exclude': true, 'data-dsh-bots-chat-edge': side > 0 ? 'right' : 'left', title: t('resizeChatHint'),
         ...(side > 0
           ? {
               role: 'separator', tabIndex: 0, 'aria-label': t(label), 'aria-orientation': 'vertical', 'aria-controls': 'dshb-chat-column',
@@ -1823,6 +1828,91 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return h('div', { className: 'dshb-chatmain', id: 'dshb-chat-column', ref: setBox, style: wide ? { '--dshb-chat-width': `${width}px` } : undefined },
         wide ? [edge(-1), edge(1)] : null,
         children);
+    }
+
+    /**
+     * Drag edges for a Tasks or Needs page's centred column (DBOTS-130, #176). The column keeps the
+     * shared chat width (#120, `dsh-bots:width:chat`); dragging either edge right on the page sets that
+     * same width so the chat and the other pages follow, and the column resizes live during the drag.
+     * Double-click restores the default; the right edge is the keyboard separator.
+     */
+    function useColumnResize(t) {
+      const { min, initial, gutter, step, label } = chatColumn;
+      const [preferred, setChatWidth] = useChatWidth();
+      const [colEl, setColEl] = useState(null);
+      const [available, setAvailable] = useState(0);
+      useEffect(() => {
+        const host = colEl?.parentElement;
+        if (!host || typeof ResizeObserver !== 'function') return undefined;
+        const observer = new ResizeObserver(([entry]) => setAvailable(entry.contentRect.width));
+        observer.observe(host);
+        return () => observer.disconnect();
+      }, [colEl]);
+      const max = Math.floor(available) - 2 * gutter;
+      const wide = max > min;
+      const clamp = (px) => Math.max(min, Math.min(max, Math.round(px)));
+      const [dragWidth, setDragWidth] = useState(null);
+      const drag = useRef(null);
+      const width = clamp(dragWidth ?? preferred ?? initial);
+      const movedWidth = (x) => clamp(drag.current.width + 2 * drag.current.side * (x - drag.current.x));
+      const stop = () => {
+        drag.current = null;
+        setDragWidth(null);
+      };
+      useEffect(() => {
+        if (!wide && drag.current) stop();
+      }, [wide]);
+      const onWheel = (e) => {
+        const el = colEl?.parentElement;
+        if (!el || e.ctrlKey) return;
+        el.scrollTop += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY;
+      };
+      const edge = (side) => h('div', {
+        key: side > 0 ? 'right' : 'left',
+        className: 'dshb-coledge', 'data-window-drag-exclude': true, 'data-dsh-bots-col-edge': side > 0 ? 'right' : 'left', title: t('resizeChatHint'),
+        ...(side > 0
+          ? {
+              role: 'separator', tabIndex: 0, 'aria-label': t(label), 'aria-orientation': 'vertical',
+              'aria-valuemin': min, 'aria-valuemax': max, 'aria-valuenow': width, 'aria-valuetext': `${width} px`,
+              onKeyDown: (e) => {
+                let px;
+                if (e.key === 'Home') px = min;
+                else if (e.key === 'End') px = max;
+                else if (e.key === 'ArrowLeft') px = width - step;
+                else if (e.key === 'ArrowRight') px = width + step;
+                else return;
+                e.preventDefault();
+                e.stopPropagation();
+                setChatWidth(clamp(px));
+              },
+            }
+          : { 'aria-hidden': 'true' }),
+        onPointerDown: (e) => {
+          if (e.button !== 0 || !e.isPrimary) return;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { id: e.pointerId, x: e.clientX, width, side };
+        },
+        onPointerMove: (e) => {
+          if (drag.current?.id === e.pointerId) setDragWidth(movedWidth(e.clientX));
+        },
+        onPointerUp: (e) => {
+          if (drag.current?.id !== e.pointerId) return;
+          const px = movedWidth(e.clientX);
+          if (px !== drag.current.width) setChatWidth(px);
+          stop();
+        },
+        onLostPointerCapture: stop,
+        onDoubleClick: () => {
+          stop();
+          setChatWidth(null);
+        },
+        onWheel,
+      });
+      return {
+        col: pageColumnWidth(dragWidth ?? preferred),
+        ref: setColEl,
+        edges: wide ? [edge(-1), edge(1)] : null,
+      };
     }
 
     /** The team groups folded in the rail, remembered in this browser only (a convenience: it may be gone). */
@@ -5617,8 +5707,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
     /** Every task: what needs you, what is moving, what finished lately. */
     function TasksView({ t, bots, focusBot = '', onOpen = openTicket, env, toast = () => {} }) {
-      const [chatWidth] = useChatWidth();
-      const col = pageColumnWidth(chatWidth);
+      const resizeCol = useColumnResize(t);
+      const col = resizeCol.col;
       const [bot, setBot] = useState(focusBot);
       const [doneShown, setDoneShown] = useState(DONE_PAGE);
       // The status filter the person picked (DB-9); `all` shows every task, grouped as before.
@@ -5705,7 +5795,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ),
         h('div', { className: 'dshb-scroll', style: { flex: 1, padding: '18px 24px 28px' } }, h(
           'div',
-          { 'data-dsh-bots-tasks-col': true, style: { maxWidth: col, margin: '0 auto' } },
+          { ref: resizeCol.ref, 'data-dsh-bots-tasks-col': true, style: { position: 'relative', maxWidth: col, margin: '0 auto' } },
+          resizeCol.edges,
           all.length
             ? h(
                 'div',
@@ -6590,8 +6681,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * to mark it done. Cards the person archived are listed apart (Archived), and restored from there.
      */
     function NeedsView({ t, bots = [], primaryId = null, env = null, toast = () => {}, onOpen, onTasks }) {
-      const [chatWidth] = useChatWidth();
-      const col = pageColumnWidth(chatWidth);
+      const resizeCol = useColumnResize(t);
+      const col = resizeCol.col;
       const [view, setView] = useState(boardFilters);
       const look = (patch) => {
         boardFilters = { ...boardFilters, ...patch };
@@ -6798,7 +6889,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             h(Btn, { size: 'sm', kind: 'primary', icon: Icon.plus(12), onClick: () => setCreating(true), 'data-dsh-bots-board-new': true }, t('newCard')),
           ),
         ),
-        h('div', { className: 'dshb-scroll', style: { flex: 1, padding: '16px 24px 28px' } }, h('div', { 'data-dsh-bots-needs-col': true, style: { maxWidth: col, margin: '0 auto' } }, body)),
+        h('div', { className: 'dshb-scroll', style: { flex: 1, padding: '16px 24px 28px' } }, h('div', { ref: resizeCol.ref, 'data-dsh-bots-needs-col': true, style: { position: 'relative', maxWidth: col, margin: '0 auto' } }, resizeCol.edges, body)),
         creating ? h(CardForm, { t, bots, primaryId, projects, project: filter, env, cards: all.filter((r) => r.status !== 'done'), toast, onClose: () => setCreating(false), onCreated: () => (void reload(), void refreshState()) }) : null,
         managing ? h(ProjectsModal, { t, projects, env, toast, onClose: () => setManaging(false), onChanged: () => (void reloadProjects(), void reload()) }) : null,
         confirm
@@ -6892,8 +6983,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * about it in a pane beside it, and a box to add to it.
      */
     function NeedDetail({ t, id, bots = [], primaryId = null, env, toast, onBack, onOpenTask }) {
-      const [chatWidth] = useChatWidth();
-      const col = pageColumnWidth(chatWidth);
+      const resizeCol = useColumnResize(t);
+      const col = resizeCol.col;
       const { data, failed, reload } = useJson(`needs/${encodeURIComponent(id)}`, STATE_POLL_MS);
       const { data: hdata, failed: hfailed, reload: reloadHistory } = useJson(`needs/${encodeURIComponent(id)}/history`, STATE_POLL_MS);
       const { data: pdata } = useJson('projects', STATE_POLL_MS * 6);
@@ -7228,7 +7319,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               { className: 'dshb-scroll', style: { flex: 1, padding: '18px 24px 24px' } },
               h(
                 'div',
-                { 'data-dsh-bots-need-col': true, style: { maxWidth: col, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 22 } },
+                { ref: resizeCol.ref, 'data-dsh-bots-need-col': true, style: { position: 'relative', maxWidth: col, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 22 } },
+                resizeCol.edges,
                 asking
                   ? h(
                       'div',
@@ -7584,8 +7676,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
     /** One task: who does it and for whom, where it came from, the reports, its usage, and what you can do with it. */
     function TicketDetail({ t, id, env, toast, onBack }) {
-      const [chatWidth] = useChatWidth();
-      const col = pageColumnWidth(chatWidth);
+      const resizeCol = useColumnResize(t);
+      const col = resizeCol.col;
       const { data, failed, error, reload } = useJson(`tickets/${encodeURIComponent(id)}`, STATE_POLL_MS);
       const [confirm, setConfirm] = useState(null);
       const [busy, setBusy] = useState('');
@@ -7771,9 +7863,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         h(
           'div',
           { className: 'dshb-scroll', style: { flex: 1, padding: '18px 24px 24px' } },
-          h(
-            'div',
-            { 'data-dsh-bots-ticket-col': true, style: { maxWidth: col, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 22 } },
+              h(
+                'div',
+                { ref: resizeCol.ref, 'data-dsh-bots-ticket-col': true, style: { position: 'relative', maxWidth: col, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 22 } },
+                resizeCol.edges,
             live ? h(LiveActivity, { t, v, id, live, env, toast }) : null,
             stage === 'failed' && v.error ? h('div', { 'data-dsh-bots-ticket-error': true, style: { display: 'flex', gap: 8, padding: '10px 12px', borderRadius: 10, border: `1px solid ${tint(C.error, 40)}`, background: tint(C.error, 8), fontSize: SMALL, color: C.primary } }, h('span', { style: { color: C.error, display: 'inline-flex', paddingTop: 2 } }, Icon.alert(14)), h('span', { style: { minWidth: 0, wordBreak: 'break-word' } }, str(v.error))) : null,
             // One information card: who runs the task, who asked, when it last moved, the project it works
