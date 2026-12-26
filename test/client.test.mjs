@@ -7263,6 +7263,82 @@ test('a task and a need detail page also take the chat column width (#120)', asy
   w.hooks.runCleanups();
 });
 
+test('task and need detail pages resize directly on their own drag edges and persist the shared width (DBOTS-130, #176)', async (t) => {
+  const key = 'dsh-bots:width:chat';
+  const saved = new Map();
+  const shim = (name, value) => {
+    const old = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, name, old) : delete globalThis[name]);
+  };
+  shim('localStorage', { getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v), removeItem: (k) => saved.delete(k) });
+  shim('ResizeObserver', class {
+    constructor(measure) { this.measure = measure; }
+    observe(el) { el.resize = () => this.measure([{ contentRect: { width: el.clientWidth } }]); el.resize(); }
+    disconnect() {}
+  });
+  const pointer = (x) => ({ pointerId: 1, isPrimary: true, button: 0, clientX: x, currentTarget: { setPointerCapture() {} } });
+
+  const v = await openView('data-dsh-bots-tasks-entry');
+  // The Tasks page itself has drag edges before opening a task.
+  const root = () => findAll(v.tree, (n) => n.props['data-dsh-bots-tasks'] !== undefined)[0];
+  root().props.ref?.({ clientWidth: 1600 });
+  const taskEdge = (side) => findAll(v.tree, (n) => n.props['data-dsh-bots-col-edge'] === side)[0].props;
+  // Simulate the parent scroll container measurement via the content column ref's parentElement.
+  const colNode = () => findAll(v.tree, (n) => n.props['data-dsh-bots-ticket-col'] !== undefined || n.props['data-dsh-bots-need-col'] !== undefined || n.props['data-dsh-bots-tasks-col'] !== undefined)[0];
+  colNode().props.ref({ clientWidth: 880, parentElement: { clientWidth: 1600 } });
+  await v.rerender();
+  assert.equal(taskEdge('right').role, 'separator');
+  assert.equal(taskEdge('right')['aria-valuenow'], 880);
+  taskEdge('right').onPointerDown(pointer(1200));
+  taskEdge('right').onPointerMove(pointer(1280));
+  await v.rerender(1);
+  assert.equal(colNode().props.style.maxWidth, '1040px', 'the column widens live during the drag');
+  taskEdge('right').onPointerUp(pointer(1280));
+  await v.rerender(1);
+  assert.equal(saved.get(key), '1040', 'remembered under the shared chat width key');
+
+  // Open a task detail and drag its left edge directly on the detail page.
+  click(v.tree, 'data-dsh-bots-task', 'tquestion');
+  await v.rerender();
+  colNode().props.ref({ clientWidth: 1040, parentElement: { clientWidth: 1600 } });
+  await v.rerender();
+  const dEdge = (side) => findAll(v.tree, (n) => n.props['data-dsh-bots-col-edge'] === side)[0].props;
+  assert.equal(dEdge('right')['aria-valuenow'], 1040);
+  dEdge('left').onPointerDown(pointer(400));
+  dEdge('left').onPointerMove(pointer(350));
+  dEdge('left').onPointerUp(pointer(350));
+  await v.rerender(1);
+  assert.equal(colNode().props.style.maxWidth, '1140px');
+  assert.equal(saved.get(key), '1140');
+
+  // Keyboard on the right edge and double-click reset.
+  dEdge('right').onKeyDown({ key: 'ArrowRight', preventDefault() {}, stopPropagation() {} });
+  await v.rerender(1);
+  assert.equal(saved.get(key), '1172');
+  dEdge('right').onDoubleClick();
+  await v.rerender(1);
+  assert.equal(colNode().props.style.maxWidth, 'var(--dshb-chat-width, 880px)', 'back to the default column');
+  assert.equal(saved.has(key), false);
+  v.hooks.runCleanups();
+
+  // Need detail page has its own edges too.
+  const w = await openView('data-dsh-bots-needs-entry');
+  click(w.tree, 'data-dsh-bots-need', 'nwaiting1');
+  await w.rerender();
+  const needCol = findAll(w.tree, (n) => n.props['data-dsh-bots-need-col'] !== undefined)[0];
+  needCol.props.ref({ clientWidth: 880, parentElement: { clientWidth: 1600 } });
+  await w.rerender();
+  const nEdge = findAll(w.tree, (n) => n.props['data-dsh-bots-col-edge'] === 'right')[0].props;
+  nEdge.onPointerDown(pointer(1100));
+  nEdge.onPointerMove(pointer(1200));
+  nEdge.onPointerUp(pointer(1200));
+  await w.rerender(1);
+  assert.equal(findAll(w.tree, (n) => n.props['data-dsh-bots-need-col'] !== undefined)[0].props.style.maxWidth, '1080px');
+  assert.equal(saved.get(key), '1080');
+  w.hooks.runCleanups();
+});
+
 for (const area of ['chat', 'thread', 'ticket']) {
   test(`IME in ${area}: editing only updates the composer and Enter sends the committed text once`, async () => {
     const v = await threadsChat();
