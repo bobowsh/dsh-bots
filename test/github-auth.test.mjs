@@ -68,6 +68,7 @@ test('github-auth: ghCandidates checks PATH first, then common Windows and Unix 
   assert.ok(win.includes('C:\\PF\\GitHub CLI\\gh.exe'));
   assert.ok(win.includes('C:\\Users\\u\\AppData\\Local\\GitHub CLI\\gh.exe'));
   assert.ok(win.includes('C:\\Program Files\\GitHub CLI\\gh.exe'));
+  assert.equal(win.some((p) => /\.(cmd|bat)$/i.test(p)), false, 'batch shims are not spawned without a shell');
   const nix = ghCandidates({ env: { PATH: '/usr/local/bin:/usr/bin' }, platform: 'linux', home: '/home/u' });
   assert.equal(nix[0], '/usr/local/bin/gh');
   assert.ok(nix.includes('/opt/homebrew/bin/gh'));
