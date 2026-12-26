@@ -1077,8 +1077,8 @@ button.dshb-tline:hover{background:${C.hover}}
 .dshb-chatedge::after{content:'';position:absolute;top:0;bottom:0;left:3px;width:2px;border-radius:2px;background:${C.label};opacity:0;transition:opacity .12s}
     .dshb-chatedge:is(:hover,:focus-visible,:active)::after{opacity:1}
     .dshb-coledge{position:absolute;top:0;bottom:0;width:12px;cursor:col-resize;touch-action:none;user-select:none;outline:none;z-index:3}
-    .dshb-coledge[data-dsh-bots-col-edge=left]{right:calc(50% + var(--dshb-col-width, 880px) / 2 + 4px)}
-    .dshb-coledge[data-dsh-bots-col-edge=right]{left:calc(50% + var(--dshb-col-width, 880px) / 2 + 4px)}
+    .dshb-coledge[data-dsh-bots-col-edge=left]{left:-6px}
+    .dshb-coledge[data-dsh-bots-col-edge=right]{right:-6px}
     .dshb-coledge::after{content:'';position:absolute;top:0;bottom:0;left:5px;width:2px;border-radius:2px;background:${C.label};opacity:0;transition:opacity .12s}
     .dshb-coledge:is(:hover,:focus-visible,:active)::after{opacity:1}
     .dshb-composer{display:flex;flex-direction:column;gap:6px;padding:6px;border-radius:14px;border:1px solid ${C.border};background:${C.layer1};min-width:0;position:relative}
@@ -1910,8 +1910,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       });
       return {
         col: pageColumnWidth(dragWidth ?? preferred),
-        width,
-        cssVar: wide ? { '--dshb-col-width': `${width}px` } : undefined,
         ref: setColEl,
         edges: wide ? [edge(-1), edge(1)] : null,
       };
@@ -5782,8 +5780,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }
       return h(
         'div',
-        { 'data-dsh-bots-tasks': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, position: 'relative', ...resizeCol.cssVar } },
-        resizeCol.edges,
+        { 'data-dsh-bots-tasks': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'div',
           { 'data-window-drag': true, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}` } },
@@ -5798,7 +5795,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ),
         h('div', { className: 'dshb-scroll', style: { flex: 1, padding: '18px 24px 28px' } }, h(
           'div',
-          { ref: resizeCol.ref, 'data-dsh-bots-tasks-col': true, style: { maxWidth: col, margin: '0 auto' } },
+          { ref: resizeCol.ref, 'data-dsh-bots-tasks-col': true, style: { position: 'relative', maxWidth: col, margin: '0 auto' } },
+          resizeCol.edges,
           all.length
             ? h(
                 'div',
@@ -6866,8 +6864,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }
       return h(
         'div',
-        { 'data-dsh-bots-needs': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, position: 'relative', ...resizeCol.cssVar } },
-        resizeCol.edges,
+        { 'data-dsh-bots-needs': true, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'div',
           { 'data-window-drag': true, style: { display: 'flex', alignItems: 'center', gap: 12, padding: '18px 24px 12px', borderBottom: `1px solid ${C.border1}`, flexWrap: 'wrap' } },
@@ -6883,7 +6880,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             h(Btn, { size: 'sm', kind: 'primary', icon: Icon.plus(12), onClick: () => setCreating(true), 'data-dsh-bots-board-new': true }, t('newCard')),
           ),
         ),
-        h('div', { className: 'dshb-scroll', style: { flex: 1, padding: '16px 24px 28px' } }, h('div', { ref: resizeCol.ref, 'data-dsh-bots-needs-col': true, style: { maxWidth: col, margin: '0 auto' } }, body)),
+        h('div', { className: 'dshb-scroll', style: { flex: 1, padding: '16px 24px 28px' } }, h('div', { ref: resizeCol.ref, 'data-dsh-bots-needs-col': true, style: { position: 'relative', maxWidth: col, margin: '0 auto' } }, resizeCol.edges, body)),
         creating ? h(CardForm, { t, bots, primaryId, projects, project: filter, env, cards: all.filter((r) => r.status !== 'done'), toast, onClose: () => setCreating(false), onCreated: () => (void reload(), void refreshState()) }) : null,
         managing ? h(ProjectsModal, { t, projects, env, toast, onClose: () => setManaging(false), onChanged: () => (void reloadProjects(), void reload()) }) : null,
         confirm
@@ -7305,14 +7302,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           { className: 'dshb-chatwrap' },
           h(
             'div',
-            { style: { flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, position: 'relative', ...resizeCol.cssVar } },
-            resizeCol.edges,
+            { style: { flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0 } },
             h(
               'div',
               { className: 'dshb-scroll', style: { flex: 1, padding: '18px 24px 24px' } },
               h(
                 'div',
-                { ref: resizeCol.ref, 'data-dsh-bots-need-col': true, style: { maxWidth: col, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 22 } },
+                { ref: resizeCol.ref, 'data-dsh-bots-need-col': true, style: { position: 'relative', maxWidth: col, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 22 } },
+                resizeCol.edges,
                 asking
                   ? h(
                       'div',
@@ -7807,8 +7804,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
       return h(
         'div',
-        { 'data-dsh-bots-ticket': id, 'data-stage': stage, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, position: 'relative', ...resizeCol.cssVar } },
-        resizeCol.edges,
+        { 'data-dsh-bots-ticket': id, 'data-stage': stage, style: { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 } },
         h(
           'header',
           { style: { padding: '14px 24px 14px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 8 }, 'data-window-drag': true },
@@ -7858,7 +7854,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           { className: 'dshb-scroll', style: { flex: 1, padding: '18px 24px 24px' } },
               h(
                 'div',
-                { ref: resizeCol.ref, 'data-dsh-bots-ticket-col': true, style: { maxWidth: col, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 22 } },
+                { ref: resizeCol.ref, 'data-dsh-bots-ticket-col': true, style: { position: 'relative', maxWidth: col, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 22 } },
+                resizeCol.edges,
             live ? h(LiveActivity, { t, v, id, live, env, toast }) : null,
             stage === 'failed' && v.error ? h('div', { 'data-dsh-bots-ticket-error': true, style: { display: 'flex', gap: 8, padding: '10px 12px', borderRadius: 10, border: `1px solid ${tint(C.error, 40)}`, background: tint(C.error, 8), fontSize: SMALL, color: C.primary } }, h('span', { style: { color: C.error, display: 'inline-flex', paddingTop: 2 } }, Icon.alert(14)), h('span', { style: { minWidth: 0, wordBreak: 'break-word' } }, str(v.error))) : null,
             // One information card: who runs the task, who asked, when it last moved, the project it works
