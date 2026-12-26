@@ -5805,6 +5805,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const refs = issueLinks(row).map((l) => l.ref);
       return (Array.isArray(prs) ? prs : []).find((p) => p && (Array.isArray(p.closes) ? p.closes : []).some((c) => refs.some((r) => sameIssueRef(r, c)))) ?? null;
     };
+    /** Why the PR list could not be read (issue #173): a server reason with its actionable message, or GitHub's error. */
+    const prProblemOf = (data) => {
+      if (!data || typeof data !== 'object') return '';
+      if (typeof data.error === 'string' && data.error.trim()) return data.error.trim();
+      if (typeof data.reason === 'string' && data.reason && data.reason !== 'no-project' && data.reason !== 'no-repo') return String(data.message || data.reason).trim();
+      return '';
+    };
     const IssueLink = ({ link }) =>
       link.url
         ? h(ExtLink, { href: link.url, 'data-dsh-bots-need-issue': link.ref, style: { fontSize: TINY } }, link.ref)
@@ -6491,6 +6498,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const shownNeeds = needStatus ? needs.filter((n) => needGroupOf(n) === needStatus) : needs;
       // Issue #69: PRs are only read to mark the needs whose issue they close as 待审核 — no PR tab.
       const prs = (Array.isArray(prdata?.items) ? prdata.items : []).filter((r) => r && Number(r.number) > 0);
+      const prProblem = prProblemOf(prdata);
       // Compact: label and value share a line, wrapping only when there is no room, instead of one row per field.
       const fact = (label, value, key) =>
         h(
@@ -6553,7 +6561,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             )
           : null,
         needs.length
-          ? shownNeeds.length
+      ? shownNeeds.length
             ? h(
                 'div',
                 { 'data-dsh-bots-project-needs': needs.length, 'data-shown': shownNeeds.length, className: 'dshb-card', style: { padding: 4, display: 'flex', flexDirection: 'column', gap: 2 } },
@@ -6572,6 +6580,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               )
             : h('div', { 'data-dsh-bots-project-needs-none': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('boardNoMatches'))
           : h('div', { 'data-dsh-bots-project-needs-empty': true, style: { fontSize: SMALL, color: C.faint, padding: '12px 2px' } }, t('projectNeedsEmpty')),
+        prProblem ? h('div', { 'data-dsh-bots-project-pr-problem': true, style: { fontSize: TINY, color: C.warn, padding: '0 2px', overflowWrap: 'anywhere' } }, t('prsUnavailable', { message: prProblem })) : null,
       );
     }
     /**
@@ -7016,6 +7025,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The PR of this need's issue, and whether the dispatcher has approved it for the person to merge.
       const needPrRow = needPr(v, prdata?.items);
       const canApprove = Boolean(needPrRow?.atlasApproved);
+      const prProblem = prProblemOf(prdata);
       const approve = () => {
         if (busy || !canApprove) return;
         setBusy(true);
@@ -7104,6 +7114,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 v.status === 'done' && v.endedAt ? h('span', { title: fmtDate(toMs(v.endedAt)) }, t('needDelivered', { when: fmtAgo(t, v.endedAt) })) : null,
               ),
               v.auto ? h('div', { 'data-dsh-bots-need-auto': true, style: { fontSize: TINY, color: C.faint } }, t('needAutoHint')) : null,
+              prProblem && issueLinks(v).length ? h('div', { 'data-dsh-bots-need-pr-problem': v.id, style: { fontSize: TINY, color: C.warn, overflowWrap: 'anywhere' } }, t('prsUnavailable', { message: prProblem })) : null,
             ),
             h(
               'div',
@@ -16438,6 +16449,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needNoResults: 'Nothing delivered yet.',
         needPendingReview: 'Awaiting approval',
         needPendingReviewHint: 'Reviewed by the dispatcher; press 通过审核 to merge the pull request.',
+        prsUnavailable: 'Pull requests cannot be read: {message}',
         needApprove: 'Approve & merge',
         needApproved: 'Pull request merged; the request is complete.',
         needReports: 'Reports',
@@ -18065,6 +18077,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         needNoResults: '还没有交付。',
         needPendingReview: '待审核',
         needPendingReviewHint: '小明已审核通过该 PR，点「通过审核」即可合并。',
+        prsUnavailable: '暂时无法读取 PR：{message}',
         needApprove: '通过审核',
         needApproved: 'PR 已合并，需求已完成。',
         needReports: '汇报',

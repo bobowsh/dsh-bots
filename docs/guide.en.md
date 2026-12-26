@@ -985,9 +985,14 @@ and the team takes it:
 - **GitHub Enterprise**: write the repositories as their addresses (`https://github.example.com/owner/repo`), and make
   the token on that server. The app then talks to the server's API (`/api/v3`, or `api.<name>.ghe.com` on GHE.com). One
   app watches one server; add it once more for another. A project's **GitHub repository** takes the same address.
-- **Merging a PR from a need (通过审核)**: the same token is used to merge, which GitHub only allows with **Contents:
-  read and write** added to it (Issues: read and write alone answers `GitHub 403: Resource not accessible by personal
-  access token`). Add it under the fine-grained token's Repository permissions.
+- **Merging a PR from a need (通过审核) does not use this app's token.** The PR list, `bot_pr_approve` admission and the
+  merge reuse the server's own GitHub login, independent of the GitHub Issues app above (they work with that app absent,
+  and with no token or repository list in it): `GITHUB_TOKEN` / `GH_TOKEN` from the server environment (github.com only)
+  first, otherwise the `gh` CLI login on this machine (`gh auth login`; when the DSH host's PATH lacks gh it also looks
+  in the usual install folders such as `C:\Program Files\GitHub CLI\gh.exe`). Only the project's own **GitHub
+  repository** is used. Merging needs **Contents: read and write**; when nobody is logged in, gh is missing or the
+  permission is lacking, the need page and the error say why and how to fix it. A new gh login is picked up after at
+  most a few minutes of caching.
 
 ## Hand work out from scripts and other tools
 
