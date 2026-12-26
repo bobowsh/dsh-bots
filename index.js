@@ -8989,7 +8989,7 @@ export function apply(ctx, config, deps = {}) {
     },
     'prs/pending': {
       get: async () => {
-        // Only projects with a repo and a configured token can have PRs; each repo is cached.
+        // Only projects with a repo and a server GitHub credential can have PRs; each repo is cached.
         const all = projects.list();
         const rows = await Promise.all(all.map((p) => (p.repo ? projectPrs(p) : null)));
         const pending = rows.reduce((n, r) => n + (r?.pending ?? 0), 0);
