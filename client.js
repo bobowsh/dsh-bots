@@ -3937,10 +3937,26 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             'div',
             { key: q.id, 'data-dsh-bots-ask-question': q.id, style: { display: 'flex', flexDirection: 'column', gap: 6 } },
             q.header ? h('div', null, h(Badge, { color: C.label }, str(q.header))) : null,
-            h('div', { style: { fontWeight: 600, fontSize: FONT, wordBreak: 'break-word' } }, questionText(q)),
+            // The native card's order (ApprovalCard.tsx:85-94): the application, then the headline, then the risk
+            // notice, then the scope paragraph.
             intent && str(intent.subject?.name)
-              ? h('div', { 'data-dsh-bots-approval-app': str(intent.subject.name), style: { fontSize: TINY, color: C.muted } }, t('askApprovalApp', { name: str(intent.subject.name) }))
-              : approval && str(approval.tool) ? h('div', { 'data-dsh-bots-approval-tool': approval.tool, style: { fontSize: TINY, color: C.muted } }, t('askApprovalTool', { tool: str(approval.tool) })) : null,
+              ? h(
+                  'div',
+                  { 'data-dsh-bots-approval-app': str(intent.subject.name), style: { display: 'flex', alignItems: 'center', gap: 12, fontWeight: 600, fontSize: FONT } },
+                  str(intent.subject?.icon) ? h('img', { src: str(intent.subject.icon), alt: '', width: 40, height: 40, draggable: false, style: { objectFit: 'contain', flexShrink: 0 } }) : null,
+                  h('strong', null, str(intent.subject.name)),
+                )
+              : null,
+            h('div', { style: { fontWeight: 600, fontSize: FONT, wordBreak: 'break-word' } }, questionText(q)),
+            !intent && approval && str(approval.tool) ? h('div', { 'data-dsh-bots-approval-tool': approval.tool, style: { fontSize: TINY, color: C.muted } }, t('askApprovalTool', { tool: str(approval.tool) })) : null,
+            intent && q.id === 'cua-app-access'
+              ? h(
+                  'div',
+                  { 'data-dsh-bots-approval-risk': true, style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: TINY, color: C.warn } },
+                  h('span', { style: { fontWeight: 600 } }, t('approvalRiskLabel')),
+                  h(Clamp, { t, text: t('approvalRiskNotice'), lines: 8 }),
+                )
+              : null,
             approvalDetail(q) ? h(Clamp, { t, text: approvalDetail(q), lines: 8, style: { fontSize: SMALL, color: C.muted } }) : null,
             ask.native || intent
               ? null
@@ -3964,24 +3980,29 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           ? h(
               'div',
               { 'data-dsh-bots-approval-question': ask.id, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-              // The persistent form is opt-in and says so plainly: the next click must not read as a one-off.
-              memory
-                ? h(
-                    'label',
-                    { style: { display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: SMALL, color: C.muted, cursor: busy ? 'default' : 'pointer' } },
-                    h('input', {
-                      type: 'checkbox', checked: always, disabled: busy, 'data-dsh-bots-approval-remember': ask.id,
-                      onChange: (e) => setAlways(Boolean(e?.target?.checked)), style: { margin: '2px 0 0' },
-                    }),
-                    h('span', null, t(str(intent.subject?.name) ? 'approvalRememberApp' : 'approvalRemember', { name: str(intent.subject?.name) })),
-                  )
-                : null,
+              // The native action row (ApprovalCard.tsx:96-113), same order and same words: the remember checkbox
+              // first, then the outline reject, then the primary allow. The labels do not change with the checkbox;
+              // it switches which callbacks the two buttons run.
               h(
                 'div',
-                { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-                h('span', { style: { fontSize: SMALL, color: C.muted, flex: 1, minWidth: 160 } }, always && memory ? t('approvalAlwaysHint') : t('approvalSessionHint')),
-                h(Btn, { size: 'sm', disabled: busy, onClick: () => chooseApproval('reject'), 'data-dsh-bots-approval-reject': ask.id }, always && memory ? t('approvalRejectAlways') : t('approvalReject')),
-                h(Btn, { kind: 'primary', size: 'sm', disabled: busy, onClick: () => chooseApproval('allow'), 'data-dsh-bots-approval-allow': ask.id }, always && memory ? t('approvalAllowAlways') : textOf(intent.approveText) || t('approvalAllowSession')),
+                { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: memory ? 'space-between' : 'flex-end' } },
+                memory
+                  ? h(
+                      'label',
+                      { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: SMALL, color: C.muted, cursor: busy ? 'default' : 'pointer' } },
+                      h('input', {
+                        type: 'checkbox', checked: always, disabled: busy, 'data-dsh-bots-approval-remember': ask.id,
+                        onChange: (e) => setAlways(Boolean(e?.target?.checked)), style: { margin: 0 },
+                      }),
+                      h('span', null, t(str(intent.subject?.name) ? 'approvalRememberApp' : 'approvalRemember')),
+                    )
+                  : null,
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                  h(Btn, { size: 'sm', disabled: busy, onClick: () => chooseApproval('reject'), 'data-dsh-bots-approval-reject': ask.id }, t('approvalReject')),
+                  h(Btn, { kind: 'primary', size: 'sm', disabled: busy, onClick: () => chooseApproval('allow'), 'data-dsh-bots-approval-allow': ask.id }, textOf(intent.approveText) || t(memory ? 'approvalAllow' : 'approvalAllowOnce')),
+                ),
               ),
               env?.canOpen?.()
                 ? h('div', null, h(Btn, { icon: Icon.chat(14), size: 'sm', 'data-dsh-bots-ask-open': ask.sessionId, onClick: () => (env.openSession?.(ask.sessionId) === true ? undefined : setError(t('openFailed'))) }, t('openConversation')))
@@ -16713,13 +16734,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         approvalAllowOnce: 'Allow once',
         approvalReject: 'Reject',
         askApprovalApp: 'Application: {name}',
+        approvalAllow: 'Allow',
         approvalAllowSession: 'Allow for this session',
-        approvalAllowAlways: 'Always allow',
-        approvalRejectAlways: 'Always deny',
-        approvalRemember: 'Remember this choice',
-        approvalRememberApp: 'Remember this choice for {name}',
-        approvalSessionHint: 'Only for this conversation; the application asks again next time.',
-        approvalAlwaysHint: 'Applies to every session with this application. Undo it in Settings → Computer Use.',
+        approvalRemember: 'Remember my choice',
+        approvalRememberApp: 'Remember my choice for this app',
+        approvalRiskLabel: 'Risks',
+        approvalRiskNotice: 'The agent can access only apps you approve, and can read and control them in the background.\n\nOnline games, messaging apps, and other apps may restrict automation. Violating their rules could result in your account with that app being suspended or banned.\n\nProceed at your own risk. To stop automated control at any time, press Stop in DeepSeek Harness.',
         askContinued: '{name} went on with other work; your answer still reaches it.',
         askMulti: 'Choose all that apply',
         askOtherPlaceholder: 'Or type your own answer',
@@ -18351,12 +18371,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         approvalReject: '拒绝',
         askApprovalApp: '应用：{name}',
         approvalAllowSession: '本会话允许',
-        approvalAllowAlways: '始终允许',
-        approvalRejectAlways: '始终拒绝',
-        approvalRemember: '记住这次选择',
-        approvalRememberApp: '为 {name} 记住这次选择',
-        approvalSessionHint: '只对这个会话生效，下次会再问。',
-        approvalAlwaysHint: '对该应用的所有会话生效。可在 设置 → Computer Use 里撤销。',
+        approvalAllow: '允许',
+        approvalRemember: '记住我的选择',
+        approvalRememberApp: '记住对此应用的选择',
+        approvalRiskLabel: '风险提示',
+        approvalRiskNotice: '智能体只能访问你已授权的应用，并可在后台读取应用内容、操作应用。\n\n网络游戏、即时通讯等应用可能对自动化操作有所限制。违反相关规则可能导致你在该应用中的账号被暂停使用或封禁。\n\n请自行承担使用风险。如需停止自动化操作，可随时点击 DeepSeek Harness 中的停止按钮。',
         askContinued: '{name} 先去做别的了，你的回答仍会送到。',
         askMulti: '可多选',
         askOtherPlaceholder: '或者输入你自己的回答',

@@ -6885,7 +6885,7 @@ test('approvals: a tool waiting for approval says so on its task, and is allowed
   }
 });
 
-test('a Computer Use question: the panel names the application and decides it, offering the persistent grant only when Harness does', async () => {
+test('a Computer Use question: the panel renders the native card (application, risk, remember toggle, reject, allow) and decides it only as Harness does', async () => {
   const cua = (extra = {}) => ({
     id: 'ask-77', botId: 'bot-a', sessionId: 'sess-a', at: Date.now(),
     approval: {
@@ -6903,10 +6903,12 @@ test('a Computer Use question: the panel names the application and decides it, o
   await withAsks({ asks: [cua()] }, async (v) => {
     const card = askCard(v.tree, 'ask-77');
     const text = collect(card).join(' ');
-    for (const s of ['Ada is waiting for your approval', 'Allow agent to control this application via computer use?', 'Application: Notepad', 'Once allowed, the agent can view', 'Remember this choice for Notepad', 'Only for this conversation']) assert.ok(text.includes(s), s);
+    // The native card's own words, in its own order (ApprovalCard.tsx:85-113).
+    for (const s of ['Ada is waiting for your approval', 'Notepad', 'Allow agent to control this application via computer use?', 'Risks', 'The agent can access only apps you approve', 'Once allowed, the agent can view', 'Remember my choice for this app', 'Reject', 'Allow for this session']) assert.ok(text.includes(s), s);
     assert.equal(findAll(card, (n) => n.props['data-dsh-bots-ask-option'] !== undefined || n.props['data-dsh-bots-ask-other'] !== undefined).length, 0, 'no generic options');
     const allow = findAll(card, (n) => n.props['data-dsh-bots-approval-allow'] === 'ask-77')[0];
-    assert.equal(collect(allow).join(''), 'Allow for this session', 'the session grant keeps its own words');
+    assert.equal(collect(allow).join(''), 'Allow for this session', 'the allow button keeps the native label, not a switched one');
+    assert.equal(collect(findAll(card, (n) => n.props['data-dsh-bots-approval-reject'] === 'ask-77')[0]).join(''), 'Reject');
     click(v.tree, 'data-dsh-bots-approval-allow', 'ask-77');
     await v.rerender(1);
     assert.deepEqual(v.posts.at(-1).body, { outcome: 'allowed-once' });
@@ -6914,15 +6916,15 @@ test('a Computer Use question: the panel names the application and decides it, o
     await v.rerender(1);
     assert.deepEqual(v.posts.at(-1).body, { outcome: 'rejected' });
   });
-  // Ticking the remember box turns the next click into the persistent form, and says so plainly.
+  // The native remember toggle switches which action a click runs; the labels stay as they are.
   await withAsks({ asks: [cua()] }, async (v) => {
     findAll(v.tree, (n) => n.props['data-dsh-bots-approval-remember'] === 'ask-77')[0].props.onChange({ target: { checked: true } });
     await v.rerender(1);
     const card = askCard(v.tree, 'ask-77');
     const text = collect(card).join(' ');
-    assert.ok(text.includes('Applies to every session with this application. Undo it in Settings'), text);
-    assert.equal(collect(findAll(card, (n) => n.props['data-dsh-bots-approval-allow'] === 'ask-77')[0]).join(''), 'Always allow');
-    assert.equal(collect(findAll(card, (n) => n.props['data-dsh-bots-approval-reject'] === 'ask-77')[0]).join(''), 'Always deny');
+    assert.ok(text.includes('Remember my choice for this app'), text);
+    assert.equal(collect(findAll(card, (n) => n.props['data-dsh-bots-approval-allow'] === 'ask-77')[0]).join(''), 'Allow for this session', 'the native card never relabels its buttons');
+    assert.equal(collect(findAll(card, (n) => n.props['data-dsh-bots-approval-reject'] === 'ask-77')[0]).join(''), 'Reject');
     click(v.tree, 'data-dsh-bots-approval-allow', 'ask-77');
     await v.rerender(1);
     assert.deepEqual(v.posts.at(-1).body, { outcome: 'allowed-always' });
@@ -6934,7 +6936,9 @@ test('a Computer Use question: the panel names the application and decides it, o
   await withAsks({ asks: [cua({ remember: undefined })] }, async (v) => {
     const card = askCard(v.tree, 'ask-77');
     assert.equal(findAll(card, (n) => n.props['data-dsh-bots-approval-remember'] !== undefined).length, 0);
-    assert.match(collect(card).join(' '), /Only for this conversation/);
+    const text = collect(card).join(' ');
+    assert.doesNotMatch(text, /Remember my choice/, 'no toggle to widen a grant Harness does not offer');
+    assert.ok(text.includes('Reject') && text.includes('Allow for this session'), text);
     click(v.tree, 'data-dsh-bots-approval-allow', 'ask-77');
     await v.rerender(1);
     assert.deepEqual(v.posts.at(-1).body, { outcome: 'allowed-once' });
