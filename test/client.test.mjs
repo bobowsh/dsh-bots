@@ -7203,8 +7203,7 @@ test('the Tasks and Needs content column is the chat column width and follows a 
   shim('localStorage', { getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v), removeItem: (k) => saved.delete(k) });
   shim('ResizeObserver', class {
     constructor(measure) { this.measure = measure; }
-    // The scrolling host carries 24px of side padding, so its content box is 48px narrower than its client width.
-    observe(el) { el.resize = () => this.measure([{ target: el, contentRect: { width: el.clientWidth - 48 } }]); el.resize(); }
+    observe(el) { el.resize = () => this.measure([{ contentRect: { width: el.clientWidth } }]); el.resize(); }
     disconnect() {}
   });
   const v = await threadsChat();
@@ -7275,7 +7274,9 @@ test('task and need detail pages resize directly on their own drag edges and per
   shim('localStorage', { getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v), removeItem: (k) => saved.delete(k) });
   shim('ResizeObserver', class {
     constructor(measure) { this.measure = measure; }
-    observe(el) { el.resize = () => this.measure([{ contentRect: { width: el.clientWidth } }]); el.resize(); }
+    // The scrolling host carries 24px of side padding, so its content box is 48px narrower than its client width:
+    // a fix that reads the content box instead of the client width must show up here as 48px less room.
+    observe(el) { el.resize = () => this.measure([{ target: el, contentRect: { width: el.clientWidth - 48 } }]); el.resize(); }
     disconnect() {}
   });
   const pointer = (x) => ({ pointerId: 1, isPrimary: true, button: 0, clientX: x, currentTarget: { setPointerCapture() {} } });
