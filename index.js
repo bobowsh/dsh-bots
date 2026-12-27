@@ -5372,7 +5372,73 @@ export function apply(ctx, config, deps = {}) {
   // --- questions a bot asks (Harness's ask_user_question), answered from the panel or its chat too ---
   /** The code of a user-questions error (`UserQuestionError`, or one a Client sent back as plain data). */
   const codeOf = (error) => (error && typeof error === 'object' && typeof error.code === 'string' ? error.code : '');
-  /** One question as the panel shows it; an approval or a plan review only by its text (the conversation answers it). */
+  /** Text by language from Harness's `{ en, zh, ... }` display maps, or undefined. */
+  function textByLang(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    const out = {};
+    for (const [lang, text] of Object.entries(value)) if (/^[a-z]{2}$/.test(lang) && typeof text === 'string' && text.trim()) out[lang] = clip(text.trim(), 1200).text;
+    return Object.keys(out).length ? out : undefined;
+  }
+  /**
+   * The actions of one approval-intent question (`cua-app-access`, `cua-system-input`), when the panel can decide it
+   * the way the conversation's card does: one question, one choice, and the approve/reject labels among its own
+   * options. `remember` only when Harness itself offers a persistent pair.
+   */
+  function approvalActions(q) {
+    const intent = q && typeof q === 'object' && q.intent && typeof q.intent === 'object' ? q.intent : null;
+    if (!intent || intent.kind !== 'approval' || q.multiSelect === true) return null;
+    const labels = Array.isArray(q.options) ? q.options.map((o) => (o && typeof o.label === 'string' ? o.label : '')).filter(Boolean) : [];
+    const has = (label) => typeof label === 'string' && label !== '' && labels.includes(label);
+    if (!has(intent.approve) || !has(intent.reject)) return null;
+    const remember = intent.remember && typeof intent.remember === 'object' && has(intent.remember.approve) && has(intent.remember.reject)
+      ? { approve: intent.remember.approve, reject: intent.remember.reject }
+      : undefined;
+    return { approve: intent.approve, reject: intent.reject, ...(remember ? { remember } : {}) };
+  }
+  /**
+   * An approval-intent question as the panel shows it (Bots 0.36): the person's own words by language, the
+   * application it is about, and the actions the conversation's card offers. Anything the panel could not answer
+   * exactly as that card does yields null, and the question stays in the conversation.
+   */
+  function approvalQuestion(q) {
+    const actions = approvalActions(q);
+    if (!actions) return null;
+    const intent = q.intent;
+    const subject = intent.subject && typeof intent.subject === 'object' && typeof intent.subject.name === 'string' && intent.subject.name.trim()
+      ? { name: clip(intent.subject.name.trim(), 120).text }
+      : undefined;
+    const question = textByLang(intent.display?.question);
+    const detail = textByLang(intent.display?.detail);
+    const approveText = textByLang(intent.display?.approve);
+    const said = question ?? (typeof q.question === 'string' && q.question.trim() ? { en: clip(q.question.trim(), 600).text } : undefined);
+    const display = said ? Object.fromEntries(Object.entries(said).map(([lang, text]) => [lang, subject ? `${text} (${subject.name})` : text])) : undefined;
+    return {
+      kind: 'approval',
+      ...actions,
+      ...(approveText ? { approveText } : {}),
+      ...(subject ? { subject } : {}),
+      ...(said ? { question: said } : {}),
+      ...(detail ? { detail } : {}),
+      ...(display ? { display } : {}),
+    };
+  }
+  /**
+   * What one approval answer means: the Harness outcome for a tool waiting for approval, or the exact label of an
+   * approval-intent question the conversation's card would send. The two `…-always` outcomes need Harness's own
+   * persistent pair, so a shape without it refuses them.
+   */
+  function approvalChoice(approval, outcome) {
+    if (approval.kind !== 'approval') {
+      return outcome === 'allowed-once' || outcome === 'rejected' ? { outcome } : null;
+    }
+    if (outcome === 'allowed-once') return { label: approval.approve };
+    if (outcome === 'rejected') return { label: approval.reject };
+    if (!approval.remember) return null;
+    if (outcome === 'allowed-always') return { label: approval.remember.approve };
+    if (outcome === 'rejected-always') return { label: approval.remember.reject };
+    return null;
+  }
+  /** One question as the panel shows it; a plan review only by its text (the conversation answers it). */
   function askItem(q, native) {
     const options = Array.isArray(q?.options) ? q.options.filter((o) => typeof o?.label === 'string').map((o) => ({ label: o.label, ...(typeof o.description === 'string' && o.description ? { description: o.description } : {}) })) : null;
     return {
@@ -5507,17 +5573,20 @@ export function apply(ctx, config, deps = {}) {
    * can ask (`NO_PROVIDER`) it waits for the panel; the request's abort, or any other failure, ends
    * it. The chain gets a signal that also aborts once the panel answered, so the window's card closes.
    * A timed question whose wait ran out (`ASK_TIMED_OUT`) stays answerable (`continued`): the panel
-   * answers it through `userQuestions.answer`. Approvals and plan reviews are only recorded; the
-   * conversation answers them.
+   * answers it through `userQuestions.answer`. Approval-intent questions (Computer Use asking to control an
+   * application, or for the system keyboard and mouse) are decided here too, with the conversation's own
+   * labels (Bots 0.36): the panel's card and the conversation's card race, and the first answer wins.
+   * Plan reviews are only recorded; the conversation answers them.
    */
   function askRequest(request, next) {
     const sessionId = request?.agent?.session?.id;
     const bot = botOfSession(sessionId);
     const questions = Array.isArray(request?.questions) ? request.questions : [];
     if (!bot || questions.length === 0) return next();
-    const native = questions.some((q) => q?.intent?.kind === 'approval' || q?.intent?.kind === 'plan-review');
+    const approval = questions.length === 1 ? approvalQuestion(questions[0]) : null;
+    const native = !approval && questions.some((q) => q?.intent?.kind === 'approval' || q?.intent?.kind === 'plan-review');
     const ticket = ticketOf(sessionId);
-    const ask = { id: `ask-${randomUUID()}`, botId: bot.id, sessionId, ...(ticket ? { ticketId: ticket.id } : {}), at: nowMs(), ...(native ? { native: true } : {}), questions: questions.map((q) => askItem(q, native)) };
+    const ask = { id: `ask-${randomUUID()}`, botId: bot.id, sessionId, ...(ticket ? { ticketId: ticket.id } : {}), at: nowMs(), ...(native ? { native: true } : {}), ...(approval ? { approval } : {}), questions: questions.map((q) => askItem(q, native)) };
     asks.set(ask.id, ask);
     askNotice(ask, bot);
     const chain = () => {
@@ -5669,18 +5738,29 @@ export function apply(ctx, config, deps = {}) {
   }
   /**
    * POST /asks/:id/answer `{answers}`: the panel answers a waiting question; the timeline shows what was
-   * answered. An approval takes `{outcome}`: 'allowed-once' or 'rejected' (Bots 0.17.2). `chat`: the chat it
-   * was answered from (`{via, who, thread}`, see `chatAnswer`), for the timeline.
+   * answered. An approval takes `{outcome}`: 'allowed-once' or 'rejected' (Bots 0.17.2), plus
+   * 'allowed-always'/'rejected-always' for an approval-intent question whose conversation card offers
+   * them (Bots 0.36). `chat`: the chat it was answered from (`{via, who, thread}`, see `chatAnswer`).
    */
   async function answerAsk(id, body, chat = null) {
     const ask = asks.get(String(id ?? ''));
     if (!ask) return { ok: false, reason: 'no such question: it was answered already or is no longer waiting' };
     if (ask.approval) {
       const outcome = body?.outcome;
-      if (outcome !== 'allowed-once' && outcome !== 'rejected') return { ok: false, reason: 'answer an approval with outcome "allowed-once" or "rejected"' };
+      const choice = approvalChoice(ask.approval, outcome);
+      if (!choice) return { ok: false, reason: 'answer an approval with outcome "allowed-once" or "rejected" (or "allowed-always"/"rejected-always" when the question offers them)' };
       if (!ask.settle) return { ok: false, reason: 'the approval is no longer waiting' };
-      ask.settle(outcome);
-      if (chat) ctx.logger?.info?.(`bots: ${outcome === 'rejected' ? 'rejected' : 'allowed once'} ${ask.approval.tool || 'a tool'} for @${store.get(ask.botId)?.handle ?? ask.botId} from ${chat.via}${chat.who ? ` (${chat.who})` : ''}`);
+      // An approval-intent question settles with the very label its own options carry, so Computer Use reads the
+      // answer exactly as it reads the conversation card's.
+      if (choice.label !== undefined) ask.settle({ answers: [{ id: ask.questions[0].id, selected: [choice.label] }] });
+      else ask.settle(choice.outcome);
+      if (chat) {
+        const what = ask.approval.kind === 'approval'
+          ? `computer use${ask.approval.subject?.name ? ` on ${ask.approval.subject.name}` : ''}`
+          : ask.approval.tool || 'a tool';
+        const verb = outcome === 'rejected' || outcome === 'rejected-always' ? 'rejected' : outcome === 'allowed-always' ? 'always allowed' : 'allowed once';
+        ctx.logger?.info?.(`bots: ${verb} ${what} for @${store.get(ask.botId)?.handle ?? ask.botId} from ${chat.via}${chat.who ? ` (${chat.who})` : ''}`);
+      }
       return { ok: true };
     }
     if (ask.native) return { ok: false, reason: 'this one is answered in the conversation' };

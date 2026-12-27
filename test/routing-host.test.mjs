@@ -2206,7 +2206,9 @@ test('approvals and plan reviews show in the panel as waiting in the conversatio
   const env = boot();
   const { h, api } = env;
   const agent = h.agentsById.get(await api.userSend(api.store.find('atlas'), 'Clean up'));
-  const approval = [{ id: 'perm', question: 'Allow rm -rf build?', detail: 'Deletes the build folder.', options: [{ label: 'Allow' }, { label: 'Deny' }], intent: { kind: 'approval', approve: 'Allow', reject: 'Deny' } }];
+  // Its approve label names none of the question's own options, so the panel cannot decide it as the conversation
+  // does: it waits there (a shape the panel can answer is covered by the Computer Use tests below).
+  const approval = [{ id: 'perm', question: 'Allow rm -rf build?', detail: 'Deletes the build folder.', options: [{ label: 'Allow it' }, { label: 'Deny' }], intent: { kind: 'approval', approve: 'Allow', reject: 'Deny' } }];
   let seen;
   let answerInWindow;
   const { request, out } = askUser(h, agent, approval, { native: (req) => ((seen = req), new Promise((resolve) => (answerInWindow = resolve))) });
@@ -2222,6 +2224,115 @@ test('approvals and plan reviews show in the panel as waiting in the conversatio
   // With no window, a plan review fails as it does without the plugin.
   const review = [{ id: 'plan', question: 'Approve the plan?', detail: '1. Do it', options: [{ label: 'Approve' }, { label: 'Revise' }], intent: { kind: 'plan-review', approve: 'Approve' } }];
   await assert.rejects(askUser(h, agent, review, { native: noWindow }).out, /NO_PROVIDER/);
+  assert.deepEqual(api.state().asks, []);
+  env.dispose();
+});
+
+// --- approval-intent questions (Computer Use, Bots 0.36): the panel decides them with Harness's own labels -----
+
+/** `cua-app-access` as dsh-cua asks it: one question, four actions, the persistent pair among them. */
+const CUA_QUESTION = [{
+  id: 'cua-app-access',
+  question: 'Allow computer use to launch if needed, read, capture, and control Notepad?',
+  detail: 'Once allowed, the agent can view and operate this app.',
+  options: [{ label: 'Allow for this session' }, { label: 'Deny' }, { label: 'Always allow' }, { label: 'Always deny' }],
+  intent: {
+    kind: 'approval', approve: 'Allow for this session', reject: 'Deny',
+    remember: { approve: 'Always allow', reject: 'Always deny' },
+    subject: { name: 'Notepad' },
+    display: {
+      question: { en: 'Allow agent to control this application via computer use?', zh: '允许智能体自动操作此应用吗？' },
+      detail: { en: 'Once allowed, the agent can view and operate this app.', zh: '允许后可以查看并操作。' },
+      approve: { en: 'Allow for this session', zh: '本会话允许' },
+    },
+  },
+}];
+/** The same question where no persistent grant is available (only the session pair is offered). */
+const CUA_SESSION_ONLY = [{
+  id: 'cua-app-access',
+  question: 'Allow computer use to launch if needed, read, capture, and control Notepad?',
+  detail: 'Once allowed, the agent can view and operate this app.',
+  options: [{ label: 'Allow for this session' }, { label: 'Deny' }],
+  intent: { kind: 'approval', approve: 'Allow for this session', reject: 'Deny', subject: { name: 'Notepad' } },
+}];
+
+test('a Computer Use question: the panel decides it with Harness\'s own labels, and the window\'s card is withdrawn', async () => {
+  const env = boot();
+  const { h, api } = env;
+  const atlas = api.store.find('atlas');
+  const agent = h.agentsById.get(await api.userSend(atlas, 'Open Notepad'));
+  let windowSignal;
+  const { out } = askUser(h, agent, CUA_QUESTION, { native: (req) => ((windowSignal = req.signal), new Promise(() => {})) });
+  const [ask] = api.state().asks;
+  assert.equal(ask.native, undefined, 'the panel answers it, so it is not a conversation-only wait');
+  assert.deepEqual(ask.approval, {
+    kind: 'approval',
+    approve: 'Allow for this session',
+    reject: 'Deny',
+    remember: { approve: 'Always allow', reject: 'Always deny' },
+    approveText: { en: 'Allow for this session', zh: '本会话允许' },
+    subject: { name: 'Notepad' },
+    question: { en: 'Allow agent to control this application via computer use?', zh: '允许智能体自动操作此应用吗？' },
+    detail: { en: 'Once allowed, the agent can view and operate this app.', zh: '允许后可以查看并操作。' },
+    display: { en: 'Allow agent to control this application via computer use? (Notepad)', zh: '允许智能体自动操作此应用吗？ (Notepad)' },
+  });
+  assert.deepEqual(ask.questions.map((q) => q.id), ['cua-app-access']);
+  assert.equal(api.state().bots.find((b) => b.id === atlas.id).asking, 1);
+  // Only an outcome decides it: answers written like a question's are refused and it keeps waiting.
+  assert.match((await decideRoute(api, ask.id, { answers: [{ id: 'cua-app-access', selected: ['Deny'] }] })).reason, /outcome "allowed-once"/);
+  assert.equal(api.state().asks.length, 1);
+  assert.deepEqual(await decideRoute(api, ask.id, { outcome: 'allowed-once' }), { ok: true });
+  assert.deepEqual(await out, { answers: [{ id: 'cua-app-access', selected: ['Allow for this session'] }] });
+  assert.equal(windowSignal.aborted, true, 'the window card is withdrawn');
+  assert.deepEqual(api.state().asks, []);
+  assert.equal(api.state().bots.find((b) => b.id === atlas.id).asking, 0);
+  assert.match((await decideRoute(api, ask.id, { outcome: 'rejected' })).reason, /no such question/);
+  env.dispose();
+});
+
+test('a Computer Use question: deny, and the persistent pair when Harness offers it', async () => {
+  const env = boot();
+  const { h, api } = env;
+  const agent = h.agentsById.get(await api.userSend(api.store.find('atlas'), 'Open Notepad'));
+  for (const [outcome, label] of [
+    ['rejected', 'Deny'],
+    ['allowed-always', 'Always allow'],
+    ['rejected-always', 'Always deny'],
+  ]) {
+    const { out } = askUser(h, agent, CUA_QUESTION);
+    const [ask] = api.state().asks;
+    assert.deepEqual(await decideRoute(api, ask.id, { outcome }), { ok: true });
+    assert.deepEqual(await out, { answers: [{ id: 'cua-app-access', selected: [label] }] });
+    assert.deepEqual(api.state().asks, []);
+  }
+  // Without Harness's persistent pair the panel offers only the session pair, and refuses the always outcomes:
+  // nobody widens a grant the conversation's own card does not offer.
+  const { out } = askUser(h, agent, CUA_SESSION_ONLY);
+  const [ask] = api.state().asks;
+  assert.equal(ask.approval.remember, undefined);
+  for (const outcome of ['allowed-always', 'rejected-always', 'maybe']) {
+    assert.match((await decideRoute(api, ask.id, { outcome })).reason, /outcome "allowed-once" or "rejected"/);
+  }
+  assert.equal(api.state().asks.length, 1);
+  assert.deepEqual(await decideRoute(api, ask.id, { outcome: 'allowed-once' }), { ok: true });
+  assert.deepEqual(await out, { answers: [{ id: 'cua-app-access', selected: ['Allow for this session'] }] });
+  env.dispose();
+});
+
+test('a bot set to approve tools automatically never allows a Computer Use question, and a stopped call leaves it', async () => {
+  const env = boot();
+  const { h, api } = env;
+  const forge = api.store.save({ name: 'Forge' });
+  api.routes.save.post({ bot: { id: forge.id, autoApprove: true } });
+  assert.equal(api.store.get(forge.id).autoApprove, true);
+  const agent = h.agentsById.get(await api.userSend(api.store.get(forge.id), 'Open Notepad'));
+  const stop = new AbortController();
+  const { out } = askUser(h, agent, CUA_QUESTION, { signal: stop.signal, native: () => new Promise(() => {}) });
+  const [ask] = api.state().asks;
+  assert.equal(api.state().asks.length, 1, 'asked, never allowed automatically');
+  assert.equal(ask.botId, forge.id);
+  stop.abort(new Error('the turn stopped'));
+  await assert.rejects(out);
   assert.deepEqual(api.state().asks, []);
   env.dispose();
 });

@@ -5,6 +5,10 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.36.0 — 2026-12-27
+
+- **Computer Use's permission request can be answered in the Bots panel.** It used to be answerable only in the conversation that asked, so you had to switch there first; now a bot's chat and its task page show the same card, naming the application and the risk, with **Allow for this session** and **Deny**, and answering it there works exactly as in the conversation while the other card closes. When Harness offers the persistent pair, the panel offers it too: tick **Always allow <application>** and then allow, and the grant holds for that application (it lives in Computer Use's own application permissions; undo it in **Settings → Computer Use**). Without that pair the panel offers the session grant only and never invents a persistent one. Deciding never steals focus: the card shows up in Bots only, no window comes forward and no system notification is posted.
+
 ## 0.35.0 — 2026-12-25
 
 - **A request's page lists every task behind it, as a list or as a tree.** It used to list only the request's own tasks, and a sub-task a teammate handed on showed only on its parent's page; now sub-tasks of every level are there, and the counts on the button and the title include them. In **List** a sub-task names the task it is part of; **Tree** starts from the request and shows who handed work to whom, and a click on a task opens it. Its lines stand for handing out only, not for the order the work runs in. This browser remembers the view you picked. Progress on the board still counts only the request's own tasks, so it may show fewer than this list. The phone app still lists only the request's own tasks for now.

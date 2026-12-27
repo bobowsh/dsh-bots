@@ -6885,6 +6885,62 @@ test('approvals: a tool waiting for approval says so on its task, and is allowed
   }
 });
 
+test('a Computer Use question: the panel names the application and decides it, offering the persistent grant only when Harness does', async () => {
+  const cua = (extra = {}) => ({
+    id: 'ask-77', botId: 'bot-a', sessionId: 'sess-a', at: Date.now(),
+    approval: {
+      kind: 'approval',
+      approve: 'Allow for this session', reject: 'Deny',
+      remember: { approve: 'Always allow', reject: 'Always deny' },
+      approveText: { en: 'Allow for this session', zh: '本会话允许' },
+      subject: { name: 'Notepad' },
+      question: { en: 'Allow agent to control this application via computer use?', zh: '允许智能体自动操作此应用吗？' },
+      detail: { en: 'Once allowed, the agent can view and operate this app.', zh: '允许后可以查看并操作。' },
+      ...extra,
+    },
+    questions: [{ id: 'cua-app-access', question: 'Allow computer use to launch if needed, read, capture, and control Notepad?' }],
+  });
+  await withAsks({ asks: [cua()] }, async (v) => {
+    const card = askCard(v.tree, 'ask-77');
+    const text = collect(card).join(' ');
+    for (const s of ['Ada is waiting for your approval', 'Allow agent to control this application via computer use?', 'Application: Notepad', 'Once allowed, the agent can view', 'Always allow Notepad', 'Only for this conversation']) assert.ok(text.includes(s), s);
+    assert.equal(findAll(card, (n) => n.props['data-dsh-bots-ask-option'] !== undefined || n.props['data-dsh-bots-ask-other'] !== undefined).length, 0, 'no generic options');
+    const allow = findAll(card, (n) => n.props['data-dsh-bots-approval-allow'] === 'ask-77')[0];
+    assert.equal(collect(allow).join(''), 'Allow for this session', 'the session grant keeps its own words');
+    click(v.tree, 'data-dsh-bots-approval-allow', 'ask-77');
+    await v.rerender(1);
+    assert.deepEqual(v.posts.at(-1).body, { outcome: 'allowed-once' });
+    click(v.tree, 'data-dsh-bots-approval-reject', 'ask-77');
+    await v.rerender(1);
+    assert.deepEqual(v.posts.at(-1).body, { outcome: 'rejected' });
+  });
+  // Ticking the remember box turns the next click into the persistent form, and says so plainly.
+  await withAsks({ asks: [cua()] }, async (v) => {
+    findAll(v.tree, (n) => n.props['data-dsh-bots-approval-remember'] === 'ask-77')[0].props.onChange({ target: { checked: true } });
+    await v.rerender(1);
+    const card = askCard(v.tree, 'ask-77');
+    const text = collect(card).join(' ');
+    assert.ok(text.includes('Applies to every session with this application. Undo it in Settings'), text);
+    assert.equal(collect(findAll(card, (n) => n.props['data-dsh-bots-approval-allow'] === 'ask-77')[0]).join(''), 'Always allow');
+    assert.equal(collect(findAll(card, (n) => n.props['data-dsh-bots-approval-reject'] === 'ask-77')[0]).join(''), 'Always deny');
+    click(v.tree, 'data-dsh-bots-approval-allow', 'ask-77');
+    await v.rerender(1);
+    assert.deepEqual(v.posts.at(-1).body, { outcome: 'allowed-always' });
+    click(v.tree, 'data-dsh-bots-approval-reject', 'ask-77');
+    await v.rerender(1);
+    assert.deepEqual(v.posts.at(-1).body, { outcome: 'rejected-always' });
+  });
+  // No persistent grant offered: no remember box, and only the session pair is sent.
+  await withAsks({ asks: [cua({ remember: undefined })] }, async (v) => {
+    const card = askCard(v.tree, 'ask-77');
+    assert.equal(findAll(card, (n) => n.props['data-dsh-bots-approval-remember'] !== undefined).length, 0);
+    assert.match(collect(card).join(' '), /Only for this conversation/);
+    click(v.tree, 'data-dsh-bots-approval-allow', 'ask-77');
+    await v.rerender(1);
+    assert.deepEqual(v.posts.at(-1).body, { outcome: 'allowed-once' });
+  });
+});
+
 test('questions: a task\'s question puts it under Needs you; several questions are ticked and submitted; an approval opens the conversation', async () => {
   const taskAsk = { id: 'ask-2', botId: 'bot-b', sessionId: 'ticket-tworking1', ticketId: 'tworking1', at: Date.now(), continued: true, questions: [{ id: 'tools', question: 'Which checks?', multiSelect: true, options: [{ label: 'Lint' }, { label: 'Test' }] }, { id: 'name', question: 'Name the release?' }] };
   const approval = { id: 'ask-3', botId: 'bot-a', sessionId: 'sess-a', at: Date.now(), native: true, questions: [{ id: 'perm', question: 'Allow rm -rf build?' }] };
@@ -7976,9 +8032,9 @@ test('threads: a Host that runs another Bots than this page says to restart Harn
   const stale = await threadsChat({ state: { botsVersion: '0.9.0' } });
   const [banner] = findAll(stale.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined);
   assert.equal(banner?.props['data-dsh-bots-version-stale'], '0.9.0');
-  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.35\.0\. Quit and reopen Harness/);
+  assert.match(collect(banner).join(' '), /Harness still runs Bots 0\.9\.0; this page is 0\.36\.0\. Quit and reopen Harness/);
   stale.hooks.runCleanups();
-  for (const state of [{ botsVersion: '0.35.0' }, { version: 7 }, {}]) {
+  for (const state of [{ botsVersion: '0.36.0' }, { version: 7 }, {}]) {
     const v = await threadsChat({ state });
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-version-stale'] !== undefined).length, 0, JSON.stringify(state));
     v.hooks.runCleanups();
@@ -11745,4 +11801,3 @@ test('voice input #175: no native entry keeps composer intact; late registration
     assert.equal(m.textarea(m.current).props.value, 'still works', 'draft preserved across voice slot toggles');
   } finally { m.cleanup(); }
 });
-

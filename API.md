@@ -1036,7 +1036,7 @@ waiting in a bot's home; task rows and views carry `asking: true` (and `askingAp
 
 | Method | Path | Body | Answer |
 |---|---|---|---|
-| POST | `asks/<id>/answer` | a question: `{ answers: { id, selected: string[], custom? }[] }`; an approval: `{ outcome: 'allowed-once' \| 'rejected' }` | `{ ok: true }`, or `{ ok: false, reason }`: unknown or already answered, a `native` question, or an invalid answer (every question needs exactly one item, labels must be offered ones, a single choice takes one option or `custom`, none may be empty) |
+| POST | `asks/<id>/answer` | a question: `{ answers: { id, selected: string[], custom? }[] }`; an approval: `{ outcome: 'allowed-once' \| 'rejected' }`, or for an approval-intent question (Computer Use) also `'allowed-always'` / `'rejected-always'` when Harness offered them | `{ ok: true }`, or `{ ok: false, reason }`: unknown or already answered, a `native` question, or an invalid answer (every question needs exactly one item, labels must be offered ones, a single choice takes one option or `custom`, none may be empty) |
 
 A panel answer to a question is logged in the timeline as a user message, `"<question>\n→ <answer>"`, with `ticket`
 for a task; an approval is not logged. A chat the turn came from gets one notice per question, or that the bot waits
