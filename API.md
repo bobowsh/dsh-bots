@@ -1036,10 +1036,11 @@ waiting in a bot's home; task rows and views carry `asking: true` (and `askingAp
 
 | Method | Path | Body | Answer |
 |---|---|---|---|
-| POST | `asks/<id>/answer` | a question: `{ answers: { id, selected: string[], custom? }[] }`; an approval: `{ outcome: 'allowed-once' \| 'rejected' }` | `{ ok: true }`, or `{ ok: false, reason }`: unknown or already answered, a `native` question, or an invalid answer (every question needs exactly one item, labels must be offered ones, a single choice takes one option or `custom`, none may be empty) |
+| POST | `asks/<id>/answer` | a question: `{ answers: { id, selected: string[], custom? }[] }`; an approval: `{ outcome: 'allowed-once' \| 'rejected' }`, or for an approval-intent question (Computer Use) also `'allowed-always'` / `'rejected-always'` when Harness offered them | `{ ok: true }`, or `{ ok: false, reason }`: unknown or already answered, a `native` question **without** an approval (a plan review, or an approval question the panel cannot answer exactly as the conversation does: not one question, a multiple choice, or approve/reject labels that are not among its own options), or an invalid answer (every question needs exactly one item, labels must be offered ones, a single choice takes one option or `custom`, none may be empty) |
 
 A panel answer to a question is logged in the timeline as a user message, `"<question>\n→ <answer>"`, with `ticket`
-for a task; an approval is not logged. A chat the turn came from gets one notice per question, or that the bot waits
+for a task; an approval is not written to the timeline (only the server log gets a line, for a panel decision too).
+A chat the turn came from gets one notice per question, or that the bot waits
 for approval, in the bot's language. The bot that asked for the task hears what it waits for: `bot_ticket` `status`
 answers with it instead of sending a status request, `bot_send_message` adding to the task says so, and `bot_recall`
 cards carry `waiting_for: "the person's approval in its conversation: <question>"` (a question: `"the person's answer

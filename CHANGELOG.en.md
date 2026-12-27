@@ -5,6 +5,10 @@
 What changed in each version of Bots, newest first, and what to do after upgrading. Bots tells you when a new
 version is out ([Updates](docs/guide.en.md#updates)).
 
+## 0.36.0 — 2026-12-27
+
+- **Computer Use's permission request can be answered in the Bots panel, on a card that looks like the conversation's.** It used to be answerable only in the conversation that asked, so you had to switch there first; now a bot's chat and its task page show the same content: a "Waiting for approval" strip, the application's icon and name, the title, the risk notice (on the application-access question only), the scope paragraph, and the buttons. The words and control order are copied from Harness's own approval card rather than invented. There are two real shapes, as in Harness: when it can persist the grant the card shows a **Remember my choice for this app** box with **Reject** and **Allow** — leaving it unticked allows this once, ticking it and choosing Allow holds for that application (through Computer Use's own application permissions; undo it in **Settings → Computer Use**); when it cannot, there is no box and only **Reject** / **Allow for this session**. A decision in the panel leaves a log line, persistent ones included. Deciding never steals focus: the card shows up in Bots only, no window comes forward and no system notification is posted.
+
 ## 0.35.0 — 2026-12-25
 
 - **A request's page lists every task behind it, as a list or as a tree.** It used to list only the request's own tasks, and a sub-task a teammate handed on showed only on its parent's page; now sub-tasks of every level are there, and the counts on the button and the title include them. In **List** a sub-task names the task it is part of; **Tree** starts from the request and shows who handed work to whom, and a click on a task opens it. Its lines stand for handing out only, not for the order the work runs in. This browser remembers the view you picked. Progress on the board still counts only the request's own tasks, so it may show fewer than this list. The phone app still lists only the request's own tasks for now.

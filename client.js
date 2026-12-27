@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
     const NS = 'bots';
     const PANEL_ID = 'bots';
     /** The Bots this page is (package.json): the Host says which one it runs, and a stale Host is pointed out. */
-    const BOTS_VERSION = '0.35.0';
+    const BOTS_VERSION = '0.36.0';
     /** The version and GitHub link at the foot of the rail, from the shared update block once apply(ctx) has run. */
     let About = null;
     /** What the page can ask of Harness for a file card (`canPreview`, `previewFile`), once apply(ctx) has run. */
@@ -3876,15 +3876,32 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /**
      * A bot's question at the bottom of its chat or task. One single-choice question is answered by a
      * click on an option; several questions, or a multiple choice, are ticked and submitted. "Other"
-     * takes your own words. An approval or a plan review is answered in the conversation.
+     * takes your own words. A tool waiting for approval, and a Computer Use approval-intent question
+     * (Bots 0.36), are decided here too with the conversation card's own labels; a plan review is
+     * answered in the conversation.
      */
     function AskCard({ t, ask, env, onAnswered }) {
       const [picks, setPicks] = useState({});
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
+      // Whether the persistent form of this approval was chosen ("always"), as the conversation's card
+      // does with its remember toggle.
+      const [always, setAlways] = useState(false);
       const name = botName(t, ask.botId);
       const questions = ask.questions.filter((q) => q && typeof q.id === 'string');
-      const quick = !ask.native && questions.length === 1 && !questions[0].multiSelect;
+      const approval = ask.approval && typeof ask.approval === 'object' ? ask.approval : null;
+      // An approval-intent question: Computer Use asking to control an application, or for the system
+      // keyboard and mouse. Only a shape the panel can answer exactly as the conversation's card does
+      // carries `kind`.
+      const intent = approval?.kind === 'approval' ? approval : null;
+      const memory = intent?.remember && typeof intent.remember === 'object' ? intent.remember : null;
+      const lang = langOf(t);
+      /** One localized text of the question as Harness sent it (`{ en, zh, ... }`), or ''. */
+      const textOf = (value) => {
+        const map = value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+        return map ? str(map[lang]) || str(map.en) : '';
+      };
+      const quick = !ask.native && !intent && questions.length === 1 && !questions[0].multiSelect;
       const pickOf = (q) => picks[q.id] ?? NO_PICK;
       const change = (q, fn) => setPicks((all) => ({ ...all, [q.id]: { ...(all[q.id] ?? NO_PICK), ...fn(all[q.id] ?? NO_PICK) } }));
       const item = (q, p) => ({ id: q.id, selected: p.selected, ...(p.custom.trim() ? { custom: p.custom.trim() } : {}) });
@@ -3903,8 +3920,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .finally(() => setBusy(false));
       };
       const submit = () => (complete ? post(questions.map((q) => item(q, pickOf(q)))) : undefined);
-      // A tool waiting for approval (Bots 0.17.2): allowed once or rejected here, or in the conversation.
-      const approval = ask.approval && typeof ask.approval === 'object' ? ask.approval : null;
+      // A tool waiting for approval (Bots 0.17.2), or a Computer Use question (Bots 0.36): decided here, or in
+      // the conversation; the first answer settles it.
       const decide = (outcome) => {
         if (busy) return;
         setBusy(true);
@@ -3919,6 +3936,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           .finally(() => setBusy(false));
       };
       const approvalText = (q) => str(approval?.display?.[langOf(t)]) || str(approval?.display?.en) || str(q.question);
+      const questionText = (q) => (intent ? textOf(intent.question) || str(q.question) : approval ? approvalText(q) : str(q.question));
+      const approvalDetail = (q) => (intent ? textOf(intent.detail) || str(q.detail) : str(q.detail));
+      // A scoped approval: "always" is its own action, and only offered when Harness offered it.
+      const chooseApproval = (kind) => {
+        if (busy) return;
+        const persistent = Boolean(always && memory);
+        decide(kind === 'allow' ? (persistent ? 'allowed-always' : 'allowed-once') : persistent ? 'rejected-always' : 'rejected');
+      };
       const choose = (q, label) => {
         if (quick) return post([{ id: q.id, selected: [label] }]);
         change(q, (p) => (q.multiSelect ? { selected: p.selected.includes(label) ? p.selected.filter((x) => x !== label) : [...p.selected, label] } : { selected: [label], custom: '' }));
@@ -3926,17 +3951,37 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return h(
         'div',
         { className: 'dshb-card dshb-fade', 'data-dsh-bots-ask': ask.id, 'data-native': ask.native ? true : undefined, style: { borderColor: tint(C.warn, 55), display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 8 } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, fontWeight: 600, color: C.warn } }, Icon.question(13), t(approval ? 'askApprovalTitle' : ask.native ? 'askNativeTitle' : 'askTitle', { name })),
+        // The native strip says "Waiting for approval" and names nobody: the card sits in the conversation it belongs
+        // to (ApprovalCard.tsx:77). A tool approval keeps the panel's own line, which does name the bot.
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, fontWeight: 600, color: C.warn } }, Icon.question(13), t(intent ? 'approvalWaiting' : approval ? 'askApprovalTitle' : ask.native ? 'askNativeTitle' : 'askTitle', { name })),
         questions.map((q) => {
           const p = pickOf(q);
           return h(
             'div',
             { key: q.id, 'data-dsh-bots-ask-question': q.id, style: { display: 'flex', flexDirection: 'column', gap: 6 } },
             q.header ? h('div', null, h(Badge, { color: C.label }, str(q.header))) : null,
-            h('div', { style: { fontWeight: 600, fontSize: FONT, wordBreak: 'break-word' } }, approval ? approvalText(q) : str(q.question)),
-            approval && str(approval.tool) ? h('div', { 'data-dsh-bots-approval-tool': approval.tool, style: { fontSize: TINY, color: C.muted } }, t('askApprovalTool', { tool: str(approval.tool) })) : null,
-            q.detail ? h(Clamp, { t, text: q.detail, lines: 6, style: { fontSize: SMALL, color: C.muted } }) : null,
-            ask.native
+            // The native card's order (ApprovalCard.tsx:85-94): the application, then the headline, then the risk
+            // notice, then the scope paragraph.
+            intent && str(intent.subject?.name)
+              ? h(
+                  'div',
+                  { 'data-dsh-bots-approval-app': str(intent.subject.name), style: { display: 'flex', alignItems: 'center', gap: 12, fontWeight: 600, fontSize: FONT } },
+                  str(intent.subject?.icon) ? h('img', { src: str(intent.subject.icon), alt: '', width: 40, height: 40, draggable: false, style: { objectFit: 'contain', flexShrink: 0 } }) : null,
+                  h('strong', null, str(intent.subject.name)),
+                )
+              : null,
+            h('div', { style: { fontWeight: 600, fontSize: FONT, wordBreak: 'break-word' } }, questionText(q)),
+            !intent && approval && str(approval.tool) ? h('div', { 'data-dsh-bots-approval-tool': approval.tool, style: { fontSize: TINY, color: C.muted } }, t('askApprovalTool', { tool: str(approval.tool) })) : null,
+            intent && q.id === 'cua-app-access'
+              ? h(
+                  'div',
+                  { 'data-dsh-bots-approval-risk': true, style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: TINY, color: C.warn } },
+                  h('span', { style: { fontWeight: 600 } }, t('approvalRiskLabel')),
+                  h(Clamp, { t, text: t('approvalRiskNotice'), lines: 8 }),
+                )
+              : null,
+            approvalDetail(q) ? h(Clamp, { t, text: approvalDetail(q), lines: 8, style: { fontSize: SMALL, color: C.muted } }) : null,
+            ask.native || intent
               ? null
               : h(ChoiceList, {
                   t,
@@ -3954,7 +3999,39 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           );
         }),
         ask.continued ? h('div', { style: { fontSize: TINY, color: C.muted } }, t('askContinued', { name })) : null,
-        ask.native
+        intent
+          ? h(
+              'div',
+              { 'data-dsh-bots-approval-question': ask.id, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+              // The native action row (ApprovalCard.tsx:96-113), same order and same words: the remember checkbox
+              // first, then the outline reject, then the primary allow. The labels do not change with the checkbox;
+              // it switches which callbacks the two buttons run.
+              h(
+                'div',
+                { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', justifyContent: memory ? 'space-between' : 'flex-end' } },
+                memory
+                  ? h(
+                      'label',
+                      { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: SMALL, color: C.muted, cursor: busy ? 'default' : 'pointer' } },
+                      h('input', {
+                        type: 'checkbox', checked: always, disabled: busy, 'data-dsh-bots-approval-remember': ask.id,
+                        onChange: (e) => setAlways(Boolean(e?.target?.checked)), style: { margin: 0 },
+                      }),
+                      h('span', null, t(str(intent.subject?.name) ? 'approvalRememberApp' : 'approvalRemember')),
+                    )
+                  : null,
+                h(
+                  'div',
+                  { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                  h(Btn, { size: 'sm', disabled: busy, onClick: () => chooseApproval('reject'), 'data-dsh-bots-approval-reject': ask.id }, t('approvalReject')),
+                  h(Btn, { kind: 'primary', size: 'sm', disabled: busy, onClick: () => chooseApproval('allow'), 'data-dsh-bots-approval-allow': ask.id }, textOf(intent.approveText) || t(memory ? 'approvalAllow' : 'approvalAllowOnce')),
+                ),
+              ),
+              env?.canOpen?.()
+                ? h('div', null, h(Btn, { icon: Icon.chat(14), size: 'sm', 'data-dsh-bots-ask-open': ask.sessionId, onClick: () => (env.openSession?.(ask.sessionId) === true ? undefined : setError(t('openFailed'))) }, t('openConversation')))
+                : null,
+            )
+          : ask.native
           ? h(
               'div',
               { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
@@ -3966,7 +4043,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 : null,
             )
           : null,
-        !quick && !ask.native ? h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h(Btn, { kind: 'primary', size: 'sm', disabled: busy || !complete, onClick: submit, 'data-dsh-bots-ask-submit': ask.id }, t('askSubmit'))) : null,
+        !quick && !ask.native && !intent ? h('div', { style: { display: 'flex', justifyContent: 'flex-end' } }, h(Btn, { kind: 'primary', size: 'sm', disabled: busy || !complete, onClick: submit, 'data-dsh-bots-ask-submit': ask.id }, t('askSubmit'))) : null,
         error ? h('div', { 'data-dsh-bots-ask-error': true, style: { fontSize: TINY, color: C.error } }, error) : null,
       );
     }
@@ -16684,6 +16761,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         askApprovalHint: 'Allowing it lets this one call go ahead. You can also decide in the conversation.',
         approvalAllowOnce: 'Allow once',
         approvalReject: 'Reject',
+        askApprovalApp: 'Application: {name}',
+        approvalAllow: 'Allow',
+        approvalAllowSession: 'Allow for this session',
+        approvalRemember: 'Remember my choice',
+        approvalRememberApp: 'Remember my choice for this app',
+        approvalRiskLabel: 'Risks',
+        approvalWaiting: 'Waiting for approval',
+        approvalRiskNotice: 'The agent can access only apps you approve, and can read and control them in the background.\n\nOnline games, messaging apps, and other apps may restrict automation. Violating their rules could result in your account with that app being suspended or banned.\n\nProceed at your own risk. To stop automated control at any time, press Stop in DeepSeek Harness.',
         askContinued: '{name} went on with other work; your answer still reaches it.',
         askMulti: 'Choose all that apply',
         askOtherPlaceholder: 'Or type your own answer',
@@ -18313,6 +18398,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         askApprovalHint: '允许只放行这一次调用。也可以在对话里决定。',
         approvalAllowOnce: '允许一次',
         approvalReject: '拒绝',
+        askApprovalApp: '应用：{name}',
+        approvalAllowSession: '本会话允许',
+        approvalAllow: '允许',
+        approvalRemember: '记住我的选择',
+        approvalRememberApp: '记住对此应用的选择',
+        approvalRiskLabel: '风险提示',
+        approvalWaiting: '等待审批',
+        approvalRiskNotice: '智能体只能访问你已授权的应用，并可在后台读取应用内容、操作应用。\n\n网络游戏、即时通讯等应用可能对自动化操作有所限制。违反相关规则可能导致你在该应用中的账号被暂停使用或封禁。\n\n请自行承担使用风险。如需停止自动化操作，可随时点击 DeepSeek Harness 中的停止按钮。',
         askContinued: '{name} 先去做别的了，你的回答仍会送到。',
         askMulti: '可多选',
         askOtherPlaceholder: '或者输入你自己的回答',
