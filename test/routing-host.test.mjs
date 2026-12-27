@@ -40,6 +40,7 @@ function fakeHarness({ services: extra = {} } = {}) {
   const agentsById = new Map();
   const archived = [];
   const effects = [];
+  const infoLines = [];
   const emit = (n, ...a) => (listeners[n] ?? []).forEach((fn) => fn(...a));
   let seq = 0;
   const makeAgent = (sessionId) => {
@@ -113,6 +114,8 @@ function fakeHarness({ services: extra = {} } = {}) {
     ...extra,
   };
   const ctx = {
+    /** Lines the plugin logged through `ctx.logger.info`, oldest first. */
+    infoLines,
     tools: {
       register(t) {
         if (tools.has(t.name)) throw new Error(`tool "${t.name}" is already registered`);
@@ -135,7 +138,8 @@ function fakeHarness({ services: extra = {} } = {}) {
       if (names.includes('jobs') && !services.jobs) return;
       fn({ ...ctx, agents: services.agents, jobs: services.jobs });
     },
-    logger: { warn() {}, info() {}, debug() {} },
+    // What the plugin logged, so a decision that leaves no other trace can be asserted (Bots 0.36).
+    logger: { warn() {}, info(...a) { infoLines.push(a.map(String).join(' ')) }, debug() {} },
   };
   /** A Session that exists before the plugin starts (a restart). */
   const addAgent = (sessionId) => {
@@ -2304,6 +2308,8 @@ test('a Computer Use question: deny, and the persistent pair when Harness offers
     assert.deepEqual(await decideRoute(api, ask.id, { outcome }), { ok: true });
     assert.deepEqual(await out, { answers: [{ id: 'cua-app-access', selected: [label] }] });
     assert.deepEqual(api.state().asks, []);
+    // A decision from the panel leaves a line: a persistent grant must not be silent.
+    assert.ok(h.ctx.infoLines.includes(`bots: ${outcome === 'rejected' || outcome === 'rejected-always' ? 'rejected' : 'always allowed'} computer use on Notepad for @atlas from the panel`), h.ctx.infoLines.join(' | '));
   }
   // Without Harness's persistent pair the panel offers only the session pair, and refuses the always outcomes:
   // nobody widens a grant the conversation's own card does not offer.
@@ -2335,6 +2341,23 @@ test('while a Computer Use question waits, an ordinary chat message still routes
   // A clear word decides it, at the session's scope (a chat never grants "always").
   await s.say('allow');
   assert.deepEqual(q.got(), [{ id: 'cua-app-access', selected: ['Allow for this session'] }]);
+  assert.deepEqual(s.api.state().asks, []);
+  s.dispose();
+});
+
+test('while a tool approval waits, an ordinary chat message still routes, and only a clear word decides it', async () => {
+  const s = await askedInChat();
+  const home = s.homeHeard();
+  // The window's card holds it, as the real forwarder does; a chain that fails would settle it at once.
+  const { out } = approve(s.h, s.h.agentsById.get(s.ta.sessionId), { displayReason: WRITE_SKILL });
+  await settle();
+  assert.equal(s.api.state().asks.length, 1);
+  const said = await s.say('what time is it');
+  assert.doesNotMatch(String(said ?? ''), /did not reach|outcome/i);
+  assert.equal(s.homeHeard(), home + 1, 'the message reached the bot');
+  assert.equal(s.api.state().asks.length, 1, 'the approval still waits');
+  await s.say('allow');
+  assert.equal(await out, 'allowed-once');
   assert.deepEqual(s.api.state().asks, []);
   s.dispose();
 });
