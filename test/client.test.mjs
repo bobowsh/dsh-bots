@@ -4020,6 +4020,38 @@ test('the model picker groups by provider and shows the thinking levels of the c
   }
 });
 
+test('issue #132: the model list follows Harness’s catalog while the panel stays open', async () => {
+  const saved = CATALOG.models;
+  const handlers = new Map();
+  const remote = {
+    $on(event, fn) {
+      const list = handlers.get(event) ?? [];
+      list.push(fn);
+      handlers.set(event, list);
+      return () => {};
+    },
+  };
+  CATALOG.models = [{ provider: 'magpie', model: 'old', label: 'Magpie · old', group: 'Magpie', name: 'old' }];
+  try {
+    const v = await openTab('profile', 'bot-b', { remote });
+    assert.deepEqual(findAll(v.tree, (n) => n.type === 'optgroup').map((n) => n.props.label), ['Magpie']);
+    // Harness adds a provider after the page cached its catalog: its own model picker refreshes,
+    // and this panel has to show the same list without a reload.
+    CATALOG.models = [
+      { provider: 'magpie', model: 'old', label: 'Magpie · old', group: 'Magpie', name: 'old' },
+      { provider: 'moma', model: 'DeepSeek-V4.1-Flash', label: 'MOMA · DeepSeek-V4.1-Flash', group: 'MOMA', name: 'DeepSeek-V4.1-Flash' },
+    ];
+    assert.equal(handlers.get('llm/models-updated')?.length, 1);
+    for (const fn of handlers.get('llm/models-updated') ?? []) fn('moma');
+    await new Promise((r) => setTimeout(r, 400));
+    await v.rerender();
+    assert.deepEqual(findAll(v.tree, (n) => n.type === 'optgroup').map((n) => n.props.label), ['Magpie', 'MOMA']);
+    v.hooks.runCleanups();
+  } finally {
+    CATALOG.models = saved;
+  }
+});
+
 // --- tasks, the dispatcher's mode, the router notice ------------------------------------------
 
 /** Run `fn` with extra fields on the shared fixtures, put back afterwards. */
