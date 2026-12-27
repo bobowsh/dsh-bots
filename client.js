@@ -3930,7 +3930,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return h(
         'div',
         { className: 'dshb-card dshb-fade', 'data-dsh-bots-ask': ask.id, 'data-native': ask.native ? true : undefined, style: { borderColor: tint(C.warn, 55), display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 8 } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, fontWeight: 600, color: C.warn } }, Icon.question(13), t(approval ? 'askApprovalTitle' : ask.native ? 'askNativeTitle' : 'askTitle', { name })),
+        // The native strip says "Waiting for approval" and names nobody: the card sits in the conversation it belongs
+        // to (ApprovalCard.tsx:77). A tool approval keeps the panel's own line, which does name the bot.
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: TINY, fontWeight: 600, color: C.warn } }, Icon.question(13), t(intent ? 'approvalWaiting' : approval ? 'askApprovalTitle' : ask.native ? 'askNativeTitle' : 'askTitle', { name })),
         questions.map((q) => {
           const p = pickOf(q);
           return h(
@@ -16739,6 +16741,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         approvalRemember: 'Remember my choice',
         approvalRememberApp: 'Remember my choice for this app',
         approvalRiskLabel: 'Risks',
+        approvalWaiting: 'Waiting for approval',
         approvalRiskNotice: 'The agent can access only apps you approve, and can read and control them in the background.\n\nOnline games, messaging apps, and other apps may restrict automation. Violating their rules could result in your account with that app being suspended or banned.\n\nProceed at your own risk. To stop automated control at any time, press Stop in DeepSeek Harness.',
         askContinued: '{name} went on with other work; your answer still reaches it.',
         askMulti: 'Choose all that apply',
@@ -18375,6 +18378,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         approvalRemember: '记住我的选择',
         approvalRememberApp: '记住对此应用的选择',
         approvalRiskLabel: '风险提示',
+        approvalWaiting: '等待审批',
         approvalRiskNotice: '智能体只能访问你已授权的应用，并可在后台读取应用内容、操作应用。\n\n网络游戏、即时通讯等应用可能对自动化操作有所限制。违反相关规则可能导致你在该应用中的账号被暂停使用或封禁。\n\n请自行承担使用风险。如需停止自动化操作，可随时点击 DeepSeek Harness 中的停止按钮。',
         askContinued: '{name} 先去做别的了，你的回答仍会送到。',
         askMulti: '可多选',

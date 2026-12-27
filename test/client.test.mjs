@@ -6886,7 +6886,7 @@ test('approvals: a tool waiting for approval says so on its task, and is allowed
 });
 
 test('a Computer Use question: the panel renders the native card (application, risk, remember toggle, reject, allow) and decides it only as Harness does', async () => {
-  const cua = (extra = {}) => ({
+  const cua = ({ questionId = 'cua-app-access', ...extra } = {}) => ({
     id: 'ask-77', botId: 'bot-a', sessionId: 'sess-a', at: Date.now(),
     approval: {
       kind: 'approval',
@@ -6898,13 +6898,16 @@ test('a Computer Use question: the panel renders the native card (application, r
       detail: { en: 'Once allowed, the agent can view and operate this app.', zh: '允许后可以查看并操作。' },
       ...extra,
     },
-    questions: [{ id: 'cua-app-access', question: 'Allow computer use to launch if needed, read, capture, and control Notepad?' }],
+    questions: [{ id: questionId, question: 'Allow computer use to launch if needed, read, capture, and control Notepad?' }],
   });
   await withAsks({ asks: [cua()] }, async (v) => {
     const card = askCard(v.tree, 'ask-77');
     const text = collect(card).join(' ');
     // The native card's own words, in its own order (ApprovalCard.tsx:85-113).
-    for (const s of ['Ada is waiting for your approval', 'Notepad', 'Allow agent to control this application via computer use?', 'Risks', 'The agent can access only apps you approve', 'Once allowed, the agent can view', 'Remember my choice for this app', 'Reject', 'Allow for this session']) assert.ok(text.includes(s), s);
+    for (const s of ['Waiting for approval', 'Notepad', 'Allow agent to control this application via computer use?', 'Risks', 'The agent can access only apps you approve', 'Once allowed, the agent can view', 'Remember my choice for this app', 'Reject', 'Allow for this session']) assert.ok(text.includes(s), s);
+    // The native order: application block, headline, risk notice, scope paragraph, actions (ApprovalCard.tsx:85-113).
+    const order = ['Notepad', 'Allow agent to control this application', 'Risks', 'Once allowed, the agent can view', 'Remember my choice for this app'].map((s) => text.indexOf(s));
+    assert.deepEqual([...order].sort((a, b) => a - b), order, `in the native order: ${text}`);
     assert.equal(findAll(card, (n) => n.props['data-dsh-bots-ask-option'] !== undefined || n.props['data-dsh-bots-ask-other'] !== undefined).length, 0, 'no generic options');
     const allow = findAll(card, (n) => n.props['data-dsh-bots-approval-allow'] === 'ask-77')[0];
     assert.equal(collect(allow).join(''), 'Allow for this session', 'the allow button keeps the native label, not a switched one');
@@ -6942,6 +6945,23 @@ test('a Computer Use question: the panel renders the native card (application, r
     click(v.tree, 'data-dsh-bots-approval-allow', 'ask-77');
     await v.rerender(1);
     assert.deepEqual(v.posts.at(-1).body, { outcome: 'allowed-once' });
+  });
+  // Harness sends no display word for the allow action: the native fallbacks take over ('Allow' with the toggle,
+  // 'Allow once' without it), which is where ApprovalCard.tsx:111 falls back too.
+  const allowWord = async (id, extra, expected) => {
+    await withAsks({ asks: [{ ...cua(extra), id }] }, async (v) => {
+      const card = askCard(v.tree, id);
+      assert.equal(collect(findAll(card, (n) => n.props['data-dsh-bots-approval-allow'] === id)[0]).join(''), expected);
+    });
+  };
+  await allowWord('ask-78', { approveText: undefined }, 'Allow');
+  await allowWord('ask-79', { approveText: undefined, remember: undefined }, 'Allow once');
+  // The system-input question has no application subject and draws no risk notice.
+  await withAsks({ asks: [cua({ questionId: 'cua-system-input', subject: undefined })] }, async (v) => {
+    const card = askCard(v.tree, 'ask-77');
+    assert.equal(findAll(card, (n) => n.props['data-dsh-bots-approval-app'] !== undefined).length, 0);
+    assert.equal(findAll(card, (n) => n.props['data-dsh-bots-approval-risk'] !== undefined).length, 0);
+    assert.match(collect(card).join(' '), /Waiting for approval .*Allow agent to control this application/);
   });
 });
 

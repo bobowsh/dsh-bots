@@ -5404,8 +5404,14 @@ export function apply(ctx, config, deps = {}) {
     const actions = approvalActions(q);
     if (!actions) return null;
     const intent = q.intent;
+    // dsh-cua sends the application's icon as a PNG data URL (protocol.ts caps it at 64 KiB); the native card shows
+    // it at 40×40, so it travels through unchanged, capped once more.
+    const rawIcon = intent.subject && typeof intent.subject === 'object' ? intent.subject.icon : undefined;
+    const icon = typeof rawIcon === 'string' && /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/.test(rawIcon) && rawIcon.length <= 65536
+      ? rawIcon
+      : undefined;
     const subject = intent.subject && typeof intent.subject === 'object' && typeof intent.subject.name === 'string' && intent.subject.name.trim()
-      ? { name: clip(intent.subject.name.trim(), 120).text }
+      ? { name: clip(intent.subject.name.trim(), 120).text, ...(icon === undefined ? {} : { icon }) }
       : undefined;
     const question = textByLang(intent.display?.question);
     const detail = textByLang(intent.display?.detail);
