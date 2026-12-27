@@ -11469,3 +11469,188 @@ test('issue #167: rejected workspaceDraft writes keep the browsing cursor; accep
   assert.equal(accepted.written.length, 1);
   assert.equal(accepted.written[0](''), '补充');
 });
+
+// --- Native voice input (issue #175 / DBOTS-129) ------------------------------------------------------
+
+function makeVoiceEntry(overrides = {}) {
+  const store = {
+    value: { ready: true },
+    listeners: new Set(),
+    subscribe(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); },
+    getSnapshot() { return this.value; },
+  };
+  const captured = { props: null, renders: 0 };
+  function NativeVoiceStub(props) {
+    captured.props = props;
+    captured.renders += 1;
+    const ready = typeof props.useSpeechReadiness === 'function' ? props.useSpeechReadiness((v) => v.ready) : null;
+    return { type: 'button', props: { 'data-test-native-mic': true, 'data-ready': ready }, children: [] };
+  }
+  return {
+    entry: {
+      component: overrides.component ?? NativeVoiceStub,
+      locale: overrides.locale ?? 'dsh-voice-test',
+      inject: overrides.inject ?? (() => ({ configure: () => 'cfg', hooks: { speechReadiness: store } })),
+    },
+    store, captured,
+  };
+}
+
+async function mountVoicePanel({ initialEntries = [] } = {}) {
+  const { exports, hooks } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  let live = initialEntries.slice();
+  const listeners = new Set();
+  const bound = [];
+  ctx.slots.entriesOfSlot = (key) => (key === 'conversation.input.activity' ? live.slice() : []);
+  ctx.slots.subscribe = (_key, fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+  ctx.locale.bind = (ns) => { bound.push(ns); return (key) => `native:${key}`; };
+  exports.apply(ctx);
+  mockFetch();
+  const panel = seen.slots.find((s) => s.options.name === 'main').component;
+  const rerender = async (n = 3) => {
+    for (let i = 0; i < n; i += 1) {
+      hooks.rewind();
+      panel({});
+      await flush();
+    }
+    hooks.rewind();
+    return panel({});
+  };
+  let tree = await renderSettled(panel, {}, hooks);
+  return {
+    hooks, panel,
+    get current() { return tree; },
+    rerender: async (n = 3) => { tree = await rerender(n); return tree; },
+    setEntries(next) { live = next.slice(); for (const fn of [...listeners]) fn(); },
+    listeners, bound,
+    voiceSlot: (t) => findAll(t, (n) => n.props['data-dsh-bots-voice-slot'])[0],
+    textarea: (t) => findAll(t, (n) => n.props['data-dsh-bots-composer'])[0],
+    cleanup() { hooks.runCleanups(); delete globalThis.fetch; },
+  };
+}
+
+function fakeField(start, end = start) {
+  const state = { selectionStart: start, selectionEnd: end, focused: false, range: null };
+  return {
+    state,
+    el: {
+      get selectionStart() { return state.selectionStart; },
+      get selectionEnd() { return state.selectionEnd; },
+      focus() { state.focused = true; },
+      setSelectionRange(a, b) { state.range = [a, b]; state.selectionStart = a; state.selectionEnd = b; },
+    },
+  };
+}
+
+test('voice input #175: native conversation.input.activity entry renders with its locale, hooks and composer props', async () => {
+  const v = makeVoiceEntry();
+  const m = await mountVoicePanel({ initialEntries: [v.entry] });
+  try {
+    const slot = m.voiceSlot(m.current);
+    assert.ok(slot, 'voice slot wrapper exists');
+    assert.ok(findAll(m.current, (n) => n.props['data-test-native-mic'])[0], 'native mic component mounted');
+    const props = v.captured.props;
+    assert.equal(props.t('start'), 'native:start');
+    assert.ok(m.bound.includes('dsh-voice-test'), 'bound locale namespace of the native voice entry');
+    assert.equal(typeof props.inputActions.captureInsertion, 'function');
+    assert.equal(typeof props.inputActions.insertText, 'function');
+    assert.equal(typeof props.onActiveChange, 'function');
+    assert.equal(typeof props.sessionId, 'string');
+    assert.equal(props.useSpeechReadiness((s) => s.ready), true);
+    assert.equal(props.configure(), 'cfg');
+    assert.ok(v.captured.renders > 0);
+  } finally { m.cleanup(); }
+});
+
+test('voice input #175: transcript inserts at captured caret, persists in store.drafts (#124) and moves caret', async () => {
+  const v = makeVoiceEntry();
+  const m = await mountVoicePanel({ initialEntries: [v.entry] });
+  try {
+    m.textarea(m.current).props.onChange({ target: { value: '你好世界', selectionStart: 2 } });
+    await m.rerender(1);
+    const f = fakeField(2);
+    m.textarea(m.current).props.ref.current = f.el;
+    const span = v.captured.props.inputActions.captureInsertion();
+    assert.deepEqual([span.start, span.end], [2, 2]);
+    assert.equal(v.captured.props.inputActions.insertText('语音', span), true);
+    await m.rerender(1);
+    assert.equal(m.textarea(m.current).props.value, '你好语音世界');
+    // Fresh hook table (a remount of the composer) must read store.drafts back.
+    const saved = m.hooks;
+    m.cleanup();
+    saved.reset();
+    const fresh = m.panel({});
+    assert.equal(m.textarea(fresh).props.value, '你好语音世界');
+  } finally { m.cleanup(); }
+});
+
+test('voice input #175: edits during recording refuse stale span (native conflict flow) and fresh capture inserts pending', async () => {
+  const v = makeVoiceEntry();
+  const m = await mountVoicePanel({ initialEntries: [v.entry] });
+  try {
+    m.textarea(m.current).props.onChange({ target: { value: 'hello', selectionStart: 5 } });
+    await m.rerender(1);
+    const f = fakeField(5);
+    m.textarea(m.current).props.ref.current = f.el;
+    const staleSpan = v.captured.props.inputActions.captureInsertion();
+    m.textarea(m.current).props.onChange({ target: { value: 'hello world', selectionStart: 11 } });
+    f.state.selectionStart = f.state.selectionEnd = 11;
+    await m.rerender(1);
+    assert.equal(v.captured.props.inputActions.insertText(' voice', staleSpan), false, 'stale draftRev refused so native VoiceInput keeps pending text');
+    assert.equal(m.textarea(m.current).props.value, 'hello world', 'user text not overwritten');
+    const retryOk = v.captured.props.inputActions.insertText(' voice', v.captured.props.inputActions.captureInsertion());
+    assert.equal(retryOk, true);
+    await m.rerender(1);
+    assert.equal(m.textarea(m.current).props.value, 'hello world voice');
+    await flush();
+    assert.deepEqual(f.state.range, [17, 17]);
+  } finally { m.cleanup(); }
+});
+
+test('voice input #175: IME composition guard, selection replacement and onActiveChange toolbar expansion', async () => {
+  const v = makeVoiceEntry();
+  const m = await mountVoicePanel({ initialEntries: [v.entry] });
+  try {
+    m.textarea(m.current).props.onChange({ target: { value: 'abcdef', selectionStart: 6 } });
+    await m.rerender(1);
+    const f = fakeField(1, 4);
+    m.textarea(m.current).props.ref.current = f.el;
+    m.textarea(m.current).props.onCompositionStart();
+    assert.equal(v.captured.props.inputActions.insertText('X', v.captured.props.inputActions.captureInsertion()), false);
+    m.textarea(m.current).props.onCompositionEnd();
+    assert.equal(v.captured.props.inputActions.insertText('X', v.captured.props.inputActions.captureInsertion()), true);
+    await m.rerender(1);
+    assert.equal(m.textarea(m.current).props.value, 'aXef');
+
+    v.captured.props.onActiveChange(true);
+    await m.rerender(1);
+    assert.equal(findAll(m.current, (n) => n.props['data-dsh-bots-shot']).length, 0);
+    assert.equal(m.voiceSlot(m.current).props.style.flex, 1);
+    assert.ok(m.voiceSlot(m.current), 'voice slot stays mounted while active');
+    v.captured.props.onActiveChange(false);
+    await m.rerender(1);
+    assert.equal(m.voiceSlot(m.current).props.style.flex, 'none');
+  } finally { m.cleanup(); }
+});
+
+test('voice input #175: no native entry keeps composer intact; late registration and removal update live', async () => {
+  const m = await mountVoicePanel({ initialEntries: [] });
+  try {
+    assert.deepEqual(m.voiceSlot(m.current).children, [], 'empty voice slot renders nothing inside wrapper');
+    assert.ok(m.textarea(m.current), 'textarea still renders');
+    m.textarea(m.current).props.onChange({ target: { value: 'still works' } });
+    await m.rerender(1);
+    assert.equal(m.textarea(m.current).props.value, 'still works');
+
+    const v = makeVoiceEntry();
+    m.setEntries([v.entry]);
+    await m.rerender(2);
+    assert.ok(findAll(m.current, (n) => n.props['data-test-native-mic'])[0], 'microphone appears when voice plugin registers later');
+    m.setEntries([]);
+    await m.rerender(2);
+    assert.equal(findAll(m.current, (n) => n.props['data-test-native-mic']).length, 0, 'microphone removed when voice plugin unregisters');
+    assert.equal(m.textarea(m.current).props.value, 'still works', 'draft preserved across voice slot toggles');
+  } finally { m.cleanup(); }
+});
+
