@@ -2259,6 +2259,8 @@ const CUA_SESSION_ONLY = [{
   options: [{ label: 'Allow for this session' }, { label: 'Deny' }],
   intent: { kind: 'approval', approve: 'Allow for this session', reject: 'Deny', subject: { name: 'Notepad' } },
 }];
+/** A one-pixel PNG, the shape dsh-cua sends as `subject.icon` (`protocol.ts`: a PNG data URL, at most 64 KiB). */
+const CUA_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 test('a Computer Use question: the panel decides it with Harness\'s own labels, and the window\'s card is withdrawn', async () => {
   const env = boot();
@@ -2291,6 +2293,24 @@ test('a Computer Use question: the panel decides it with Harness\'s own labels, 
   assert.deepEqual(api.state().asks, []);
   assert.equal(api.state().bots.find((b) => b.id === atlas.id).asking, 0);
   assert.match((await decideRoute(api, ask.id, { outcome: 'rejected' })).reason, /no such question/);
+  env.dispose();
+});
+
+test('a Computer Use question carries Harness\'s application icon to the panel, and drops anything that is not one', async () => {
+  const env = boot();
+  const { h, api } = env;
+  const agent = h.agentsById.get(await api.userSend(api.store.find('atlas'), 'Open Notepad'));
+  const withIcon = (icon) => [{ ...CUA_QUESTION[0], intent: { ...CUA_QUESTION[0].intent, subject: { name: 'Notepad', icon } } }];
+  // The exact data URL dsh-cua sends travels through untouched, so the card can draw it at 40×40.
+  askUser(h, agent, withIcon(CUA_ICON));
+  assert.equal(api.state().asks[0].approval.subject.icon, CUA_ICON);
+  await decideRoute(api, api.state().asks[0].id, { outcome: 'rejected' });
+  // Anything else is dropped rather than handed to the page: another scheme, a broken payload, or an oversized one.
+  for (const bad of ['javascript:alert(1)', 'data:image/png;base64,not base64!', `data:image/png;base64,${'A'.repeat(65536)}`]) {
+    askUser(h, agent, withIcon(bad));
+    assert.equal('icon' in api.state().asks[0].approval.subject, false, bad.slice(0, 40));
+    await decideRoute(api, api.state().asks[0].id, { outcome: 'rejected' });
+  }
   env.dispose();
 });
 

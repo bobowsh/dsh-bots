@@ -6885,6 +6885,7 @@ test('approvals: a tool waiting for approval says so on its task, and is allowed
   }
 });
 
+const CUA_ICON = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 test('a Computer Use question: the panel renders the native card (application, risk, remember toggle, reject, allow) and decides it only as Harness does', async () => {
   const cua = ({ questionId = 'cua-app-access', ...extra } = {}) => ({
     id: 'ask-77', botId: 'bot-a', sessionId: 'sess-a', at: Date.now(),
@@ -6893,7 +6894,7 @@ test('a Computer Use question: the panel renders the native card (application, r
       approve: 'Allow for this session', reject: 'Deny',
       remember: { approve: 'Always allow', reject: 'Always deny' },
       approveText: { en: 'Allow for this session', zh: '本会话允许' },
-      subject: { name: 'Notepad' },
+      subject: { name: 'Notepad', icon: CUA_ICON },
       question: { en: 'Allow agent to control this application via computer use?', zh: '允许智能体自动操作此应用吗？' },
       detail: { en: 'Once allowed, the agent can view and operate this app.', zh: '允许后可以查看并操作。' },
       ...extra,
@@ -6905,6 +6906,9 @@ test('a Computer Use question: the panel renders the native card (application, r
     const text = collect(card).join(' ');
     // The native card's own words, in its own order (ApprovalCard.tsx:85-113).
     for (const s of ['Waiting for approval', 'Notepad', 'Allow agent to control this application via computer use?', 'Risks', 'The agent can access only apps you approve', 'Once allowed, the agent can view', 'Remember my choice for this app', 'Reject', 'Allow for this session']) assert.ok(text.includes(s), s);
+    // The application's own icon, drawn at the native 40×40 (ApprovalCard.tsx:86).
+    const picture = findAll(card, (n) => n.type === 'img' && n.props.src === CUA_ICON)[0];
+    assert.deepEqual([picture?.props.width, picture?.props.height], [40, 40]);
     // The native order: application block, headline, risk notice, scope paragraph, actions (ApprovalCard.tsx:85-113).
     const order = ['Notepad', 'Allow agent to control this application', 'Risks', 'Once allowed, the agent can view', 'Remember my choice for this app'].map((s) => text.indexOf(s));
     assert.deepEqual([...order].sort((a, b) => a - b), order, `in the native order: ${text}`);
@@ -6957,7 +6961,8 @@ test('a Computer Use question: the panel renders the native card (application, r
   await allowWord('ask-78', { approveText: undefined }, 'Allow');
   await allowWord('ask-79', { approveText: undefined, remember: undefined }, 'Allow once');
   // The system-input question has no application subject and draws no risk notice.
-  await withAsks({ asks: [cua({ questionId: 'cua-system-input', subject: undefined })] }, async (v) => {
+  // The real system-input shape: no subject, no remember, but a display word for allowing (`system-input.ts:42-46`).
+  await withAsks({ asks: [cua({ questionId: 'cua-system-input', subject: undefined, remember: undefined })] }, async (v) => {
     const card = askCard(v.tree, 'ask-77');
     assert.equal(findAll(card, (n) => n.props['data-dsh-bots-approval-app'] !== undefined).length, 0);
     assert.equal(findAll(card, (n) => n.props['data-dsh-bots-approval-risk'] !== undefined).length, 0);
