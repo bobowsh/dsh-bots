@@ -6903,7 +6903,7 @@ test('a Computer Use question: the panel names the application and decides it, o
   await withAsks({ asks: [cua()] }, async (v) => {
     const card = askCard(v.tree, 'ask-77');
     const text = collect(card).join(' ');
-    for (const s of ['Ada is waiting for your approval', 'Allow agent to control this application via computer use?', 'Application: Notepad', 'Once allowed, the agent can view', 'Always allow Notepad', 'Only for this conversation']) assert.ok(text.includes(s), s);
+    for (const s of ['Ada is waiting for your approval', 'Allow agent to control this application via computer use?', 'Application: Notepad', 'Once allowed, the agent can view', 'Remember this choice for Notepad', 'Only for this conversation']) assert.ok(text.includes(s), s);
     assert.equal(findAll(card, (n) => n.props['data-dsh-bots-ask-option'] !== undefined || n.props['data-dsh-bots-ask-other'] !== undefined).length, 0, 'no generic options');
     const allow = findAll(card, (n) => n.props['data-dsh-bots-approval-allow'] === 'ask-77')[0];
     assert.equal(collect(allow).join(''), 'Allow for this session', 'the session grant keeps its own words');

@@ -2264,7 +2264,7 @@ test('a Computer Use question: the panel decides it with Harness\'s own labels, 
   let windowSignal;
   const { out } = askUser(h, agent, CUA_QUESTION, { native: (req) => ((windowSignal = req.signal), new Promise(() => {})) });
   const [ask] = api.state().asks;
-  assert.equal(ask.native, undefined, 'the panel answers it, so it is not a conversation-only wait');
+  assert.equal(ask.native, true, 'a phone client keeps reading it as one to answer in the conversation (Bots 0.36)');
   assert.deepEqual(ask.approval, {
     kind: 'approval',
     approve: 'Allow for this session',
@@ -2317,6 +2317,26 @@ test('a Computer Use question: deny, and the persistent pair when Harness offers
   assert.deepEqual(await decideRoute(api, ask.id, { outcome: 'allowed-once' }), { ok: true });
   assert.deepEqual(await out, { answers: [{ id: 'cua-app-access', selected: ['Allow for this session'] }] });
   env.dispose();
+});
+
+test('while a Computer Use question waits, an ordinary chat message still routes, and a clear word decides it', async () => {
+  const s = await askedInChat();
+  const home = s.homeHeard();
+  const q = await s.ask(s.ta, CUA_QUESTION);
+  assert.equal(s.api.state().asks.length, 1);
+  // Words that are not a decision are the message they look like, never a swallowed answer with an internal error.
+  for (const words of ['what time is it', 'Always allow']) {
+    const said = await s.say(words);
+    assert.doesNotMatch(String(said ?? ''), /did not reach|outcome/i, words);
+  }
+  assert.equal(s.homeHeard(), home + 2, 'both messages reached the bot');
+  assert.equal(s.api.state().asks.length, 1, 'the question still waits');
+  assert.equal(q.got(), undefined);
+  // A clear word decides it, at the session's scope (a chat never grants "always").
+  await s.say('allow');
+  assert.deepEqual(q.got(), [{ id: 'cua-app-access', selected: ['Allow for this session'] }]);
+  assert.deepEqual(s.api.state().asks, []);
+  s.dispose();
 });
 
 test('a bot set to approve tools automatically never allows a Computer Use question, and a stopped call leaves it', async () => {

@@ -5510,7 +5510,9 @@ export function apply(ctx, config, deps = {}) {
     const asked = (a) => a.questions[a.said?.length ?? 0];
     const near = (a) => a.chats.some((c) => c.threadKey === place.threadKey);
     const waiting = pendingAsks().filter((a) => a.chats?.some((c) => c.app === place.key && c.chatId === chatId));
-    const here = waiting.filter((a) => !a.native && asked(a));
+    // An approval is never read as a plain answer, whichever way it is asked (`native` or not): it is decided by
+    // `approvals` below, so a message that is not a decision routes as the ordinary message it is.
+    const here = waiting.filter((a) => !a.native && !a.approval && asked(a));
     // A tool waiting for approval: only the person's private chat decides it.
     const approvals = place.direct === true ? waiting.filter((a) => a.approval && a.settle) : [];
     if (!here.length && !approvals.length) return null;
@@ -5584,7 +5586,10 @@ export function apply(ctx, config, deps = {}) {
     const questions = Array.isArray(request?.questions) ? request.questions : [];
     if (!bot || questions.length === 0) return next();
     const approval = questions.length === 1 ? approvalQuestion(questions[0]) : null;
-    const native = !approval && questions.some((q) => q?.intent?.kind === 'approval' || q?.intent?.kind === 'plan-review');
+    // An approval-intent question keeps the wire's `native` marker, so a phone client keeps treating it as one to
+    // answer in the conversation, as it did before (Bots 0.36); the panel decides it all the same, exactly as it
+    // already decides a tool approval (`native` + `approval`).
+    const native = questions.some((q) => q?.intent?.kind === 'approval' || q?.intent?.kind === 'plan-review');
     const ticket = ticketOf(sessionId);
     const ask = { id: `ask-${randomUUID()}`, botId: bot.id, sessionId, ...(ticket ? { ticketId: ticket.id } : {}), at: nowMs(), ...(native ? { native: true } : {}), ...(approval ? { approval } : {}), questions: questions.map((q) => askItem(q, native)) };
     asks.set(ask.id, ask);
@@ -5596,7 +5601,7 @@ export function apply(ctx, config, deps = {}) {
         return Promise.reject(error);
       }
     };
-    if (native) return chain().finally(() => asks.delete(ask.id));
+    if (native && !approval) return chain().finally(() => asks.delete(ask.id));
     const original = request.signal instanceof AbortSignal ? request.signal : undefined;
     const panel = new AbortController();
     try {
@@ -5754,13 +5759,13 @@ export function apply(ctx, config, deps = {}) {
       // answer exactly as it reads the conversation card's.
       if (choice.label !== undefined) ask.settle({ answers: [{ id: ask.questions[0].id, selected: [choice.label] }] });
       else ask.settle(choice.outcome);
-      if (chat) {
-        const what = ask.approval.kind === 'approval'
-          ? `computer use${ask.approval.subject?.name ? ` on ${ask.approval.subject.name}` : ''}`
-          : ask.approval.tool || 'a tool';
-        const verb = outcome === 'rejected' || outcome === 'rejected-always' ? 'rejected' : outcome === 'allowed-always' ? 'always allowed' : 'allowed once';
-        ctx.logger?.info?.(`bots: ${verb} ${what} for @${store.get(ask.botId)?.handle ?? ask.botId} from ${chat.via}${chat.who ? ` (${chat.who})` : ''}`);
-      }
+      // Logged wherever it was decided: a persistent grant ("always") must leave a line even when nobody typed it.
+      const what = ask.approval.kind === 'approval'
+        ? `computer use${ask.approval.subject?.name ? ` on ${ask.approval.subject.name}` : ''}`
+        : ask.approval.tool || 'a tool';
+      const verb = outcome === 'rejected' || outcome === 'rejected-always' ? 'rejected' : outcome === 'allowed-always' ? 'always allowed' : 'allowed once';
+      const where = chat ? `${chat.via}${chat.who ? ` (${chat.who})` : ''}` : 'the panel';
+      ctx.logger?.info?.(`bots: ${verb} ${what} for @${store.get(ask.botId)?.handle ?? ask.botId} from ${where}`);
       return { ok: true };
     }
     if (ask.native) return { ok: false, reason: 'this one is answered in the conversation' };
