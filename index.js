@@ -5510,8 +5510,10 @@ export function apply(ctx, config, deps = {}) {
     const asked = (a) => a.questions[a.said?.length ?? 0];
     const near = (a) => a.chats.some((c) => c.threadKey === place.threadKey);
     const waiting = pendingAsks().filter((a) => a.chats?.some((c) => c.app === place.key && c.chatId === chatId));
-    // An approval is never read as a plain answer, whichever way it is asked (`native` or not): it is decided by
-    // `approvals` below, so a message that is not a decision routes as the ordinary message it is.
+    // An approval is never read as a plain answer, whichever way it is asked: it is decided by `approvals` below,
+    // so a message that is not a decision routes as the ordinary message it is. Today every approval ask is also
+    // `native` (`!a.native` already excludes it), so this is a guard rather than a covered path: the chat route must
+    // not depend on that invariant holding forever.
     const here = waiting.filter((a) => !a.native && !a.approval && asked(a));
     // A tool waiting for approval: only the person's private chat decides it.
     const approvals = place.direct === true ? waiting.filter((a) => a.approval && a.settle) : [];

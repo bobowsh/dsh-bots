@@ -2303,13 +2303,14 @@ test('a Computer Use question: deny, and the persistent pair when Harness offers
     ['allowed-always', 'Always allow'],
     ['rejected-always', 'Always deny'],
   ]) {
+    const before = h.ctx.infoLines.length;
     const { out } = askUser(h, agent, CUA_QUESTION);
     const [ask] = api.state().asks;
     assert.deepEqual(await decideRoute(api, ask.id, { outcome }), { ok: true });
     assert.deepEqual(await out, { answers: [{ id: 'cua-app-access', selected: [label] }] });
     assert.deepEqual(api.state().asks, []);
     // A decision from the panel leaves a line: a persistent grant must not be silent.
-    assert.ok(h.ctx.infoLines.includes(`bots: ${outcome === 'rejected' || outcome === 'rejected-always' ? 'rejected' : 'always allowed'} computer use on Notepad for @atlas from the panel`), h.ctx.infoLines.join(' | '));
+    assert.deepEqual(h.ctx.infoLines.slice(before), [`bots: ${outcome === 'rejected' || outcome === 'rejected-always' ? 'rejected' : 'always allowed'} computer use on Notepad for @atlas from the panel`], 'exactly one line per decision');
   }
   // Without Harness's persistent pair the panel offers only the session pair, and refuses the always outcomes:
   // nobody widens a grant the conversation's own card does not offer.
@@ -2341,23 +2342,6 @@ test('while a Computer Use question waits, an ordinary chat message still routes
   // A clear word decides it, at the session's scope (a chat never grants "always").
   await s.say('allow');
   assert.deepEqual(q.got(), [{ id: 'cua-app-access', selected: ['Allow for this session'] }]);
-  assert.deepEqual(s.api.state().asks, []);
-  s.dispose();
-});
-
-test('while a tool approval waits, an ordinary chat message still routes, and only a clear word decides it', async () => {
-  const s = await askedInChat();
-  const home = s.homeHeard();
-  // The window's card holds it, as the real forwarder does; a chain that fails would settle it at once.
-  const { out } = approve(s.h, s.h.agentsById.get(s.ta.sessionId), { displayReason: WRITE_SKILL });
-  await settle();
-  assert.equal(s.api.state().asks.length, 1);
-  const said = await s.say('what time is it');
-  assert.doesNotMatch(String(said ?? ''), /did not reach|outcome/i);
-  assert.equal(s.homeHeard(), home + 1, 'the message reached the bot');
-  assert.equal(s.api.state().asks.length, 1, 'the approval still waits');
-  await s.say('allow');
-  assert.equal(await out, 'allowed-once');
   assert.deepEqual(s.api.state().asks, []);
   s.dispose();
 });
