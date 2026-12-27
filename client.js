@@ -1844,7 +1844,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       useEffect(() => {
         const host = colEl?.parentElement;
         if (!host || typeof ResizeObserver !== 'function') return undefined;
-        const observer = new ResizeObserver(([entry]) => setAvailable(entry.contentRect.width));
+        // The host is the scrolling box that carries the column's side padding. Its clientWidth counts that
+        // padding and leaves the scrollbar out, so the column may use all the room the chat column uses: the
+        // content box alone is already 48px narrower here, and subtracting the gutter again hid the edges.
+        const observer = new ResizeObserver(([entry]) => {
+          const box = entry?.target?.clientWidth || host.clientWidth || entry?.contentRect?.width || 0;
+          setAvailable(box);
+        });
         observer.observe(host);
         return () => observer.disconnect();
       }, [colEl]);
@@ -1862,11 +1868,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       useEffect(() => {
         if (!wide && drag.current) stop();
       }, [wide]);
-      const onWheel = (e) => {
-        const el = colEl?.parentElement;
-        if (!el || e.ctrlKey) return;
-        el.scrollTop += e.deltaMode === 1 ? e.deltaY * 16 : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY;
-      };
+      // Unlike the chat edges, these lie inside the scrolling box itself: the wheel scrolls it natively, so no
+      // handler here (a manual scrollTop on top of the browser's own would move the page twice as far).
       const edge = (side) => h('div', {
         key: side > 0 ? 'right' : 'left',
         className: 'dshb-coledge', 'data-window-drag-exclude': true, 'data-dsh-bots-col-edge': side > 0 ? 'right' : 'left', title: t('resizeChatHint'),
@@ -1906,10 +1909,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           stop();
           setChatWidth(null);
         },
-        onWheel,
       });
+      // The column that is drawn is the clamped one, so the separator's aria value and the drag start agree with it.
+      // Before the first measurement there is no room to clamp against yet: draw what was remembered.
+      const stored = dragWidth ?? preferred;
       return {
-        col: pageColumnWidth(dragWidth ?? preferred),
+        col: pageColumnWidth(stored == null ? null : available > 0 ? width : stored),
         ref: setColEl,
         edges: wide ? [edge(-1), edge(1)] : null,
       };

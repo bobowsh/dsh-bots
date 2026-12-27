@@ -7203,7 +7203,8 @@ test('the Tasks and Needs content column is the chat column width and follows a 
   shim('localStorage', { getItem: (k) => saved.get(k), setItem: (k, v) => saved.set(k, v), removeItem: (k) => saved.delete(k) });
   shim('ResizeObserver', class {
     constructor(measure) { this.measure = measure; }
-    observe(el) { el.resize = () => this.measure([{ contentRect: { width: el.clientWidth } }]); el.resize(); }
+    // The scrolling host carries 24px of side padding, so its content box is 48px narrower than its client width.
+    observe(el) { el.resize = () => this.measure([{ target: el, contentRect: { width: el.clientWidth - 48 } }]); el.resize(); }
     disconnect() {}
   });
   const v = await threadsChat();
@@ -7290,6 +7291,9 @@ test('task and need detail pages resize directly on their own drag edges and per
   await v.rerender();
   assert.equal(taskEdge('right').role, 'separator');
   assert.equal(taskEdge('right')['aria-valuenow'], 880);
+  // These edges sit inside the scrolling box, so the wheel is left to it: a manual scrollTop would double it.
+  assert.equal(taskEdge('right').onWheel, undefined, 'no wheel handler on a page edge');
+  assert.equal(taskEdge('left').onWheel, undefined, 'no wheel handler on a page edge');
   taskEdge('right').onPointerDown(pointer(1200));
   taskEdge('right').onPointerMove(pointer(1280));
   await v.rerender(1);
@@ -7297,6 +7301,17 @@ test('task and need detail pages resize directly on their own drag edges and per
   taskEdge('right').onPointerUp(pointer(1280));
   await v.rerender(1);
   assert.equal(saved.get(key), '1040', 'remembered under the shared chat width key');
+
+  // The host's padding is not the column's loss: at 700px the column still has 652px to use, above the 640px floor,
+  // so the edges stay (counting the content box instead hid them 48px too early).
+  colNode().props.ref({ clientWidth: 880, parentElement: { clientWidth: 700 } });
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-col-edge'] !== undefined).length, 2, 'the edges stay on a 700px page');
+  colNode().props.ref({ clientWidth: 640, parentElement: { clientWidth: 679 } });
+  await v.rerender(1);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-col-edge'] !== undefined).length, 0, 'the edges go once the column cannot beat its floor');
+  colNode().props.ref({ clientWidth: 880, parentElement: { clientWidth: 1600 } });
+  await v.rerender(1);
 
   // Open a task detail and drag its left edge directly on the detail page.
   click(v.tree, 'data-dsh-bots-task', 'tquestion');
