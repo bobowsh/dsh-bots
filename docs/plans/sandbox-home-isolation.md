@@ -20,6 +20,8 @@ SHGetFolderPath(CSIDL_PROFILE): d:\Users\bobowsh
 
 结论：**只有 `GetTempPath()` 跟着 `TEMP` 走**。`$HOME`、`Environment.GetFolderPath`、`SHGetFolderPath` 全部无视环境变量。
 
+> 复现提示：`GetTempPath()` 只在**新进程**里跟随 `TEMP`。在同一个已打开的 PowerShell 窗口里改 `TEMP`，.NET 仍返回缓存值 —— 所以复现必须新开进程（`. env.ps1` 之后用 `powershell -NoProfile -Command "..."` 另起一个），否则在自己窗口里读不到上面那张表。
+
 ## 2. 为什么环境变量天生挡不住
 
 | 读法 | 数据来源 | 认 `TEMP`/`USERPROFILE` 吗 |
