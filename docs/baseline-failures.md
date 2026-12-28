@@ -40,8 +40,9 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | --- | --- | --- |
 | `b78a205` | `npm test`（单进程全量） | tests 1214 · pass 1187 · **fail 26** |
 | `b78a205` | `node scripts/test-baseline.mjs`（逐文件，每文件一个进程） | tests 1213 · pass 1186 · **fail 27** |
+| `21515b0` | `node scripts/test-baseline.mjs`（逐文件） | tests 1243 · pass 1217 · **fail 26** |
 
-两种口径差 1 条：逐文件跑多出 `test/memory.test.mjs` 的一条（`squad storage round-trips alongside legacy bot, global and project notes with colliding ids`）——它在单进程里被前面文件留下的状态「顺带」满足了，单独跑就红。所以**判回归要比「失败用例名集合」，不要比数字**。
+两种口径会差 1 条，但**不是每次都差**：`test/memory.test.mjs` 的 `squad storage round-trips alongside legacy bot, global and project notes with colliding ids` 在 `b78a205` 的逐文件跑里红、在 `21515b0` 的逐文件跑里过——它在单进程里被前面文件留下的状态「顺带」满足了，落单时就随机红。所以**判回归要比「失败用例名集合」，不要比数字**；`21515b0` 的 26 条与 `b78a205` 的集合用 `--compare` 比是 `added 0`。
 
 > **表里的行号按 base commit `fbecda0` 记**。main 会继续前进（截稿时已到 `b78a205`，`test/host.test.mjs` 的同一批用例行号已经偏移，例如原来的 `:1072` 现在在 `:1102`）。核对时请**按用例名检索**，行号只当定位参考。
 
