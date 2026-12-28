@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -302,6 +302,35 @@ test('the memory store keeps bot and team notes, a journal, digests and finds th
   assert.ok(again.remove('bot-a', pinned.id));
   again.dropBot('bot-a');
   assert.equal(again.notes('bot-a').length, 0);
+});
+
+test('#239: a notes rewrite in the same millisecond, of the same length, is still read', () => {
+  const dir = tmp();
+  const file = join(dir, 'notes.json');
+  const stamp = new Date('2026-12-29T00:00:00Z');
+  const text = (note) => JSON.stringify({ bots: { 'bot-a': [{ id: 'n-1', text: note, kind: 'fact', source: 'user', at: 1, updated: 1 }] }, team: [], squads: {}, projects: {} });
+  const write = (note) => {
+    writeFileSync(file, text(note));
+    utimesSync(file, stamp, stamp);
+  };
+  const key = () => {
+    const s = statSync(file);
+    return `${s.mtimeMs}/${s.size}`;
+  };
+  write('alpha');
+  const before = key();
+  const m = createMemory(dir);
+  assert.deepEqual(m.notes('bot-a').map((n) => n.text), ['alpha']);
+  write('bravo');
+  // The premise of #239: same millisecond, same length — a stat cannot tell the two apart.
+  assert.equal(key(), before);
+  assert.equal(readFileSync(file, 'utf8').length, text('alpha').length);
+  assert.deepEqual(m.notes('bot-a').map((n) => n.text), ['bravo']);
+  // A store that wrote the notes itself must also notice another process replacing them.
+  m.put('bot-a', { text: 'charlie' });
+  write('delta');
+  assert.equal(key(), before);
+  assert.deepEqual(m.notes('bot-a').map((n) => n.text), ['delta']);
 });
 
 test('memory text stays within budget and says how many notes are hidden', () => {
