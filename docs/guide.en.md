@@ -269,13 +269,12 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   When the dispatcher did not restate one, the title is your own words, and the page says so.
 - Cards filed for later start in **To do**. Follow the work in **In progress**. **Waiting for you** holds questions,
   tool approvals and work that stalled or failed. Dropped cards fold away below.
-- **To review** holds results you haven’t opened yet, including cards the dispatcher marked done. The sidebar shows
-  the count beside **Requests**. Choose **Only show results to review** to find them across pages. When you open a
-  card and its details load, it moves to **Done**. A reopened card returns to **To review** when it finishes again.
-  Cards you mark done yourself and cards already done before the upgrade count as read. Archived cards are excluded.
+- Finished cards go straight to **Done**, even when they hold results you haven’t opened yet (including cards the
+  dispatcher marked done). Opening a card and loading its details clears that card’s unread mark while it stays in
+  **Done**. When a reopened card finishes again, it is unread once more. Cards you mark done yourself count as read.
   Work that depends on a card can start as soon as it finishes, even before you review it.
-- **Order and dragging.** The first three columns show the latest change on top. To review, Done, dropped cards and
-  **Archived** show the last to finish first. Viewing a result, archiving a task or renaming a card keeps its finish time.
+- **Order and dragging.** Cards in each column are ordered by card number (unfiled cards by when they were filed), so
+  their places stay steady. Viewing a result, archiving a task or renaming a card keeps its finish time.
   Drag a card from **To do** to **In progress** to start it, or onto **Done** to mark it done (its tasks still under way
   are closed after you confirm).
 - **File a card yourself**: **New card** takes a title, a description, a project and who takes it. Given to the

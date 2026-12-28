@@ -99,8 +99,8 @@ language you write in.
 ## The board
 
 Every request is a card. **Waiting for you** holds questions, approvals and work that needs your intervention.
-When the team finishes a request, the card goes to **To review**. The sidebar counts the results you haven’t opened.
-Open a card to see the result (newest first with delivered files and the latest unfolded, collapsible original words, a floating tasks popover with all-level sub-tasks as a list or a tree and Outputs beside History) — or click **Mark read** on the final delivery in chat — and it moves to **Done**. Cards you mark done yourself go straight to **Done**.
+When the team finishes a request, the card goes straight to **Done**, even if you haven’t opened the result yet.
+Opening the card (newest first with delivered files and the latest unfolded, collapsible original words, a floating tasks popover with all-level sub-tasks as a list or a tree and Outputs beside History) — or clicking **Mark read** on the final delivery in chat — clears its unread reminder while it stays in **Done**. Cards you mark done yourself go to **Done** too.
 
 ![Board](https://raw.githubusercontent.com/kadaliao/dsh-bots/main/docs/en-board.png)
 
