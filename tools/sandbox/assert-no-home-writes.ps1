@@ -562,7 +562,7 @@ function Show-MissingBaseline([string]$baselinePath, [string]$id, [string]$basel
   if ($id) {
     $mine = @($existing | Where-Object { $_.Name -like "$id*.home-baseline.json*" })
     if ($mine.Count -eq 0) {
-      Write-Host ("  => 任务 '{0}' 从没跑过 -Mode begin：没有以它开头的基线（<id>-rerunN 与 <id> 共用同一份）" -f $id) -ForegroundColor Yellow
+      Write-Host ("  => 任务 '{0}' 从没跑过 -Mode begin：没有以它开头的基线（<id>-rerunN 各自一份，不共享；用 -Round 跑的那轮请按 <id>-rerunN 收尾）" -f $id) -ForegroundColor Yellow
     }
     else {
       Write-Host ("  => a baseline for '{0}' does exist ({1}); -TaskId/BaselineDir differ from this run" -f $id, $mine[0].Name) -ForegroundColor Yellow

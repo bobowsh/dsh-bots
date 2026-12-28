@@ -148,6 +148,7 @@ $outNoId = & powershell -NoProfile -ExecutionPolicy Bypass -File $guard -Mode en
 Check 'guard end for an id with no baseline -> exit 3' $LASTEXITCODE 3
 $txtNoId = $outNoId -join "`n"
 CheckTrue 'exit 3 lists existing baselines or says there are none' ($txtNoId -match 'existing baselines')
+CheckTrue 'exit 3 does not claim rerun baselines are shared' (-not ($txtNoId -match '共用同一份'))
 CheckTrue 'exit 3 says that this task never ran -Mode begin' ($txtNoId -match 'never-ran-begin-147.*从没跑过|从没跑过.*never-ran-begin-147')
 
 Write-Host "`n=== 6. real home: baseline -> end must be clean (read-only) ==="
