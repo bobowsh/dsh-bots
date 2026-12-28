@@ -26,6 +26,8 @@ class TicketRow {
     this.activity,
     this.asking = false,
     this.askingApproval = false,
+    this.triage = false,
+    this.moot = false,
   });
 
   final String id;
@@ -48,6 +50,12 @@ class TicketRow {
   /// Its conversation waits for the person's answer to a question (or approval).
   final bool asking;
   final bool askingApproval;
+
+  /// It is blocked, failed or stuck, and the bot that handed it out (a sub-task's parent task) deals with that: not the person's.
+  final bool triage;
+
+  /// It is blocked, failed or stuck, but what it was for is over: nobody needs to deal with it.
+  final bool moot;
 
   bool get open => !kFinished.contains(stage);
 
@@ -75,6 +83,8 @@ class TicketRow {
       activity: Activity.parse(m['activity']),
       asking: jTrue(m['asking']),
       askingApproval: jTrue(m['askingApproval']),
+      triage: jTrue(m['triage']),
+      moot: jTrue(m['moot']),
     );
   }
 }

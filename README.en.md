@@ -17,13 +17,14 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   lead, and one dispatcher serves them all.
 - **Several things at once.** Each piece of work handed out is a task in a conversation of its own, four at a time by
   default, so a bot's own chat stays free for you. A watchdog checks every 5 minutes: it retries passing errors,
-  asks a quiet task for a report and flags the ones that stall. Work still goes out when a model fills in a report
-  status it does not need.
+  asks a quiet task for a report and flags the ones that stall. A task that is blocked, fails or stalls goes to
+  the bot that handed it out first, and to you only when that does not help; a sub-task's trouble stays with the task
+  that opened it. Work still goes out when a model fills in a report status it does not need.
 - **A board.** Every request is a card, numbered within its project (`OPC-12`), and a card can wait for others; drag
   one from To do to In progress and work starts.
 - **A chat that reads like a chat app.** Reply to any message to open a thread, where the bot sees that message and
   what came before it. Message actions (**Reply** and **Mark read** on final deliveries) sit at the bottom right of each
-  message, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices
+  message, a report opens its task or the request it is for, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices
   or an answer of your own, which stays put as new messages arrive.
   Send pictures and reference any file on your computer; the files a bot hands you show as
   cards and preview beside the chat (Markdown fills the preview pane width as you resize it). The panel shows an unread count for each bot’s main chat and a divider at the first unread reply;
@@ -126,6 +127,22 @@ under **Plugins → Experimental plugins** if you don't see it. Without Discover
 `@kadaliao/dsh-bots` into the plugin manager.
 
 Refresh the page once after installing. When a new version is out, the panel tells you; click **Update**.
+
+## Development: running the tests
+
+Since Node 22, `node --test <dir>` no longer works — Node 24 resolves the directory as a module and fails with
+`Error: Cannot find module '...\test'`. Use the scripts:
+
+```
+npm test                                    # everything
+npm run test:file -- test/memory.test.mjs   # one file
+```
+
+Node expands the glob (`test/*.test.mjs`) itself, so the same line works in PowerShell, cmd and bash.
+
+A clean `main` already has a batch of failures on this machine (Windows permission bits, locale wording, path
+format, missing external commands…): **judge a regression by the failures newly added, not by the failure
+count** — see `baseline-failures.md` for the per-file counts, the categories and the diff usage.
 
 ## Documentation
 

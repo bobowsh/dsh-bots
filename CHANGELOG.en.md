@@ -8,6 +8,49 @@ version is out ([Updates](docs/guide.en.md#updates)).
 ## 0.36.0 — 2026-12-27
 
 - **Computer Use's permission request can be answered in the Bots panel, on a card that looks like the conversation's.** It used to be answerable only in the conversation that asked, so you had to switch there first; now a bot's chat and its task page show the same content: a "Waiting for approval" strip, the application's icon and name, the title, the risk notice (on the application-access question only), the scope paragraph, and the buttons. The words and control order are copied from Harness's own approval card rather than invented. There are two real shapes, as in Harness: when it can persist the grant the card shows a **Remember my choice for this app** box with **Reject** and **Allow** — leaving it unticked allows this once, ticking it and choosing Allow holds for that application (through Computer Use's own application permissions; undo it in **Settings → Computer Use**); when it cannot, there is no box and only **Reject** / **Allow for this session**. A decision in the panel leaves a log line, persistent ones included. Deciding never steals focus: the card shows up in Bots only, no window comes forward and no system notification is posted.
+- **A task that is blocked, fails or gets stuck goes to the bot that handed it out first, and to you only when that does not
+  help.** That bot is woken and can supply what is missing, retry, or give the work to another bot; meanwhile the request
+  stays **In progress**, the task reads **Bot on it**, and it neither counts as waiting for you nor notifies your phone. The
+  report or error goes where the request came from, once per problem, when that bot passes it on, leaves it alone in that
+  turn, or takes longer than the "stuck after" minutes; after a Harness restart; or when trouble comes back after it dealt
+  with it twice in a row. What only you can settle (an account, a permission, a payment, an approval, a decision), the bot
+  doing the task asks you directly. Tasks you hand out from the board yourself still come straight to you. The mark in the
+  phone app comes with its next release. (#68)
+- **Fixed: a blocked sub-task stayed under "Needs you" while its request went on, or was even done.** A sub-task that is blocked, fails or gets stuck is now for the task that opened it to deal with: it reads **Bot on it**, does not count as waiting for you and does not notify your phone. You hear of the task that opened it when that one cannot go on either. When that task ends, or the request is marked done or dropped, its sub-tasks that are still blocked or stuck stop too; and once a request is done or dropped, a task of it that failed no longer counts as waiting for you and is listed under **Recently done**. Sub-tasks left behind this way before are cleared by themselves after you upgrade and restart Harness. Questions and approvals in a sub-task still come to you. The phone app's waiting list and notifications follow at once; how it groups the failed tasks of finished requests comes with its next release.
+- **A chat opens the request a task is for.** A message about a task has **Open request** beside **Open task**, so you no longer go through the task's page and **Back to request**; the request's number and title show on hover. What bots say to each other is one line each by default: a click on the line still opens the task, and the icon at its right opens the request. A task that is for no request, such as one a schedule opened, has no such button. The phone app has it on messages and in their long-press menu too, from its next release.
+- **Type `/` in a message box to pick a quick command, `@` to pick a bot or a team.** Quick commands are yours to add,
+  change and remove in **Settings → Quick commands**; one you pick fills the message box, for you to change before sending.
+  The main chat also offers the built-in `/new`. In a chat or a thread, `@` lists the other bots and the teams: a bot is
+  named for the work, a team goes to its lead, and for a team without one the dispatcher picks who. This is in the panel;
+  the phone app's message box does not have the menu yet. (#67)
+- **A task's sub-tasks open and look like a request's tasks, and both lists are open from the start where there is room.**
+  A task with sub-tasks has a **Sub-tasks** button in its header, and the list shows each one's stage, bot and last report as
+  **Tasks** does on a request's page; they are no longer repeated in the page itself. On a wide enough page the list stands
+  beside the content without covering what was delivered, and once you close it, it stays closed while you are on that
+  page. On a narrower page, or once History or Outputs leave too little room, the button opens a floating card. (#69)
+- **Mobile board adds "To review" tab and syncs reviewed status with the web panel.** The mobile board now includes a
+  fixed **To review** tab between **Waiting for you** and **Done**, sorting unreviewed completed cards newest-finished
+  first, and shows the pending review count on the bottom **Board** icon (keeping **Waiting** and the app icon badge
+  strictly for items needing action). Opening a card in the foreground when it is the active route and loaded sends
+  `POST needs/<id>/viewed` with the canonical card id and loaded completion round (once per round, retrying on failure)
+  and refreshes the card, board, and state so the web panel clears the reminder and cards reviewed on the web leave
+  **To review** on mobile too. Reopened cards remind again on a new completion round, older Bots hosts without `review`
+  still list finished cards under **Done**, and demo mode now includes a card awaiting review. Available in the next
+  mobile app release.
+- **In-app update check, download, and installation for the Android app.** On launch the Android app checks GitHub
+  Releases (`app-v*` published builds with an APK asset) at most once a day quietly, and **More** adds a manual
+  **Check for updates** button that works even when no computer is connected and reports up-to-date or failure details.
+  When a newer release is available, a sheet shows the version and release notes with **Update**, **Later** (24-hour
+  snooze), and **Skip this version** (manual checks ignore both). After confirmation, the APK downloads with live
+  progress and cancellation, verifies byte size and SHA-256 (deleting and offering Retry or Open releases page on
+  mismatch), guides first-time **Install unknown apps** permission (resuming automatically on return or after an
+  OS-triggered restart using the cached verified APK), and cleans up old APKs after upgrading. Android native code
+  restricts self-installation strictly to `cache/updates/` APKs and keeps bot-delivered APKs on the share sheet.
+  Versions 1.0.2 and earlier still require one manual APK install from GitHub Releases; iOS continues to update through
+  the App Store.
+- **The phone app's card and task pages now show the newest first.** What was delivered and what a task reported run from
+  newest to oldest, the latest open in full and older ones folded; once something was delivered, **What you said** is folded
+  until you tap its heading. It comes with the next version of the app. (#66)
 
 ## 0.35.0 — 2026-12-25
 

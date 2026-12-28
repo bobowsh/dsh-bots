@@ -1078,6 +1078,8 @@ button.dshb-workhead:hover .dshb-workchev{color:${C.muted}}
 .dshb-tline{display:flex;align-items:center;gap:6px;width:100%;min-width:0;min-height:28px;padding:3px 8px;border:none;border-radius:7px;background:transparent;color:${C.muted};font:inherit;font-size:${SMALL};line-height:1.35;text-align:left;cursor:pointer;transition:background .1s}
 button.dshb-tline:hover{background:${C.hover}}
 .dshb-tline:focus-visible{outline:2px solid ${C.label};outline-offset:-2px}
+.dshb-taskopen>.dshb-tline{overflow:hidden}
+.dshb-taskopen>.dshb-tline .dshb-livechip{flex-shrink:1}
 .dshb-tname{font-weight:600;color:${C.primary};white-space:nowrap;flex:none}
 .dshb-tsubject{flex:1 1 0;min-width:40px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dshb-ttime{flex:none;min-width:58px;text-align:right;color:${C.faint};font-size:${TINY};font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -2516,6 +2518,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** Consecutive messages between bots, as one quiet group at the chosen level of detail. */
     function BotTraffic({ t, items, level, onPreview, botId, env, toast }) {
       let lastTime = '';
+      const requests = items.some(messageRequest);
       return h(
         'div',
         { className: 'dshb-traffic', 'data-dsh-bots-traffic': items.length, 'data-level': level },
@@ -2525,7 +2528,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           // A time shows once for a run of messages in the same minute.
           const showTime = time !== lastTime;
           lastTime = time;
-          return h(TrafficItem, { key: m.id ?? i, t, m, level, onPreview, botId, env, toast, time: showTime ? time : '' });
+          return h(TrafficItem, { key: m.id ?? i, t, m, level, onPreview, botId, env, toast, requests, time: showTime ? time : '' });
         }),
       );
     }
@@ -2535,12 +2538,14 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * (alive while it works) and the time; a click opens the task, or unfolds a message without one.
      * `short`: that and two lines of the text. `full`: the whole text, and a delegation's task card.
      * A message added to a task opened earlier (`added`) shows its own words and says it was added.
+     * `requests`: a message of its group is for a request, so each row keeps room for the button that opens it.
      */
-    function TrafficItem({ t, m, level, time, onPreview, botId, env, toast }) {
+    function TrafficItem({ t, m, level, time, onPreview, botId, env, toast, requests = false }) {
       const [open, setOpen] = useState(false);
       const from = party(t, m.from);
       const to = party(t, m.to);
       const ticketId = messageTicket(m);
+      const request = messageRequest(m);
       const report = messageReport(m);
       const notice = messageNotice(m);
       const added = Boolean(ticketId) && !report && !notice && m.added === true;
@@ -2561,7 +2566,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             : added
               ? h(Badge, { color: C.muted, title: t('addedToTaskHint'), 'data-dsh-bots-added': ticketId }, t('addedToTask'))
               : delegation
-                ? view?.asking
+                ? view?.asking || view?.triage
                   ? h(TaskChip, { t, row: view })
                   : live && (!stage || stage === 'working')
                     ? h(LiveChip, { t, a: live })
@@ -2604,8 +2609,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             { className: 'dshb-tline', title: fullInfo, style: { cursor: 'default' } },
             who,
             h('span', { style: { flex: 1 } }),
-            delegation ? (view?.asking ? h(TaskChip, { t, row: view }) : live ? h(LiveChip, { t, a: live }) : null) : chip,
+            delegation ? (view?.asking || view?.triage ? h(TaskChip, { t, row: view }) : live ? h(LiveChip, { t, a: live }) : null) : chip,
             ticketId && !delegation ? h('button', { type: 'button', className: 'dshb-link', [taskAttr]: ticketId, onClick: () => openTicket(ticketId), style: { fontSize: TINY, flex: 'none' } }, t('openTask')) : null,
+            h(OpenNeed, { t, need: request }),
             open && level !== 'full' ? h('button', { type: 'button', className: 'dshb-link', onClick: () => setOpen(false), style: { fontSize: TINY, flex: 'none' } }, t('showLess')) : null,
             timeEl,
           ),
@@ -2628,7 +2634,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return h(
         'div',
         { className: 'dshb-titem dshb-fade', 'data-dsh-bots-msg': m.kind, 'data-level': level, 'data-dsh-bots-dir': dir || undefined },
-        h(
+        h(WithOpenNeed, { t, need: request, room: requests }, h(
           'button',
           {
             type: 'button',
@@ -2645,7 +2651,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h('span', { className: 'dshb-tsubject', 'data-dsh-bots-subject': true }, lineSubject),
           chip,
           timeEl,
-        ),
+        )),
         short ? h('div', { className: 'dshb-tbody dshb-clamp2', 'data-dsh-bots-short': true }, str(m.text).trim()) : null,
         // The images a bot passed on (Bots 0.17), small, in every level but the one-line one.
         level !== 'line' && imagesOf(m).length ? h('div', { className: 'dshb-tbody' }, h(MessageImages, { t, images: imagesOf(m), max: 56 })) : null,
@@ -2743,6 +2749,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // A delegation that opened a task shows the task; a worker's report shows its status, and a
       // notice that the task is stuck or failed its stage.
       const ticketId = messageTicket(m);
+      const request = messageRequest(m);
       const report = messageReport(m);
       const notice = messageNotice(m);
       if (between || m.kind === 'system') return h(BotTraffic, { t, items: [m], onPreview, botId, env, toast, level: botMessagesLevel() });
@@ -2770,6 +2777,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 m.to !== botId && to.kind === 'bot' ? `${t('toName', { name: to.name })} · ${time}` : time,
                 // A message from a chat that went straight to the task it follows up on.
                 ticketId ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-report-task': ticketId, title: m.via ? t('followUpHint') : undefined, onClick: () => openTicket(ticketId), style: { fontSize: TINY } }, t(m.via ? 'followUpTask' : 'openTask')) : null,
+                // The card's own link already goes there.
+                request?.id !== card?.id ? h(OpenNeed, { t, need: request }) : null,
               ),
           imgs.length
             ? h(
@@ -2841,6 +2850,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 report && report !== 'done' ? h(ReportChip, { t, status: report }) : null,
                 notice ? h(StageChip, { t, stage: notice }) : null,
                 ticketId ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-report-task': ticketId, onClick: () => openTicket(ticketId), style: { fontSize: TINY } }, t('openTask')) : null,
+                h(OpenNeed, { t, need: request }),
               ),
           quote ? h(QuoteLine, { t, q: quote, onOpen: onQuote ? () => onQuote(m) : null }) : null,
           // A turn the model could not finish: the Host's notice, in the error colour.
@@ -3434,7 +3444,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // A Host of 0.9 called them topics.
       const threads = r.threads && typeof r.threads === 'object' ? r.threads : r.topics && typeof r.topics === 'object' ? r.topics : {};
       // Same messages in the same states and the same threads: keep what is shown (no re-render).
-      const sig = `${r.items.map((m) => `${m?.id}${m?.pending ? '~' : ''}${m?.movedTo ? `>${m.movedTo}` : ''}`).join(',')}|${JSON.stringify(threads)}`;
+      const sig = `${r.items.map((m) => `${m?.id}${m?.pending ? '~' : ''}${m?.movedTo ? `>${m.movedTo}` : ''}${m?.review ? `!${m.review.need}:${m.review.completion}` : ''}${m?.answered ? '^' : ''}${m?.request ? `@${m.request.id}` : ''}${Array.isArray(m?.options) ? `:${m.options.length}` : ''}`).join(',')}|${JSON.stringify(threads)}`;
       return { items: r.items, threads, sig };
     }
     /**
@@ -4077,9 +4087,23 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /** The slashes a composer accepts as a command trigger: ASCII `/` and the IME's full-width `／`. */
+    const SLASH_CHARS = new Set(['/', '／']);
+
+    /**
+     * A query typed under a Chinese IME arrives full-width (`／ｇｏａｌ`, `／ｇｏａｌ　`); the command names
+     * and descriptions it has to match are ASCII, so fold the full-width forms back before matching.
+     */
+    function slashQueryText(query) {
+      return String(query ?? '').replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ');
+    }
+
     /**
      * The `/token` under the caret of a Bots chat composer (issue #113), as the native input-trigger
      * detects it: a `/` at the draft's start, after whitespace or after punctuation (never a URL's).
+     *
+     * A Chinese IME emits `／` (U+FF0F) for the same key, so it is a trigger too — otherwise the
+     * character lands in the draft and the menu never opens, which reads as "the `/` menu is gone".
      * @returns `{ start, query, leading }`, or null when no `/` token is live at `caret`.
      */
     function slashTokenAt(text, caret) {
@@ -4088,13 +4112,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       for (let i = at - 1; i >= 0; i -= 1) {
         const ch = s.charAt(i);
         if (/\s/.test(ch)) return null;
-        if (ch !== '/') continue;
+        if (!SLASH_CHARS.has(ch)) continue;
         if (i > 0) {
           const prev = s.charAt(i - 1);
           if (/[\p{L}\p{N}_]/u.test(prev)) continue;
-          if (prev === '/' || (prev === ':' && i >= 2 && !/\s/.test(s.charAt(i - 2)))) continue;
+          if (SLASH_CHARS.has(prev) || (prev === ':' && i >= 2 && !/\s/.test(s.charAt(i - 2)))) continue;
         }
-        return { start: i, query: s.slice(i + 1, at), leading: s.slice(0, i).trim() === '' };
+        return { start: i, query: slashQueryText(s.slice(i + 1, at)), leading: s.slice(0, i).trim() === '' };
       }
       return null;
     }
@@ -5020,8 +5044,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const runningTaskCount = (bot) => ['working', 'question', 'stalled'].reduce((n, k) => n + (Number(bot?.tickets?.[k]) || 0), 0);
     const queuedTaskCount = (bot) => Number(bot?.tickets?.queued) || 0;
     const DONE_PAGE = 20;
-    // A task whose conversation waits for your answer to its question (`asking`) needs you too.
-    const groupOf = (row) => (row?.asking || NEEDS_YOU.includes(row?.stage) ? 'needs' : FINISHED.includes(row?.stage) ? 'done' : 'progress');
+    // A task whose conversation waits for your answer to its question (`asking`) needs you too; one in trouble does not
+    // while the bot that asked deals with that (`triage`, #68), or when what it was for is over (`moot`, #78).
+    const groupOf = (row) => (row?.asking || (NEEDS_YOU.includes(row?.stage) && !row.triage && !row.moot) ? 'needs' : row?.triage ? 'progress' : row?.moot || FINISHED.includes(row?.stage) ? 'done' : 'progress');
     /**
      * The status filter the tasks list offers (DB-9, DB-37, DB-45): 全部 / 运行中 / 排队 / 暂停 / 取消 / 失败 / 已完成.
      * Every stage maps to exactly one bucket, so no task is reachable only under 全部:
@@ -5046,6 +5071,23 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const v = m?.ticket && typeof m.ticket === 'object' ? m.ticket.id : (m?.ticket ?? m?.ticketId);
       return typeof v === 'string' ? v : '';
     }
+    /** The request a message's task serves, or null (an older Host does not say it). */
+    const messageRequest = (m) => (m?.request && typeof m.request === 'object' && str(m.request.id) !== '' ? m.request : null);
+    /** "Open request" beside a message's "Open task" (#81): the request the task serves, its number and title on hover. */
+    const OpenNeed = ({ t, need }) =>
+      need ? h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-msg-request': need.id, title: cardLabel(need), onClick: () => navigate(null, 'needs', need.id), style: { fontSize: TINY, flex: 'none' } }, t('openNeed')) : null;
+    /** A one-line row between bots, with a button beside it that opens its request; with `room` a row without one stays in line with the others. */
+    function WithOpenNeed({ t, need, room, children }) {
+      if (!room) return children;
+      return h(
+        'div',
+        { className: 'dshb-taskopen' },
+        children,
+        need
+          ? h(Btn, { kind: 'ghost', size: 'sm', icon: Icon.target(13), title: `${t('openNeed')}: ${cardLabel(need)}`, onClick: () => navigate(null, 'needs', need.id), 'data-dsh-bots-msg-request': need.id, style: { flex: 'none' } })
+          : h('span', { style: { width: 26, flex: 'none' } }),
+      );
+    }
     /** The status of a worker's report on a timeline message, or ''. */
     function messageReport(m) {
       const v = m?.report && typeof m.report === 'object' ? m.report.status : (m?.report ?? m?.status);
@@ -5057,8 +5099,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       if (!STAGE_COLOR[stage]) return null;
       return h(Badge, { color: STAGE_COLOR[stage], 'data-dsh-bots-stage': stage }, stage === 'working' ? h(StatusDot, { status: 'running', size: 6 }) : null, t(`stage_${stage}`));
     }
-    /** A task's stage, or that it waits for your answer to its question. */
-    const TaskChip = ({ t, row }) => (row?.asking ? h(Badge, { color: C.warn, 'data-dsh-bots-task-asking': row.id }, Icon.question(11), t(row.askingApproval ? 'approvalChip' : 'askingChip')) : h(StageChip, { t, stage: row?.stage }));
+    /** A task's stage, that it waits for your answer to its question, or that the bot that asked deals with its trouble (#68). */
+    const TaskChip = ({ t, row }) => (row?.asking ? h(Badge, { color: C.warn, 'data-dsh-bots-task-asking': row.id }, Icon.question(11), t(row.askingApproval ? 'approvalChip' : 'askingChip')) : row?.triage ? h(Badge, { color: C.label, title: `${t(`stage_${row.stage}`)} · ${t('triageHint')}`, 'data-dsh-bots-task-triage': row.id }, h(StatusDot, { status: 'running', size: 6 }), t('triageChip')) : h(StageChip, { t, stage: row?.stage }));
     const ReportChip = ({ t, status }) => (REPORT_COLOR[status] ? h(Badge, { color: REPORT_COLOR[status], 'data-dsh-bots-report': status }, t(`report_${status}`)) : null);
     /** Who asked for a task: you (also a card you handed to a bot on the board), or a bot (the dispatcher, or the bot of a parent task). */
     const requesterBot = (row) => {
@@ -5981,7 +6023,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             h(TaskNeedTag, { need: cardNeed }),
           ),
         ),
-        h(StageChip, { t, stage: v?.stage ?? stage }),
+        v?.triage ? h(TaskChip, { t, row: v }) : h(StageChip, { t, stage: v?.stage ?? stage }),
         h('span', { style: { color: C.faint, display: 'inline-flex' } }, Icon.arrow(11)),
       ));
     }
@@ -16936,6 +16978,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         groupUnfold: 'Show this team',
         groupBusy: '{n} at work',
         askingChip: 'Asks you',
+        triageChip: 'Bot on it',
+        triageHint: 'The bot that handed it out is dealing with it. You hear of it if that does not help.',
         approvalChip: 'Needs your approval',
         tasksInProgress: '{n} in progress',
         // requests (needs, Bots 0.11)
@@ -17175,6 +17219,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         tasksFilterEmpty: 'No tasks in this status.',
         untitledTask: 'Untitled task',
         openTask: 'Open task',
+        openNeed: 'Open request',
         followUpTask: 'Went to its task',
         addedToTask: 'Added',
         addedToTaskHint: 'Added to a task handed out earlier; it is not a new task.',
@@ -18582,6 +18627,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         groupUnfold: '展开这个团队',
         groupBusy: '{n} 个在忙',
         askingChip: '在问你',
+        triageChip: '派发 bot 处理中',
+        triageHint: '派出它的 bot 正在处理，处理不了会找你。',
         approvalChip: '等你批准',
         tasksInProgress: '{n} 个进行中',
         // requests (needs, Bots 0.11)
@@ -18820,6 +18867,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         tasksFilterEmpty: '这一档暂时没有任务。',
         untitledTask: '未命名任务',
         openTask: '打开任务',
+        openNeed: '打开需求',
         followUpTask: '已交给所属任务',
         addedToTask: '补充',
         addedToTaskHint: '补充到之前派出的任务，不是新任务。',
