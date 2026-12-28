@@ -21,7 +21,7 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | 证据等级 | 本清单由两人在两台沙箱里独立复跑（A 级：命令与输出原文可复核）；「Linux CI 上这些是绿的」属**推断**（未在 Linux 上实跑），只作解释用 |
 | 复现性 | 换两个提交（`fbecda0`、`0c8f8c5`）复跑同样 26 条，与分支无关 |
 
-> 只跑单个文件时口径不同：`node --test test/client.test.mjs` = 300 条红 1 条（即下面第 E 类，已由本仓库修复）。全量的 26 条里同样包含它。
+> 只跑单个文件时口径不同：`node --test test/client.test.mjs` = 300 条红 1 条（即下面第 E 类；修复在 PR #196，**未合并前在 main 上仍然是红**）。全量的 26 条里同样包含它。
 
 > **表里的行号按 base commit `fbecda0` 记**。main 会继续前进（截稿时已到 `b78a205`，`test/host.test.mjs` 的同一批用例行号已经偏移，例如原来的 `:1072` 现在在 `:1102`）。核对时请**按用例名检索**，行号只当定位参考。
 
@@ -43,7 +43,7 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | 0.25.5: a file sent in a chat app … | `test/routing-host.test.mjs:5041` → `:5060` | `438 !== 384` |
 | a second corrupt file keeps the first set aside | `test/tickets.test.mjs:523` → `:544` | `AssertionError: Missing expected exception.` expected `/EACCES/` |
 
-438 = `0o666`，384 = `0o600`。这些断言在 Linux CI 上是绿的。同一个仓库里 `test/hooks.test.mjs:31` 已经写成 `if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)`，这 9 条只是漏了同样的守卫。
+438 = `0o666`，384 = `0o600`。这些断言在 Linux CI 上应当是绿的（**推断，未在 Linux 实跑**）。同一个仓库里 `test/hooks.test.mjs:31` 已经写成 `if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)`，这 9 条只是漏了同样的守卫。
 
 ### B 类 · Windows 路径形态（4 条）
 
@@ -105,4 +105,4 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 1. 改前先跑一次全量，把 `fail` 数与本清单逐条比对（顺序敏感的那 4 条尤其要按名字比，不要只比数量）。
 2. 改动后同样跑全量，只接受「本清单之外的项」为新增；新增的红必须先解释清楚原因。
-3. 单文件口径（如 `node --test test/client.test.mjs`）应当是 **300 条全绿**，任何红都算回归。
+3. 单文件口径（如 `node --test test/client.test.mjs`）在 **#196 合入后**应当是 **300 条全绿**（合并前它会红 1 条，就是 E 类）；除此之外任何红都算回归。注意 main 继续加用例后这个数会变（截稿时 main 上是 302 条），比条数之前先确认你在哪个提交上。
