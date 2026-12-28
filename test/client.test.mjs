@@ -8102,6 +8102,41 @@ test('threads: a Host that runs another Bots than this page says to restart Harn
   }
 });
 
+// DBOTS-142: the rail's foot names both things the page runs on, and no longer offers the repository as an icon.
+test('the rail foot shows the Bots version and the Harness kernel the Host reports, and no GitHub mark', async () => {
+  const keep = Object.prototype.hasOwnProperty.call(STATE, 'hostVersion') ? STATE.hostVersion : undefined;
+  const railFoot = (tree) => findAll(tree, (n) => n.props['data-dsh-bots-about'] === true)[0];
+  try {
+    STATE.hostVersion = '0.3.0-rc.3';
+    const v = await mountPanel();
+    const about = railFoot(v.tree);
+    assert.ok(about, 'the foot of the rail carries the plugin line');
+    assert.equal(collect(about).join(' '), 'v0.36.0 · Kernel 0.3.0-rc.3', 'the plugin version comes first, the kernel after it');
+    // The GitHub mark is gone with its link: nothing is left there to click, and no dead anchor remains.
+    assert.equal(findAll(about, (n) => n.type === 'a').length, 0, 'no link is drawn at the foot of the rail');
+    assert.equal(findAll(about, (n) => n.props['data-kadaliao-repo'] !== undefined).length, 0);
+    // Hovering the kernel names it in full.
+    assert.equal(findAll(about, (n) => n.props['data-kadaliao-kernel'] === '0.3.0-rc.3')[0].props.title, 'Kernel 0.3.0-rc.3');
+    v.hooks.runCleanups();
+
+    // A Host whose runtime did not answer says so, rather than showing nothing or a stopped page.
+    STATE.hostVersion = '';
+    const unanswered = await mountPanel();
+    assert.equal(collect(railFoot(unanswered.tree)).join(' '), 'v0.36.0 · Kernel unknown');
+    unanswered.hooks.runCleanups();
+
+    // A Host from before this line existed sends no hostVersion at all: the same unknown, no error.
+    delete STATE.hostVersion;
+    const older = await mountPanel();
+    assert.equal(collect(railFoot(older.tree)).join(' '), 'v0.36.0 · Kernel unknown');
+    assert.equal(findAll(railFoot(older.tree), (n) => n.type === 'a').length, 0);
+    older.hooks.runCleanups();
+  } finally {
+    if (keep === undefined) delete STATE.hostVersion;
+    else STATE.hostVersion = keep;
+  }
+});
+
 test('threads: Harness closing the panel over a new topic opens it again; closing it otherwise is left alone', async () => {
   /** A layout whose panelInfo is observable, like Harness's. */
   const layout = () => {

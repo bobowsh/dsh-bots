@@ -263,6 +263,33 @@ test('the dispatcher cannot be deleted while others exist', async () => {
   assert.equal(res.ok, false);
 });
 
+// DBOTS-142: the panel's foot names the Harness (host kernel) beside the Bots version, and that number is the running
+// runtime's own, read at start-up rather than written down here.
+test('the panel is told the Harness kernel this process runs on, not a version written into the plugin', async () => {
+  // This repository usually runs outside Harness: the kernel is then unreadable, and the panel is told exactly that.
+  let expected = '';
+  try {
+    const boot = await import('@deepseek-ai/dsh-app-boot');
+    if (typeof boot.getDshRuntimeVersion === 'function') expected = String(boot.getDshRuntimeVersion()).trim();
+  } catch {
+    // Not reachable from here, which is the case the plugin degrades from.
+  }
+  const before = process.env.DSH_HOME;
+  process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-kernel-'));
+  let fresh;
+  try {
+    fresh = apply(fakeHarness().ctx, {});
+  } finally {
+    process.env.DSH_HOME = before;
+  }
+  const state = await fresh.routes.state.get();
+  assert.equal(typeof state.hostVersion, 'string', 'the state always says which kernel it runs on');
+  assert.equal(state.hostVersion, expected, 'the kernel is the runtime\'s own version');
+  // The two versions stay apart: the Bots version is still the one in this package.
+  assert.equal(state.botsVersion, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
+  assert.doesNotMatch(readFileSync(new URL('../index.js', import.meta.url), 'utf8'), /hostVersion:\s*['"][\d]/, 'no kernel version is written down in this repository');
+});
+
 test('the seeded dispatcher speaks the panel language until its words are edited', async () => {
   const before = process.env.DSH_HOME;
   process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-desk-lang-'));
