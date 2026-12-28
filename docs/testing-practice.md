@@ -42,3 +42,46 @@ shots-dir: FAIL — not a task id: ..\evil (letters, digits, - and _ only)
 $ $env:DSH_VERIFY_ROOT='D:\LinkBots\data\workspace'; node scripts/shots-dir.mjs t8cdu50sn
 shots-dir: FAIL — refusing a verify root inside the running install or a home folder: D:\LinkBots\data\workspace
 ```
+
+## 2. 收尾清理：副本目录、截图、浏览器 profile 一并删
+
+### 踩过的坑（DBOTS-147 第 5 条）
+
+一轮验收下来会留下三种东西，谁都不记得删：
+
+1. **隔离副本**：`E:\tmp-verify\<任务ID>\...` 或 `E:\dsbot-work\tmp-verify\<任务ID>\` 下的代码副本、解包出来的安装目录；
+2. **截图与录像**：见第 1 节，落在 `<验证根>\<任务ID>\shots`；
+3. **浏览器 profile**：Playwright 的 `userDataDir`、离屏 Chromium 的用户数据目录（登录态、缓存，几百 MB）。
+
+残留的代价很实在：下次同名任务重跑会读到上一轮的状态（登录态、草稿、旧缓存），测出来的结论不可信；磁盘也会被慢慢吃掉。
+
+### 收尾顺序（照这个次序，不要跳）
+
+```powershell
+# ① 先关窗口与进程，再删目录：文件仍被占用时删除会失败
+#    逐项确认：隔离副本窗口、浏览器、被测程序（如 PowerPoint/资源管理器）、截图工具
+Get-Process | Where-Object { $_.MainWindowTitle -match '<本轮窗口标题关键字>' } | Select-Object Id,ProcessName,MainWindowTitle
+
+# ② 跑主目录守卫，留证据（退出码 0 才算干净）
+powershell -NoProfile -File E:\dsbot-work\tools\assert-no-home-writes.ps1 -Mode end -TaskId <任务ID>
+
+# ③ 删本任务的验证目录（截图 + 副本，一次删干净）
+node scripts/shots-dir.mjs <任务ID> --clean
+#   => removed: E:\tmp-verify\<任务ID>
+
+# ④ 沙箱目录整个删（含 home / appdata / temp，由运维组的沙箱规范定义）
+Remove-Item -LiteralPath 'E:\dsbot-work\sandbox\<任务ID>' -Recurse -Force
+
+# ⑤ 浏览器 profile：若这轮单独给过 userDataDir，一并删
+Remove-Item -LiteralPath '<本轮 userDataDir>' -Recurse -Force
+```
+
+- `node scripts/shots-dir.mjs <任务ID> --clean` 只删 `<验证根>\<任务ID>` 这一层，且拒绝 `D:\LinkBots`、home 等验证根；删不到就报 `already gone`，不会误删别的东西。
+- 第 ② 步必须在第 ③④ 步**之前**：守卫比的是主目录，与验证目录无关，但删目录前先留证据，出问题还能回看。
+- 报告里固定附一行「**已关闭的窗口/进程清单**」，并声明无残留；有残留必须写明原因。
+
+### 派单模板里必须带的三句
+
+> 1. 先跑 `E:\dsbot-work\tools\new-sandbox.ps1 <任务ID>`，在它给出的环境里跑测试（`. <沙箱>\env.ps1`），禁止写入 `D:\Users\bobowsh`、`E:\` 根、`D:\LinkBots`。
+> 2. 截图一律落到 `E:\tmp-verify\<任务ID>\shots`（`node scripts/shots-dir.mjs <任务ID>` 拿路径），不得落到运行实例工作区。
+> 3. 收尾按本文第 2 节：关窗口/进程 → 守卫 `-Mode end` → `shots-dir.mjs <任务ID> --clean` → 删沙箱目录与浏览器 profile；报告附「已关闭的窗口/进程清单」。
