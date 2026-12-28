@@ -42,7 +42,7 @@ node scripts/chromium109.mjs --json  [...]                        # 机器可读
 
 ## 漏套会怎样（不会静默）
 
-1. `npm test` 里的 `test/chromium109.test.mjs`（12 条）覆盖：源文件可打补丁、二次打补丁无变化、规则失配按名报错、注释里的 `color-mix()` 不算命中、颜色计算值与 CSS 语义一致、部署先过闸后写、未打补丁的包被拦、`--check`/`--patch` 的 CLI 行为。
+1. `npm test` 里的 `test/chromium109.test.mjs`（13 条）覆盖：源文件可打补丁、二次打补丁无变化、规则失配按名报错、注释里的 `color-mix()` 不算命中、颜色计算值与 CSS 语义一致、部署先过闸后写、未打补丁的包被拦、`--check`/`--patch` 的 CLI 行为，以及**交叉回归**——部署链 `--fix` 写出的 bundle 必须能被 `--check` 判 OK。
 2. `--patch` 遇到不认识的表达式：`pattern not found` → exit 1，不写文件。
 3. 部署前 `--check` exit 1 会带行号，直接指到要改的声明。
 

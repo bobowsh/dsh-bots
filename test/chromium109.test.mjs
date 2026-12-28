@@ -191,3 +191,21 @@ test('DBOTS-147 #224: --patch is idempotent, and it refuses an expression the ta
     assert.equal(readFileSync(unknown, 'utf8'), body, 'a shape it cannot patch is left byte for byte');
   });
 });
+
+// The two PRs met at one file: #210 writes the bundle into an install, #233 judges a bundle on disk.
+// A file written by the deploy path must pass the gate that a later run will apply to it.
+test('DBOTS-147 #224: a bundle written by the deploy path (--fix) passes --check', () => {
+  withTemp((dir) => {
+    const copy = join(dir, 'client.js');
+    copyFileSync(join(REPO, 'client.js'), copy);
+
+    const fixed = run(['--fix', copy]);
+    assert.equal(fixed.status, 0, fixed.stdout + fixed.stderr);
+    assert.match(readFileSync(copy, 'utf8'), /const mixColor =/, 'the deploy path wrote the helpers');
+
+    const checked = run(['--check', copy]);
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    assert.match(checked.stdout, /^OK: no live color-mix\(\)/m);
+    assert.equal(liveColorMix(readFileSync(copy, 'utf8')).length, 0);
+  });
+});
