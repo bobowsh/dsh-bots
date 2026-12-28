@@ -4,6 +4,17 @@
 
 ## 怎么跑
 
+仓库里两个入口（`package.json` 的 `scripts`）：
+
+```powershell
+npm test                                     # = node --test test/*.test.mjs（全量，单进程）
+npm run test:file -- test/memory.test.mjs    # 单个文件
+```
+
+`node --test test/` 这个目录形式自 Node 22 起已经不成立（Node 24 会把目录当模块解析，报 `Cannot find module`）；`test/*.test.mjs` 的 glob 由 Node 自己展开，PowerShell / cmd / bash 同一条命令都成立。
+
+在本机隔离沙箱里跑（推荐）：
+
 ```powershell
 # 建议在测试沙箱里跑（见 E:\dsbot-work\tools\SANDBOX-USAGE.md）
 powershell -NoProfile -File E:\dsbot-work\tools\new-sandbox.ps1 <任务ID>
@@ -23,9 +34,18 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 > 只跑单个文件时口径不同：`node --test test/client.test.mjs` = 300 条红 1 条（即下面第 E 类；修复在 PR #196，**未合并前在 main 上仍然是红**）。全量的 26 条里同样包含它。
 
+同一台机器上后续提交的复测（两种口径的定义见下一节）：
+
+| commit | 口径 | 结果 |
+| --- | --- | --- |
+| `b78a205` | `npm test`（单进程全量） | tests 1214 · pass 1187 · **fail 26** |
+| `b78a205` | `node scripts/test-baseline.mjs`（逐文件，每文件一个进程） | tests 1213 · pass 1186 · **fail 27** |
+
+两种口径差 1 条：逐文件跑多出 `test/memory.test.mjs` 的一条（`squad storage round-trips alongside legacy bot, global and project notes with colliding ids`）——它在单进程里被前面文件留下的状态「顺带」满足了，单独跑就红。所以**判回归要比「失败用例名集合」，不要比数字**。
+
 > **表里的行号按 base commit `fbecda0` 记**。main 会继续前进（截稿时已到 `b78a205`，`test/host.test.mjs` 的同一批用例行号已经偏移，例如原来的 `:1072` 现在在 `:1102`）。核对时请**按用例名检索**，行号只当定位参考。
 
-## 五类红 + 4 条未归类
+## 五类红 + 5 条未归类
 
 ### A 类 · POSIX 权限位 / 错误码假设（9 条）
 
@@ -88,7 +108,7 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 **状态**：修复在 **PR #196**（`eda8753`）里，**尚未合并**。所以在 main 上跑，这一条仍然是红的；在 #196 的分支上跑，单文件 `client.test.mjs` 是 300/300，全量剩 25 条。本清单其余 25 条与它无关，别混在一起判。
 
-### 未归类（4 条，尚不确定是平台差异还是真缺陷）
+### 未归类（5 条，尚不确定是平台差异还是真缺陷）
 
 | 用例 | 位置 | 现象 |
 | --- | --- | --- |
@@ -96,13 +116,79 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | needs: the router names a request once … | `test/routing-host.test.mjs:2958` → `:3008` | 期望 `Add a column for annual plans`，实际 `欧洲那份加上英国`（取到了别处的补充说明） |
 | task page: a message to a task for a request … | `test/routing-host.test.mjs:4054` → `:4072` | 期望 `Check Safari too`，实际 `Fix the login bug` |
 | a project task runs isolated in a git worktree … | `test/tickets-host.test.mjs:1063` → `:1099` | 期望 `task/tcr5v0hq4`，实际 `feat/38-isolated-task`（拿到的分支名不属于本例） |
+| squad storage round-trips alongside legacy bot … | `test/memory.test.mjs` | **只在逐文件跑时红**（单进程全量里过）：同一进程内前面用例留下的存储状态恰好满足它 |
 
-这 4 条都表现为「取到了另一个用例的数据」，怀疑是同一进程内的模块级状态未被用例间清理（时序/顺序敏感），**没验证**，不要当成平台差异随手关掉。
+前 4 条都表现为「取到了另一个用例的数据」，怀疑是同一进程内的模块级状态未被用例间清理（时序/顺序敏感），**没验证**，不要当成平台差异随手关掉；第 5 条是同一个病的另一面（共享状态在单进程里替它兜住了）。
 
 > 表里的 task id、时间戳、消息原文（如 `tvso6t9ra`、`2026-12-28T15:55:41.390Z`、`欧洲那份加上英国`）**每次跑都不一样**，别拿它们去 grep；判据是「实际值看起来属于另一个用例」这个形状。
 
+## 逐文件计数（`scripts/test-baseline.mjs`）
+
+```powershell
+node scripts/test-baseline.mjs                      # 每个文件一个进程，打印逐文件表
+node scripts/test-baseline.mjs --json out.json      # 机器可读基线（给下一轮比对用）
+node scripts/test-baseline.mjs --md out.md          # 表格另存
+node scripts/test-baseline.mjs --compare prev.json  # 只报「新增 / 已修复」，有新增则退出码 1
+node scripts/test-baseline.mjs --files client.test.mjs,routing-host.test.mjs   # 只跑指定文件
+```
+
+`--compare` 按「文件 + 用例名」比集合，是判回归的推荐做法。下面是 `b78a205` 上逐文件跑的一次记录（每文件独立进程；`skipped` 不计入 `tests`）：
+
+| 文件 | tests | pass | fail | 失败用例（首个断言） |
+| --- | ---: | ---: | ---: | --- |
+| `test/abilities.test.mjs` | 3 | 3 | **0** |  |
+| `test/activity.test.mjs` | 4 | 4 | **0** |  |
+| `test/apps.test.mjs` | 10 | 9 | **1** | `the team app store: added once, server names unique, kept for this user only, read by anot` |
+| `test/asks.test.mjs` | 4 | 4 | **0** |  |
+| `test/board-transfer.test.mjs` | 15 | 15 | **0** |  |
+| `test/cards.test.mjs` | 22 | 22 | **0** |  |
+| `test/channels.test.mjs` | 32 | 31 | **1** | `files a bot handed over follow its words to a chat app that takes files; one that cannot g` |
+| `test/cli-agents.test.mjs` | 19 | 16 | **3** | `small parsers: the model list, a failure in the CLI's own words, the program on disk`<br>`Claude Code continues its own session, starts over when the log was rewritten or its sessi`<br>`a side request is one question with no tools and no session; a failure is said in the CLI'` |
+| `test/client.test.mjs` | 302 | 301 | **1** | `task words: every stage, report status and action has English and Chinese` |
+| `test/delivered.test.mjs` | 4 | 4 | **0** |  |
+| `test/discord.test.mjs` | 22 | 22 | **0** |  |
+| `test/discussions.test.mjs` | 9 | 9 | **0** |  |
+| `test/embed.test.mjs` | 4 | 4 | **0** |  |
+| `test/export-import.test.mjs` | 32 | 32 | **0** |  |
+| `test/feishu.test.mjs` | 47 | 47 | **0** |  |
+| `test/files.test.mjs` | 8 | 7 | **1** | `a bot is not tied to a folder: any file of this computer is referenced, by its full path` |
+| `test/github-auth.test.mjs` | 14 | 14 | **0** |  |
+| `test/github.test.mjs` | 12 | 12 | **0** |  |
+| `test/hooks.test.mjs` | 9 | 9 | **0** |  |
+| `test/host.test.mjs` | 48 | 46 | **2** | `chat channels: a Telegram app connects, pairs, routes messages and sends replies back`<br>`local skills: a folder is scanned and linked once, read live, and name clashes are skipped` |
+| `test/images-host.test.mjs` | 10 | 10 | **0** |  |
+| `test/legacy-extras.test.mjs` | 6 | 6 | **0** |  |
+| `test/legacy-import.test.mjs` | 24 | 24 | **0** |  |
+| `test/local-artifacts.test.mjs` | 2 | 2 | **0** |  |
+| `test/logos.test.mjs` | 3 | 3 | **0** |  |
+| `test/memory.test.mjs` | 27 | 26 | **1** | `squad storage round-trips alongside legacy bot, global and project notes with colliding id` |
+| `test/mobile.test.mjs` | 9 | 6 | **3** | `the local port: mobile.json for the SSH side, the token on every request, no browser`<br>`switched off, mobile.json says so (not that Harness is closed); on again, a new token`<br>`Tailscale: pairing, claiming, revoking` |
+| `test/needs.test.mjs` | 12 | 11 | **1** | `needs are created, take tasks and the person's words, and persist` |
+| `test/persona-optimize.test.mjs` | 19 | 19 | **0** |  |
+| `test/pr-approvals.test.mjs` | 4 | 4 | **0** |  |
+| `test/projects.test.mjs` | 5 | 3 | **2** | `a folder is a full path to a folder that exists; ~ is the home folder`<br>`projects are created with a suggested key, numbered cards, checked fields, and persist` |
+| `test/prompt.test.mjs` | 17 | 17 | **0** |  |
+| `test/prs.test.mjs` | 20 | 20 | **0** |  |
+| `test/relay.test.mjs` | 6 | 5 | **1** | `the relay passes a push from Bots on to APNs, encrypted, and the phone reads it` |
+| `test/routing-host.test.mjs` | 146 | 138 | **8** | `a turn that fails after Harness's retries says so in the panel and the turn's chat; an emp`<br>`bot_recall: a task waits for its sub-tasks while one works or is queued; a queued or ended`<br>`a question in a turn that came from a chat is posted to that chat once, as plain text; a t`<br>`two questions waiting in one chat: a number alone does not say which, an option's words or`<br>`needs: the router names a request once for its parallel tasks; follow-ups and new work joi`<br>`files: the picker starts in the folder a conversation works in and looks anywhere; a messa`<br>`task page: a message to a task for a request is kept in the dispatcher's chat, naming the `<br>`0.25.5: a file sent in a chat app is saved in the shared workspace and referenced: the bot` |
+| `test/shared-transfer.test.mjs` | 11 | 11 | **0** |  |
+| `test/slack.test.mjs` | 31 | 31 | **0** |  |
+| `test/team-migration.test.mjs` | 9 | 9 | **0** |  |
+| `test/telegram.test.mjs` | 11 | 11 | **0** |  |
+| `test/threads-host.test.mjs` | 17 | 17 | **0** |  |
+| `test/threads.test.mjs` | 31 | 31 | **0** |  |
+| `test/tickets-host.test.mjs` | 34 | 33 | **1** | `a project task runs isolated in a git worktree; its page shows path, branch, base, dirty a` |
+| `test/tickets.test.mjs` | 28 | 27 | **1** | `a second corrupt file keeps the first one set aside; a file that cannot be read is never w` |
+| `test/topics-memory.test.mjs` | 27 | 27 | **0** |  |
+| `test/unfurl.test.mjs` | 14 | 14 | **0** |  |
+| `test/updates.test.mjs` | 27 | 27 | **0** |  |
+| `test/watchdog.test.mjs` | 14 | 14 | **0** |  |
+| `test/worktree.test.mjs` | 29 | 29 | **0** |  |
+| **合计** | **1213** | **1186** | **27** | |
+
 ## 判断回归的方式
 
-1. 改前先跑一次全量，把 `fail` 数与本清单逐条比对（顺序敏感的那 4 条尤其要按名字比，不要只比数量）。
-2. 改动后同样跑全量，只接受「本清单之外的项」为新增；新增的红必须先解释清楚原因。
-3. 单文件口径（如 `node --test test/client.test.mjs`）在 **#196 合入后**应当是 **0 条红**（合并前它会红 1 条，就是 E 类）；除此之外任何红都算回归。**别比总条数**：main 每加一个用例，这个数就变（截稿时单文件是 302 条，而 #196 是基于 `fbecda0` 的 300 条），比之前先确认你在哪个提交上。
+1. 推荐：改前 `node scripts/test-baseline.mjs --json before.json`，改后 `--compare before.json`，接受标准是 **`added 0`**。
+2. 没有存档时：改前先跑一次全量，把 `fail` 数与本清单逐条比对（顺序敏感的那几条尤其要按名字比，不要只比数量）。
+3. 改动后同样跑全量，只接受「本清单之外的项」为新增；新增的红必须先解释清楚原因。
+4. 单文件口径（如 `node --test test/client.test.mjs`）在 **#196 合入后**应当是 **0 条红**（合并前它会红 1 条，就是 E 类）；除此之外任何红都算回归。**别比总条数**：main 每加一个用例，这个数就变（截稿时单文件是 302 条，而 #196 是基于 `fbecda0` 的 300 条），比之前先确认你在哪个提交上。
