@@ -14396,7 +14396,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               // The working environment of issue #149, when it came along.
               projects: good.reduce((n, x) => n + (Number(x.board?.projects?.added) || 0), 0),
               needs: good.reduce((n, x) => n + (Number(x.board?.needs?.added) || 0), 0),
-              tickets: good.reduce((n, x) => n + (Number(x.board?.tickets?.added) || 0), 0),
+              // The Host names them `tickets`; on screen they are tasks, and so is this placeholder.
+              tasks: good.reduce((n, x) => n + (Number(x.board?.tickets?.added) || 0), 0),
               connectors: good.reduce((n, x) => n + (Number(x.connectors?.added) || 0) + (Number(x.connectors?.reused) || 0), 0),
             };
             // A reason that already names the bot ("@tester: …") is not prefixed again.
@@ -17456,7 +17457,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         legacyConflict: 'If a handle is taken',
         legacyGo: 'Import {n}',
         legacyImporting: 'Importing…',
-        legacyDone: 'Imported {n} bots: {notes} notes, {journal} journal lines, {sessions} conversations; {projects} projects, {needs} requests, {tickets} tasks, {connectors} connectors.',
+        legacyDone: 'Imported {n} bots: {notes} notes, {journal} journal lines, {sessions} conversations; {projects} projects, {needs} requests, {tasks} tasks, {connectors} connectors.',
         legacyPartly: 'Imported {n} bots; {failed} did not come in.',
         legacyProblems: 'These did not come in:',
         legacyFailed: 'Nothing was imported',
@@ -19092,7 +19093,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         legacyConflict: 'handle 已存在时',
         legacyGo: '导入 {n} 个',
         legacyImporting: '正在导入…',
-        legacyDone: '已导入 {n} 个 bot：{notes} 条笔记、{journal} 条日志、{sessions} 个会话；{projects} 个项目、{needs} 张需求卡、{tickets} 个任务、{connectors} 个连接器。',
+        legacyDone: '已导入 {n} 个 bot：{notes} 条笔记、{journal} 条日志、{sessions} 个会话；{projects} 个项目、{needs} 张需求卡、{tasks} 个任务、{connectors} 个连接器。',
         legacyPartly: '已导入 {n} 个 bot，{failed} 项没成功。',
         legacyProblems: '这些没成功：',
         legacyFailed: '没有导入任何东西',
