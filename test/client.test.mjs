@@ -12021,3 +12021,52 @@ test('voice input #175: no native entry keeps composer intact; late registration
     assert.equal(m.textarea(m.current).props.value, 'still works', 'draft preserved across voice slot toggles');
   } finally { m.cleanup(); }
 });
+
+// Regression (bug: "输入框不能输入斜杠命令"): a Chinese IME types the full-width `／` (U+FF0F) for
+// the slash key. The composer used to accept only ASCII `/`, so the character landed in the
+// draft and the `/` menu never opened — both the Bots composer and the desk-pet quick-answer
+// box looked like they had lost slash commands. This pins every boundary the report named.
+test('regression (full-width slash): the Bots composer opens its `/` menu for `／` too, and only where `/` would', async () => {
+  const v = await openTab('chat', 'bot-b');
+  try {
+    const box = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer'])[0];
+    const menu = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash'] === 'chat').length;
+    const names = () => findAll(v.tree, (n) => n.props['data-dsh-bots-slash-item'] !== undefined).map((n) => n.props['data-dsh-bots-slash-item']);
+
+    // 1. A leading full-width slash opens the list, exactly like the ASCII one.
+    box().props.onChange({ target: { value: '／', selectionStart: 1 } });
+    await v.rerender(4);
+    assert.equal(menu(), 1, 'a full-width slash opens the menu');
+    assert.deepEqual(names(), ['goal', 'compact', 'new', 'deep-research'], 'the same rows as the ASCII slash');
+
+    // 2. A pick writes the ASCII command line, whatever the trigger was.
+    box().props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(box().props.value, '/goal ', 'the completion is ASCII');
+
+    // 3. A full-width query filters: ／ｃｏ is "co".
+    box().props.onChange({ target: { value: '／ｃｏ', selectionStart: 3 } });
+    await v.rerender(3);
+    assert.deepEqual(names(), ['compact'], 'a full-width query filters the catalog');
+
+    // 4. Inside a sentence a full-width slash is not a trigger (only a leading token is).
+    box().props.onChange({ target: { value: '帮我找／goal', selectionStart: 6 } });
+    await v.rerender(3);
+    assert.equal(menu(), 0, 'a slash inside a sentence does not open the menu');
+
+    // 5. `//` and `／／` are paths, not command lines.
+    box().props.onChange({ target: { value: '//', selectionStart: 2 } });
+    await v.rerender(3);
+    assert.equal(menu(), 0, 'a double slash is not a trigger');
+    box().props.onChange({ target: { value: '／／', selectionStart: 2 } });
+    await v.rerender(3);
+    assert.equal(menu(), 0, 'a double full-width slash is not a trigger');
+
+    // 6. A pasted line that starts with a slash still offers commands.
+    box().props.onChange({ target: { value: '/comp', selectionStart: 5 } });
+    await v.rerender(3);
+    assert.deepEqual(names(), ['compact'], 'a pasted leading token filters as typed');
+  } finally {
+    v.hooks.runCleanups();
+  }
+});
