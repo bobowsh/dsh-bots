@@ -4,7 +4,8 @@
 // patched at deploy time, so the two things that must never drift are: the patch still matches the
 // source, and nothing is written into an install before the patch is proven.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,6 +14,8 @@ import { RULES, checkClient, liveColorMix, missingRules, patchClient } from '../
 import { planDeploy, runDeploy, targetOf } from '../scripts/deploy-local.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
+const SCRIPT = join(REPO, 'scripts', 'chromium109.mjs');
+const run = (argv) => spawnSync(process.execPath, [SCRIPT, ...argv], { encoding: 'utf8' });
 const withTemp = (fn) => {
   const dir = mkdtempSync(join(tmpdir(), 'dbots149-'));
   try {
@@ -121,5 +124,70 @@ test('DBOTS-149-3: a mistyped --to that is not there stops the deploy instead of
     // A path that names the bundle itself is still how you deploy to a file outside an install dir.
     const bundle = join(dir, 'elsewhere', 'client.js');
     assert.equal(targetOf(bundle).file, resolve(bundle), 'a *.js path is taken as the bundle, not as a directory');
+  });
+});
+
+// --- The command line a person runs after an upstream sync -------------------------------
+// The deploy path above patches in memory, so --check must judge the file as it is on disk:
+// "patchable" is not "already patched", and a sync that replaces client.js has to turn this red.
+
+test('DBOTS-147 #224: --check on the repo reports the unpatched upstream bundle instead of passing', () => {
+  const checked = run(['--check', REPO]);
+  assert.equal(checked.status, 1, checked.stdout + checked.stderr);
+  assert.match(checked.stdout, /live color-mix\(\) declaration\(s\) on \d+ line\(s\) of/);
+  assert.match(checked.stdout, /client\.js:\d+:/, 'the report names the lines to fix');
+  assert.match(checked.stdout, /node scripts\/chromium109\.mjs --patch/);
+});
+
+test('DBOTS-147 #224: --patch writes the helpers and --check then passes on that copy', () => {
+  withTemp((dir) => {
+    const copy = join(dir, 'client.js');
+    copyFileSync(join(REPO, 'client.js'), copy);
+
+    const patched = run(['--patch', copy]);
+    assert.equal(patched.status, 0, patched.stdout + patched.stderr);
+    assert.match(patched.stdout, /^patched: /);
+
+    const checked = run(['--check', copy]);
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    assert.match(checked.stdout, /^OK: no live color-mix\(\)/);
+
+    const text = readFileSync(copy, 'utf8');
+    assert.match(text, /const mixColor =/, 'the mixColor()/tint() helpers must be installed');
+    assert.doesNotMatch(text, /\$\{color\}[^`]*color-mix\s*\(/, 'no template still interpolates into color-mix()');
+  });
+});
+
+test('DBOTS-147 #224: --patch is idempotent, and it refuses an expression the table does not know', () => {
+  withTemp((dir) => {
+    const copy = join(dir, 'client.js');
+    copyFileSync(join(REPO, 'client.js'), copy);
+    assert.equal(run(['--patch', copy]).status, 0);
+    assert.equal(run(['--fix', copy]).status, 0, '--fix is the same command');
+    const size = statSync(copy).size;
+    const again = run(['--patch', copy]);
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.match(again.stdout, /^already patched: /);
+    assert.equal(statSync(copy).size, size, 'a second --patch must not rewrite the file');
+
+    const unknown = join(dir, 'unknown.js');
+    const body = [
+      'const x = {',
+      "  faint: 'color-mix(in srgb, #fff 82%, transparent)',", // line 2: live, and not in the table
+      '  // explain: color-mix() is not in Chromium 109', // line 3: comment only
+      '}',
+      '',
+    ].join('\n');
+    writeFileSync(unknown, body, 'utf8');
+    const checked = run(['--check', unknown]);
+    assert.equal(checked.status, 1, checked.stdout + checked.stderr);
+    assert.match(checked.stdout, /1 live color-mix\(\) declaration\(s\) on 1 line\(s\)/);
+    assert.match(checked.stdout, /unknown\.js:2:/);
+    assert.doesNotMatch(checked.stdout, /unknown\.js:3:/, 'a comment mentioning color-mix() is not a hit');
+
+    const patched = run(['--patch', unknown]);
+    assert.notEqual(patched.status, 0);
+    assert.match(patched.stdout + patched.stderr, /pattern not found|still present after patching/);
+    assert.equal(readFileSync(unknown, 'utf8'), body, 'a shape it cannot patch is left byte for byte');
   });
 });
