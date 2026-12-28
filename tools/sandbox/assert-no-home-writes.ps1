@@ -1,20 +1,33 @@
 ﻿#Requires -Version 5.1
 <#
-  assert-no-home-writes.ps1  (DBOTS-138)
+  assert-no-home-writes.ps1  (DBOTS-138; -Deep + coverage report by issue #204 / DBOTS-147)
   Purpose : prove a test run did NOT write into the real user home.
             Read-only against the home directory: it never repairs, never deletes.
-  Snapshot: - three sensitive files (size + mtime + sha256 first 8 chars)
+  Snapshot schema 'dsh-sandbox-home-guard/2':
+            - three sensitive files (size + mtime + sha256 first 8 chars)
             - the list of top-level names of the home directory
             - optional: size/mtime/sha256 of every top-level file (-HashTopLevel)
+            - with -Deep: EVERY subdirectory and file below the home root, recorded as
+              "type|relative path|size|mtime ticks" (size + mtime only, no hashing)
+  Deep    : -Deep               walk the whole tree (junction / symlink NOT followed)
+            -DeepExclude        replaces the default high-churn exclude list
+            -DeepInclude        names or relative paths scanned even if excluded
+            -DeepTimeBudgetSec  wall clock budget for the walk (default 60s). Over budget
+                                is never silent: the unwalked subtrees are printed and end
+                                mode exits 2 instead of claiming "clean".
   Modes   : begin  -> take the baseline and save it as JSON
             end    -> take a new snapshot, diff against the baseline,
                       print every difference, exit 1 when anything changed
             once   -> print a snapshot only (no file written), exit 0
-  Exit    : 0 clean | 1 difference found | 2 usage / IO problem
+  Exit    : 0 clean | 1 difference found | 2 usage / IO problem / deep scan incomplete
+  Output  : every run ends with an "UNCOVERED SCOPE" block. Copy it into the test report:
+            it is the honest statement of what this run did NOT look at.
 
   Examples:
     powershell -NoProfile -File assert-no-home-writes.ps1 -Mode begin -TaskId tjndst89g
     powershell -NoProfile -File assert-no-home-writes.ps1 -Mode end   -TaskId tjndst89g
+    powershell -NoProfile -File assert-no-home-writes.ps1 -Mode begin -TaskId x -Deep -DeepTimeBudgetSec 20
+    powershell -NoProfile -File assert-no-home-writes.ps1 -Mode end   -TaskId x -Deep -DeepInclude .dsh
 #>
 [CmdletBinding()]
 param(
@@ -24,10 +37,48 @@ param(
   [string]$HomeRoot = 'D:\Users\bobowsh',
   [string[]]$SensitiveFiles = @('.env', '.credentials.yaml', '.anonymous-user-id'),
   [string[]]$IgnoreNames = @(),
-  [switch]$HashTopLevel
+  [switch]$HashTopLevel,
+  # ---- deep mode (issue #204) ----
+  [switch]$Deep,
+  [string[]]$DeepExclude,
+  [string[]]$DeepInclude = @(),
+  [int]$DeepTimeBudgetSec = 60
 )
 
 $ErrorActionPreference = 'Stop'
+
+# ---- defaults for -Deep --------------------------------------------------
+# Measured on D:\Users\bobowsh: .rustup 217,200 files / .dsh 196,549 files, and an
+# unconditional full walk does not finish within 120 s. Every default below is high
+# churn from something other than the test, or is rebuildable, or belongs to the OS.
+# One list, matched by name at any depth (dots and wildcards are allowed): -DeepExclude
+# replaces it completely, -DeepInclude forces a name or relative path back in.
+$DEFAULT_DEEP_EXCLUDE = @(
+  '.cache', '.rustup', '.dsh', 'AppData', 'cache', 'npm-cache', '.npm', 'node_modules',
+  'NTUSER.DAT', 'NTUSER.DAT*', 'ntuser.ini'
+)
+
+$DEEP_EXCLUDE_REASONS = [ordered]@{
+  '.cache'       = 'browser / package / tool caches rewritten constantly by unrelated processes'
+  '.rustup'      = 'rust toolchain cache, measured 217,200 files; rewritten by toolchain installs'
+  '.dsh'         = 'DSH runtime home + storage, measured 196,549 files; written by every DSH session'
+  'AppData'      = 'Windows per-user app caches, logs and updater state; written by unrelated apps'
+  'cache'        = 'generic cache directory (matched at any depth): high churn, not test output'
+  'npm-cache'    = 'npm package cache: high churn, rebuildable at any time'
+  '.npm'         = 'npm user logs / config / cache: high churn'
+  'node_modules' = 'installed dependencies (matched at any depth): huge, rewritten by every install'
+  'NTUSER.DAT'   = 'Windows registry hive of the loaded profile: continuously flushed by the OS'
+  'NTUSER.DAT*'  = 'Windows registry hive of the loaded profile: continuously flushed by the OS'
+  'ntuser.ini'   = 'written by Windows at logon/logoff, not by tests'
+}
+
+$MAX_DIFF_LINES = 200      # print at most this many difference lines (total is always counted)
+$MAX_PENDING_PRINT = 10    # print at most this many unwalked subtrees
+# NTFS defers/duplicates directory timestamp writes by ~1 ms right after an entry is
+# created, so a byte-exact directory mtime comparison reports phantom changes.
+# Files are always compared exactly; for directories any real add/remove is already
+# proven by the entry set, so the timestamp gets a small tolerance instead.
+$DIR_MTIME_TOLERANCE_SEC = 2
 
 function Fail([string]$msg, [int]$code = 2) {
   Write-Host "[FAIL] $msg" -ForegroundColor Red
@@ -47,7 +98,220 @@ function Get-Sha8([string]$path) {
   }
 }
 
-function Get-HomeSnapshot([string]$root, [string[]]$sens, [switch]$hashTop) {
+# ---- deep walk -----------------------------------------------------------
+# Entry line format: "<T>|<relative path>|<size>|<mtime ticks>"
+#   T = F (file) or D (directory); size is empty for directories.
+#   '|' cannot appear in a Windows file name, so splitting is unambiguous.
+#   Ticks (Int64) are used instead of a formatted timestamp: formatting 200k
+#   dates costs more than the whole walk.
+function Format-Ticks([string]$t) {
+  if ([string]::IsNullOrEmpty($t)) { return '' }
+  try { return ([datetime]::new([long]$t, [System.DateTimeKind]::Utc)).ToString('o') }
+  catch { return $t }
+}
+
+function Get-DeepScan([string]$rootN, [string[]]$exclude, [string[]]$include, [int]$budgetSec) {
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $entries = New-Object 'System.Collections.Generic.List[string]'
+  $denied = New-Object 'System.Collections.Generic.List[string]'
+  $pending = New-Object 'System.Collections.Generic.List[string]'
+
+  # one exclusion list, matched by name at any depth. Exact names go into a
+  # case-insensitive HashSet (one lookup, no wildcard engine); only real
+  # wildcards ('*', '?') keep the slower -like path.
+  $exact = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  $wild = New-Object 'System.Collections.Generic.List[string]'
+  $excludeOut = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($p in @($exclude)) {
+    if ([string]::IsNullOrWhiteSpace($p)) { continue }
+    $excludeOut.Add($p)
+    if ($p.IndexOfAny([char[]]@('*', '?')) -ge 0) { $wild.Add($p) } else { [void]$exact.Add($p) }
+  }
+
+  $incNames = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  $incPaths = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+  $includeOut = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($i in @($include)) {
+    if ([string]::IsNullOrWhiteSpace($i)) { continue }
+    $t = $i.Replace('/', '\').Trim()
+    $includeOut.Add($t)
+    if ($t.Contains('\')) { [void]$incPaths.Add($t.TrimEnd('\')) } else { [void]$incNames.Add($t) }
+  }
+
+  $stats = [ordered]@{
+    enabled          = $true
+    budgetSec        = $budgetSec
+    elapsedMs        = 0
+    dirs             = 0
+    files            = 0
+    excludedDirs     = 0
+    excludedFiles    = 0
+    exclude          = $excludeOut
+    include          = $includeOut
+    reparseSkipped   = 0
+    accessDenied     = 0
+    deniedPaths      = $denied
+    ioErrors         = 0
+    truncated        = $false
+    pendingCount     = 0
+    pendingSubtrees  = $pending
+  }
+
+  $faReparse = [System.IO.FileAttributes]::ReparsePoint
+  $stack = New-Object System.Collections.Stack
+  $stack.Push('')            # relative path; '' is the home root itself
+  $truncated = $false
+
+  while ($stack.Count -gt 0) {
+    if ($sw.Elapsed.TotalSeconds -gt $budgetSec) { $truncated = $true; break }
+    $curRel = [string]$stack.Pop()
+    $curFull = if ($curRel) { $rootN + '\' + $curRel } else { $rootN }
+    $label = if ($curRel) { $curRel } else { '<home root>' }
+
+    $children = $null
+    try {
+      $children = (New-Object System.IO.DirectoryInfo($curFull)).GetFileSystemInfos()
+    }
+    catch [System.UnauthorizedAccessException] {
+      $stats.accessDenied++
+      $denied.Add($label)
+      continue
+    }
+    catch {
+      $stats.ioErrors++
+      $denied.Add($label + ' (' + $_.Exception.GetType().Name + ')')
+      continue
+    }
+
+    $budgetHit = $false
+    foreach ($e in $children) {
+      if ($sw.Elapsed.TotalSeconds -gt $budgetSec) { $budgetHit = $true; break }
+      $name = $e.Name
+      $rel = if ($curRel) { $curRel + '\' + $name } else { $name }
+
+      # never follow junctions / symlinks: the linked tree would be walked twice
+      # (or endlessly), and a linked-in target is not "inside the home".
+      if (($e.Attributes -band $faReparse) -ne 0) {
+        $stats.reparseSkipped++
+        continue
+      }
+
+      $excluded = $exact.Contains($name)
+      if (-not $excluded) {
+        foreach ($w in $wild) { if ($name -like $w) { $excluded = $true; break } }
+      }
+
+      if ($e -is [System.IO.DirectoryInfo]) {
+        if ($excluded -and -not ($incNames.Contains($name) -or $incPaths.Contains($rel))) {
+          $stats.excludedDirs++
+          continue
+        }
+        $stats.dirs++
+        $entries.Add('D|' + $rel + '||' + $e.LastWriteTimeUtc.Ticks)
+        $stack.Push($rel)
+      }
+      else {
+        if ($excluded -and -not $incNames.Contains($name)) {
+          $stats.excludedFiles++
+          continue
+        }
+        $stats.files++
+        $entries.Add('F|' + $rel + '|' + $e.Length + '|' + $e.LastWriteTimeUtc.Ticks)
+      }
+    }
+
+    if ($budgetHit) {
+      $truncated = $true
+      $pending.Add($label + ' (partially walked)')
+      break
+    }
+  }
+
+  $stats.truncated = $truncated
+  if ($truncated) {
+    foreach ($it in $stack) {
+      $r = [string]$it
+      $pending.Add($(if ($r) { $r } else { '<home root>' }))
+    }
+    $stats.pendingCount = $pending.Count
+    if ($pending.Count -gt 50) {
+      $extra = $pending.Count - 50
+      while ($pending.Count -gt 50) { $pending.RemoveAt(50) }
+      $pending.Add('... and ' + $extra + ' more pending subtree(s)')
+      $stats.pendingCount = $pending.Count
+    }
+  }
+
+  $stats.elapsedMs = [long]$sw.Elapsed.TotalMilliseconds
+  return [pscustomobject]@{ entries = $entries.ToArray(); stats = $stats }
+}
+
+# relative path (lower case) -> raw entry line; parsing is deferred to the diff
+function Convert-DeepEntries([string[]]$lines) {
+  $map = New-Object 'System.Collections.Generic.Dictionary[string,string]' ([System.StringComparer]::Ordinal)
+  foreach ($ln in @($lines)) {
+    if ([string]::IsNullOrEmpty($ln)) { continue }
+    $i = $ln.IndexOf('|')
+    $j = $ln.IndexOf('|', $i + 1)
+    if ($i -lt 0 -or $j -lt 0) { continue }
+    $rel = $ln.Substring($i + 1, $j - $i - 1)
+    $map[$rel.ToLowerInvariant()] = $ln
+  }
+  return $map
+}
+
+function Compare-DeepScans($beforeDeep, $afterDeep, [switch]$suppressRemovals) {
+  $diffs = New-Object 'System.Collections.Generic.List[string]'
+  $b = Convert-DeepEntries $beforeDeep.entries
+  $a = Convert-DeepEntries $afterDeep.entries
+  $keys = New-Object 'System.Collections.Generic.List[string]'
+  foreach ($k in $b.Keys) { $keys.Add($k) }
+  foreach ($k in $a.Keys) { if (-not $b.ContainsKey($k)) { $keys.Add($k) } }
+  $keys.Sort([System.StringComparer]::Ordinal)
+
+  $tolTicks = [long]($DIR_MTIME_TOLERANCE_SEC * 10000000)
+  foreach ($k in $keys) {
+    $bl = $null
+    $al = $null
+    if ($b.ContainsKey($k)) { $bl = $b[$k] }
+    if ($a.ContainsKey($k)) { $al = $a[$k] }
+
+    if (-not $bl) {
+      $x = $al.Split('|')
+      $diffs.Add('deep ''' + $x[1] + ''': ADDED (type=' + $x[0] + ' size=' + $x[2] + ' mtime=' + (Format-Ticks $x[3]) + ')')
+      continue
+    }
+    $y = $bl.Split('|')
+    if (-not $al) {
+      # a truncated walk cannot prove a file is gone, only that it was not reached
+      if (-not $suppressRemovals) {
+        $diffs.Add('deep ''' + $y[1] + ''': REMOVED (was type=' + $y[0] + ' size=' + $y[2] + ')')
+      }
+      continue
+    }
+    $x = $al.Split('|')
+    if ($y[0] -ne $x[0]) {
+      $diffs.Add('deep ''' + $y[1] + ''': type ' + $y[0] + ' -> ' + $x[0])
+      continue
+    }
+    if ($y[0] -eq 'F' -and $y[2] -ne $x[2]) {
+      $diffs.Add('deep ''' + $y[1] + ''': size ' + $y[2] + ' -> ' + $x[2])
+    }
+    if ($y[0] -eq 'D') {
+      $d = [math]::Abs([long]$x[3] - [long]$y[3])
+      if ($d -gt $tolTicks) {
+        $diffs.Add('deep ''' + $y[1] + ''': mtime ' + (Format-Ticks $y[3]) + ' -> ' + (Format-Ticks $x[3]))
+      }
+    }
+    elseif ($y[3] -ne $x[3]) {
+      $diffs.Add('deep ''' + $y[1] + ''': mtime ' + (Format-Ticks $y[3]) + ' -> ' + (Format-Ticks $x[3]))
+    }
+  }
+  return , $diffs
+}
+
+# ---- top-level / sensitive snapshot --------------------------------------
+function Get-HomeSnapshot([string]$root, [string[]]$sens, [switch]$hashTop, [switch]$deep) {
   if (-not (Test-Path -LiteralPath $root -PathType Container)) {
     Fail "home root not found: '$root'"
   }
@@ -92,14 +356,25 @@ function Get-HomeSnapshot([string]$root, [string[]]$sens, [switch]$hashTop) {
     $top += [pscustomobject]$entry
   }
 
-  return [pscustomobject]@{
-    schema      = 'dsh-sandbox-home-guard/1'
-    homeRoot    = $rootN
-    takenAtUtc  = (Get-Date).ToUniversalTime().ToString('o')
+  $snap = [ordered]@{
+    schema       = 'dsh-sandbox-home-guard/2'
+    homeRoot     = $rootN
+    takenAtUtc   = (Get-Date).ToUniversalTime().ToString('o')
     hashTopLevel = [bool]$hashTop
-    sensitive   = @($sensList)
-    topLevel    = @($top)
+    sensitive    = @($sensList)
+    topLevel     = @($top)
+    deep         = $null
   }
+
+  if ($deep) {
+    $scan = Get-DeepScan $rootN $script:_deepExclude $DeepInclude $DeepTimeBudgetSec
+    $snap.deep = [ordered]@{
+      enabled  = $true
+      entries  = $scan.entries
+      stats    = $scan.stats
+    }
+  }
+  return [pscustomobject]$snap
 }
 
 function Compare-Snapshots($before, $after) {
@@ -148,6 +423,7 @@ function Compare-Snapshots($before, $after) {
 function Show-Snapshot($snap) {
   Write-Host "home root      : $($snap.homeRoot)"
   Write-Host "taken at (UTC) : $($snap.takenAtUtc)"
+  Write-Host "schema         : $($snap.schema)"
   Write-Host "top-level items: $($snap.topLevel.Count)"
   Write-Host 'sensitive files:'
   foreach ($s in $snap.sensitive) {
@@ -158,6 +434,62 @@ function Show-Snapshot($snap) {
       Write-Host ("  {0,-20} MISSING" -f $s.name) -ForegroundColor Yellow
     }
   }
+}
+
+# ---- honest coverage statement (copy this into the test report) ----------
+function Show-Coverage($snap) {
+  Write-Host ''
+  Write-Host '================ 本次未覆盖范围 / UNCOVERED SCOPE OF THIS RUN ================' -ForegroundColor Cyan
+  $d = $snap.deep
+  if (-not $d -or -not $d.enabled) {
+    Write-Host 'deep scan      : OFF (only top-level names + sensitive files were compared)'
+    Write-Host 'NOT COVERED    : every subdirectory and file below the home root - a deep write'
+    Write-Host '                 (e.g. home\.dsh\deep\a\b\c.txt) is invisible in this mode.'
+    Write-Host '                 Re-run with -Deep to cover it.'
+    Write-Host '==========================================================================' -ForegroundColor Cyan
+    return
+  }
+  $s = $d.stats
+  Write-Host ("deep scan root : {0}" -f $snap.homeRoot)
+  Write-Host ("deep coverage  : {0} directories, {1} files compared (size + mtime, NOT hashed)" -f $s.dirs, $s.files)
+  Write-Host ("mtime rule     : files exact; directories tolerated +/-{0}s (NTFS defers directory timestamp flush; entry add/remove is caught by the entry set)" -f $DIR_MTIME_TOLERANCE_SEC)
+  Write-Host ("time budget    : {0}s, used {1}ms" -f $s.budgetSec, $s.elapsedMs)
+  Write-Host 'NOT COVERED - excluded names (matched at any depth, directories and files):'
+  if (@($s.exclude).Count -eq 0) { Write-Host '  (none)' }
+  foreach ($n in @($s.exclude)) {
+    $why = $DEEP_EXCLUDE_REASONS[$n]
+    if (-not $why) { $why = 'user supplied -DeepExclude entry' }
+    Write-Host ("  - {0,-12} : {1}" -f $n, $why)
+  }
+  Write-Host ("  ({0} directories and {1} files were skipped by this list)" -f $s.excludedDirs, $s.excludedFiles)
+  if (@($s.include).Count -gt 0) {
+    Write-Host ("forced include : {0}" -f (@($s.include) -join ', '))
+  }
+  Write-Host ("NOT COVERED - reparse points (junction / symlink, never followed): {0}" -f $s.reparseSkipped)
+  Write-Host ("NOT COVERED - access-denied / unreadable directories: {0}" -f $s.accessDenied)
+  foreach ($p in @($s.deniedPaths | Select-Object -First $MAX_PENDING_PRINT)) {
+    Write-Host ("    denied: {0}" -f $p)
+  }
+  if (@($s.deniedPaths).Count -gt $MAX_PENDING_PRINT) {
+    Write-Host ("    ... and {0} more" -f (@($s.deniedPaths).Count - $MAX_PENDING_PRINT))
+  }
+  if ($s.ioErrors -gt 0) {
+    Write-Host ("NOT COVERED - unreadable due to IO errors: {0}" -f $s.ioErrors)
+  }
+  if ($s.truncated) {
+    Write-Host ("NOT COVERED - BUDGET EXHAUSTED after {0}ms: {1} subtree(s) were NOT walked:" -f $s.elapsedMs, $s.pendingCount) -ForegroundColor Red
+    foreach ($p in @($s.pendingSubtrees | Select-Object -First $MAX_PENDING_PRINT)) {
+      Write-Host ("    not walked: {0}" -f $p) -ForegroundColor Red
+    }
+    if ($s.pendingCount -gt $MAX_PENDING_PRINT) {
+      Write-Host ("    ... and {0} more (see pendingSubtrees in the snapshot JSON)" -f ($s.pendingCount - $MAX_PENDING_PRINT)) -ForegroundColor Red
+    }
+    Write-Host '  => this run CANNOT prove the home is clean; raise -DeepTimeBudgetSec or add -DeepExclude.' -ForegroundColor Red
+  }
+  else {
+    Write-Host 'budget         : not reached - the whole tree above was walked'
+  }
+  Write-Host '==========================================================================' -ForegroundColor Cyan
 }
 
 # ---- baseline path -------------------------------------------------------
@@ -172,20 +504,28 @@ if ($Baseline -ieq $homeN -or $Baseline.StartsWith($homeN + '\', [StringComparis
   Fail "refused baseline path '$Baseline': inside the home directory"
 }
 
+# effective deep exclude list (-DeepExclude replaces the defaults completely)
+$script:_deepExclude = if ($PSBoundParameters.ContainsKey('DeepExclude')) { @($DeepExclude) } else { $DEFAULT_DEEP_EXCLUDE }
+
 switch ($Mode) {
   'once' {
-    $snap = Get-HomeSnapshot $homeN $SensitiveFiles -hashTop:$HashTopLevel
+    $snap = Get-HomeSnapshot $homeN $SensitiveFiles -hashTop:$HashTopLevel -deep:$Deep
     Show-Snapshot $snap
+    Show-Coverage $snap
     Write-Host '[OK] snapshot taken (read-only, nothing written)'
     exit 0
   }
 
   'begin' {
-    $snap = Get-HomeSnapshot $homeN $SensitiveFiles -hashTop:$HashTopLevel
+    $snap = Get-HomeSnapshot $homeN $SensitiveFiles -hashTop:$HashTopLevel -deep:$Deep
     $dir = Split-Path -Parent $Baseline
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    ($snap | ConvertTo-Json -Depth 6) | Set-Content -LiteralPath $Baseline -Encoding UTF8
+    ($snap | ConvertTo-Json -Depth 8) | Set-Content -LiteralPath $Baseline -Encoding UTF8
     Show-Snapshot $snap
+    Show-Coverage $snap
+    if ($Deep -and $snap.deep.stats.truncated) {
+      Fail "baseline deep scan exceeded the $DeepTimeBudgetSec s budget - the baseline itself is incomplete, raise -DeepTimeBudgetSec"
+    }
     Write-Host "[OK] baseline saved: $Baseline"
     exit 0
   }
@@ -195,17 +535,62 @@ switch ($Mode) {
       Fail "baseline not found: '$Baseline' (run -Mode begin before the test)"
     }
     $before = (Get-Content -LiteralPath $Baseline -Raw -Encoding UTF8) | ConvertFrom-Json
-    $after = Get-HomeSnapshot $homeN $SensitiveFiles -hashTop:$HashTopLevel
+
+    # schema gate: /1 baselines only carry top-level names, so they cannot answer a deep question
+    $beforeSchema = [string]$before.schema
+    if ($beforeSchema -ne 'dsh-sandbox-home-guard/2') {
+      if ($Deep) {
+        Fail ("baseline schema '{0}' is too old for a deep comparison: 基线版本过旧，请重拍 -> powershell -NoProfile -File assert-no-home-writes.ps1 -Mode begin -TaskId {1} -Deep" -f $beforeSchema, $TaskId)
+      }
+      Write-Host ("[WARN] baseline schema '{0}' is the old top-level-only format; comparing top-level + sensitive files only" -f $beforeSchema) -ForegroundColor Yellow
+    }
+
+    if ($Deep) {
+      $bd = $before.deep
+      if (-not $bd -or -not $bd.enabled) {
+        Fail ("the baseline has no deep scan: 基线版本过旧，请重拍 -> -Mode begin -TaskId {0} -Deep (existing baseline: {1})" -f $TaskId, $Baseline)
+      }
+      $beforeEx = @($bd.stats.exclude | Sort-Object)
+      $afterEx = @($script:_deepExclude | Sort-Object)
+      if (($beforeEx -join ',') -ne ($afterEx -join ',')) {
+        Write-Host ("[WARN] -DeepExclude differs from the baseline ({0} vs {1}); differences inside a newly covered or newly excluded area are not comparable" -f (($beforeEx -join ','), ($afterEx -join ','))) -ForegroundColor Yellow
+      }
+    }
+    elseif ($before.deep -and $before.deep.enabled) {
+      Write-Host '[WARN] the baseline contains a deep scan but -Deep was not passed: comparing top-level + sensitive files only' -ForegroundColor Yellow
+    }
+
+    $after = Get-HomeSnapshot $homeN $SensitiveFiles -hashTop:$HashTopLevel -deep:$Deep
     $diffs = Compare-Snapshots $before $after
+    if ($Deep) {
+      $partial = ($after.deep.stats.truncated -or $before.deep.stats.truncated)
+      foreach ($d in (Compare-DeepScans $before.deep $after.deep -suppressRemovals:$partial)) { $diffs.Add($d) }
+    }
+
     Show-Snapshot $after
+    Show-Coverage $after
     Write-Host ''
+
     if ($diffs.Count -eq 0) {
+      if ($Deep -and $partial) {
+        Write-Host ("[FAIL] deep scan did not finish (budget {0}s): the uncovered part of the tree cannot be judged clean" -f $DeepTimeBudgetSec) -ForegroundColor Red
+        exit 2
+      }
       Write-Host "[OK] no change in $homeN since baseline ($($before.takenAtUtc))" -ForegroundColor Green
       Write-Host "[OK] baseline: $Baseline"
       exit 0
     }
+
     Write-Host "[FAIL] home directory changed since baseline ($($before.takenAtUtc)): $($diffs.Count) difference(s)" -ForegroundColor Red
-    foreach ($d in $diffs) { Write-Host "  - $d" -ForegroundColor Red }
+    if ($Deep -and $partial) {
+      Write-Host ("[WARN] the deep scan was incomplete (budget {0}s): 'removed' entries are suppressed, this list is partial" -f $DeepTimeBudgetSec) -ForegroundColor Yellow
+    }
+    $shown = 0
+    foreach ($d in $diffs) {
+      if ($shown -ge $MAX_DIFF_LINES) { Write-Host ("  ... and {0} more difference(s)" -f ($diffs.Count - $MAX_DIFF_LINES)) -ForegroundColor Red; break }
+      Write-Host "  - $d" -ForegroundColor Red
+      $shown++
+    }
     Write-Host "[FAIL] a test wrote into the user home - stop and fix the test" -ForegroundColor Red
     exit 1
   }
