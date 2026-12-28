@@ -127,6 +127,22 @@ under **Plugins → Experimental plugins** if you don't see it. Without Discover
 
 Refresh the page once after installing. When a new version is out, the panel tells you; click **Update**.
 
+## Development: running the tests
+
+Since Node 22, `node --test <dir>` no longer works — Node 24 resolves the directory as a module and fails with
+`Error: Cannot find module '...\test'`. Use the scripts:
+
+```
+npm test                                    # everything
+npm run test:file -- test/memory.test.mjs   # one file
+```
+
+Node expands the glob (`test/*.test.mjs`) itself, so the same line works in PowerShell, cmd and bash.
+
+A clean `main` already has a batch of failures on this machine (Windows permission bits, locale wording, path
+format, missing external commands…): **judge a regression by the failures newly added, not by the failure
+count** — see `baseline-failures.md` for the per-file counts, the categories and the diff usage.
+
 ## Documentation
 
 The [guide](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.en.md) covers every feature in full:

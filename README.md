@@ -102,6 +102,21 @@ https://raw.githubusercontent.com/kadaliao/dsh-plugins/main/marketplace.json
 
 安装后刷新一次页面。有新版本时面板会提醒，点「更新」即可。
 
+## 开发：跑测试
+
+Node 22 起 `node --test <目录>` 不再成立——Node 24 会把目录当模块解析，直接报
+`Error: Cannot find module '...\test'`。用仓库里的脚本：
+
+```
+npm test                                    # 全量
+npm run test:file -- test/memory.test.mjs   # 单个文件
+```
+
+glob 由 Node 自己展开（`test/*.test.mjs`），所以 PowerShell、cmd、bash 下都一样，不用管 shell 怎么转义。
+
+干净 `main` 上本机就有一批既有失败（Windows 文件权限位、locale 文案、路径格式、缺外部命令等），
+**判回归看「新增失败」而不是失败条数**：逐文件计数、归因与差分用法见 `baseline-failures.md`。
+
 ## 文档
 
 [使用手册](https://github.com/kadaliao/dsh-bots/blob/main/docs/guide.md)里有每个功能的完整说明：
