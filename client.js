@@ -4264,11 +4264,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             silence += step;
           }
           if (fired) return '';
-          // A recording that never became speech still ends at the cap, well inside the host's own 120 s.
-          if (stamp - started >= cfg.maxMs || (speech >= cfg.minSpeechMs && silence >= cfg.silenceMs)) {
+          // A recording that never became speech still ends at the cap, well inside the host's own 120 s —
+          // but it ends quietly: nobody said anything, so nothing there is worth sending.
+          if (stamp - started >= cfg.maxMs) {
             fired = true;
-            return 'fire';
+            return speech >= cfg.minSpeechMs ? 'fire' : 'stop';
           }
+          if (speech >= cfg.minSpeechMs && silence >= cfg.silenceMs) { fired = true; return 'fire'; }
           if (!hinted && speech >= cfg.minSpeechMs && silence >= cfg.hintMs) {
             hinted = true;
             return 'hint';
@@ -4293,6 +4295,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       // The setup dialog's own meter reads this recording before anything is recorded: only a started
       // capture is judged, so a preview can never end itself.
       let capturing = false;
+      let first = true;
       const row = () => {
         const element = scope && typeof scope === 'object' ? scope.current : null;
         try {
@@ -4317,31 +4320,48 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // While recording the row holds cancel and stop: the stop button is the last one.
         return buttons.length >= 2 ? buttons[buttons.length - 1] : null;
       };
-      const fire = () => {
+      // Clicking the host's stop button ends the recording; `arm` says whether the words in it are ours to
+      // send. A recording that only ever heard noise ends by itself without claiming anything to send.
+      const end = (arm) => {
         hint(false);
         const button = stopButton();
         if (!button) {
           warn('the stop button was not found, so the recording waits for a click as it does today');
           return;
         }
-        armed = true;
+        if (arm) armed = true;
         try { button.click(); } catch {
-          armed = false;
+          if (arm) armed = false;
           warn('the stop button could not be clicked, so the recording waits for a click as it does today');
         }
       };
       const feed = (level) => {
         if (!live || !capturing) return;
+        // The row is the host's own element and React reuses it: a hint left by an interrupted recording
+        // would otherwise greet the next one, so the first read of this recording clears it.
+        if (first) { first = false; hint(false); }
         const stamp = typeof Date !== 'undefined' && typeof Date.now === 'function' ? Date.now() : 0;
         const step = endpoint.push(level, stamp);
         if (step === 'hint') hint(true);
         else if (step === 'resume') hint(false);
-        else if (step === 'fire') fire();
+        else if (step === 'fire') end(true);
+        else if (step === 'stop') end(false);
       };
       return {
         preview: (onError) => (typeof recording.preview === 'function' ? recording.preview(onError) : undefined),
         async start(onError) {
-          const started = await (typeof recording.start === 'function' ? recording.start(onError) : undefined);
+          // The host disposes a recording whose capture breaks without telling this wrapper: clear the hint
+          // and stop judging, or a stale hint and a stale endpointer would outlive the microphone.
+          const interrupted = (error) => {
+            live = false;
+            capturing = false;
+            armed = false;
+            hint(false);
+            try { onError?.(error); } catch {
+              // The host's own handler is the one that has to run; it never breaks the panel.
+            }
+          };
+          const started = await (typeof recording.start === 'function' ? recording.start(interrupted) : undefined);
           capturing = true;
           return started;
         },

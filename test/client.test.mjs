@@ -12565,10 +12565,10 @@ function fakeVoiceScope(row) {
 
 /** A recording the test drives itself: it reports whatever level `state.level` holds, `stop` only records. */
 function fakeVoiceRecording(level = 0.0005) {
-  const state = { at: 0, level, stops: [], started: 0, disposed: 0 };
+  const state = { at: 0, level, stops: [], started: 0, disposed: 0, onError: null };
   return {
     state,
-    start: async () => { state.started += 1; },
+    start: async (onError) => { state.started += 1; state.onError = onError; },
     amplitude: () => { state.at += 1; return state.level; },
     stop: async (max) => { state.stops.push(max); return new Uint8Array(0); },
     dispose: async () => { state.disposed += 1; },
@@ -12901,6 +12901,61 @@ test('voice auto-send DBOTS-146: a spoken message carries the attachments the co
     assert.equal(sent[0].body.text, '看一下这个文件');
     assert.deepEqual(sent[0].body.files, ['/work/plan.txt'], 'the file the composer holds goes with it, as Enter would');
   } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-send DBOTS-146: the 60 s cap on a microphone that heard nothing ends it without sending', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const chat = await mountChatVoice();
+  const { v, row } = chat;
+  try {
+    const span = chat.actions().captureInsertion();
+    const { proxy, hold } = await startVoiceDrive(chat, clock);
+    hold(VOICE_SILENCE, 260, 250); // 65 s of a fan and nothing else
+    assert.deepEqual(row.clicks, ['stop'], 'the recording still ends at the cap');
+    await proxy.stop(60);
+    // Even when the service returns words for that noise, they are not words the person asked to send.
+    assert.equal(chat.actions().insertText('这是噪声被识别出来的字', span), true);
+    await v.rerender(2);
+    assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send')), [], 'nothing is sent without speech');
+    assert.equal(chat.box().value, '这是噪声被识别出来的字', 'it lands in the draft instead');
+  } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-send DBOTS-146: talking all the way to the cap is still sent', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const chat = await mountChatVoice();
+  const { v, row } = chat;
+  try {
+    const span = chat.actions().captureInsertion();
+    const { proxy, hold } = await startVoiceDrive(chat, clock);
+    hold(VOICE_SPEECH, 260, 250); // no pause long enough for the endpoint: the cap ends it
+    assert.deepEqual(row.clicks, ['stop']);
+    await proxy.stop(60);
+    assert.equal(chat.actions().insertText('一直说个不停的一句', span), true);
+    await v.rerender(2);
+    assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body.text), ['一直说个不停的一句']);
+  } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-stop DBOTS-146: an interrupted capture drops its hint and the next recording starts clean', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const drive = await mountVoiceDrive();
+  const { m, recording, row } = drive;
+  try {
+    const started = await startVoiceDrive(drive, clock);
+    started.hold(VOICE_SPEECH, 15, 60);
+    started.hold(VOICE_SILENCE, 26, 60);
+    assert.ok(row.attributes.get('data-dshb-voice-hint'), 'precondition: the hint is on the row');
+    // The host reports a broken microphone through the callback it handed us, and disposes on its own.
+    recording.state.onError(new Error('the device went away'));
+    assert.equal(row.attributes.get('data-dshb-voice-hint'), undefined, 'an interrupted capture takes the hint away');
+    assert.deepEqual(row.clicks, [], 'and it ends nothing by itself');
+    // The host reuses the row element, so a hint left behind must not greet the next recording.
+    row.attributes.set('data-dshb-voice-hint', 'stale');
+    const next = await startVoiceDrive(drive, clock);
+    next.hold(VOICE_SPEECH, 1, 60);
+    assert.equal(row.attributes.get('data-dshb-voice-hint'), undefined, 'the next recording starts clean');
+  } finally { m.cleanup(); }
 });
 
 test('voice auto-stop DBOTS-146: a microphone preview is metered but never ends itself', async (t) => {
