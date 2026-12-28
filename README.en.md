@@ -142,7 +142,7 @@ Node expands the glob (`test/*.test.mjs`) itself, so the same line works in Powe
 
 A clean `main` already has a batch of failures on this machine (Windows permission bits, locale wording, path
 format, missing external commands…): **judge a regression by the failures newly added, not by the failure
-count** — see `baseline-failures.md` for the per-file counts, the categories and the diff usage.
+count** — see `docs/baseline-failures.md` for the per-file counts, the categories and the diff usage.
 
 ## Documentation
 

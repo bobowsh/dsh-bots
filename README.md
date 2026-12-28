@@ -116,7 +116,7 @@ npm run test:file -- test/memory.test.mjs   # 单个文件
 glob 由 Node 自己展开（`test/*.test.mjs`），所以 PowerShell、cmd、bash 下都一样，不用管 shell 怎么转义。
 
 干净 `main` 上本机就有一批既有失败（Windows 文件权限位、locale 文案、路径格式、缺外部命令等），
-**判回归看「新增失败」而不是失败条数**：逐文件计数、归因与差分用法见 `baseline-failures.md`。
+**判回归看「新增失败」而不是失败条数**：逐文件计数、归因与差分用法见 `docs/baseline-failures.md`。
 
 ## 文档
 
