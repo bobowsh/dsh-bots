@@ -4074,9 +4074,23 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /** The slashes a composer accepts as a command trigger: ASCII `/` and the IME's full-width `／`. */
+    const SLASH_CHARS = new Set(['/', '／']);
+
+    /**
+     * A query typed under a Chinese IME arrives full-width (`／ｇｏａｌ`, `／ｇｏａｌ　`); the command names
+     * and descriptions it has to match are ASCII, so fold the full-width forms back before matching.
+     */
+    function slashQueryText(query) {
+      return String(query ?? '').replace(/[\uFF01-\uFF5E]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0)).replace(/\u3000/g, ' ');
+    }
+
     /**
      * The `/token` under the caret of a Bots chat composer (issue #113), as the native input-trigger
      * detects it: a `/` at the draft's start, after whitespace or after punctuation (never a URL's).
+     *
+     * A Chinese IME emits `／` (U+FF0F) for the same key, so it is a trigger too — otherwise the
+     * character lands in the draft and the menu never opens, which reads as "the `/` menu is gone".
      * @returns `{ start, query, leading }`, or null when no `/` token is live at `caret`.
      */
     function slashTokenAt(text, caret) {
@@ -4085,13 +4099,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       for (let i = at - 1; i >= 0; i -= 1) {
         const ch = s.charAt(i);
         if (/\s/.test(ch)) return null;
-        if (ch !== '/') continue;
+        if (!SLASH_CHARS.has(ch)) continue;
         if (i > 0) {
           const prev = s.charAt(i - 1);
           if (/[\p{L}\p{N}_]/u.test(prev)) continue;
-          if (prev === '/' || (prev === ':' && i >= 2 && !/\s/.test(s.charAt(i - 2)))) continue;
+          if (SLASH_CHARS.has(prev) || (prev === ':' && i >= 2 && !/\s/.test(s.charAt(i - 2)))) continue;
         }
-        return { start: i, query: s.slice(i + 1, at), leading: s.slice(0, i).trim() === '' };
+        return { start: i, query: slashQueryText(s.slice(i + 1, at)), leading: s.slice(0, i).trim() === '' };
       }
       return null;
     }
