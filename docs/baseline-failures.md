@@ -42,7 +42,7 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | `b78a205` | `node scripts/test-baseline.mjs`（逐文件，每文件一个进程） | tests 1213 · pass 1186 · **fail 27** |
 | `21515b0` | `node scripts/test-baseline.mjs`（逐文件） | tests 1243 · pass 1217 · **fail 26** |
 
-两种口径会差 1 条，但**不是每次都差**：`test/memory.test.mjs` 的 `squad storage round-trips alongside legacy bot, global and project notes with colliding ids` 在 `b78a205` 的逐文件跑里红、在 `21515b0` 的逐文件跑里过——它在单进程里被前面文件留下的状态「顺带」满足了，落单时就随机红。所以**判回归要比「失败用例名集合」，不要比数字**；`21515b0` 的 26 条与 `b78a205` 的集合用 `--compare` 比是 `added 0`。
+两种口径会差 1 条，但**不是每次都差**，而且差的这一条跟跑法无关：`test/memory.test.mjs` 的 `squad storage round-trips alongside legacy bot, global and project notes with colliding ids` 是**已知 flaky**——`lib/memory.mjs:462-469` 的缓存键是 `mtimeMs * 1e6 + size`（`:465`），同一毫秒内把文件换成**另一段同长度**的文本时键不变，于是读到旧值；单跑 `node --test test/memory.test.mjs` 本机复跑 20 次红 3 次，与单进程 / 逐文件无关。所以**判回归要比「失败用例名集合」，不要比数字**；`21515b0` 的 26 条与 `b78a205` 的集合用 `--compare` 比是 `added 0`。见到这一条单条出现时先当 flaky 处理（重跑或看 #239），别判成回归。
 
 > **表里的行号按 base commit `fbecda0` 记**。main 会继续前进（截稿时已到 `b78a205`，`test/host.test.mjs` 的同一批用例行号已经偏移，例如原来的 `:1072` 现在在 `:1102`）。核对时请**按用例名检索**，行号只当定位参考。
 
@@ -109,7 +109,7 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 **状态**：修复在 **PR #196**（`eda8753`）里，**尚未合并**。所以在 main 上跑，这一条仍然是红的；在 #196 的分支上跑，单文件 `client.test.mjs` 是 300/300，全量剩 25 条。本清单其余 25 条与它无关，别混在一起判。
 
-### 未归类（5 条，尚不确定是平台差异还是真缺陷）
+### 未归类（5 条：前 4 条尚不确定是平台差异还是真缺陷，第 5 条是已知 flaky）
 
 | 用例 | 位置 | 现象 |
 | --- | --- | --- |
@@ -117,9 +117,9 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | needs: the router names a request once … | `test/routing-host.test.mjs:2958` → `:3008` | 期望 `Add a column for annual plans`，实际 `欧洲那份加上英国`（取到了别处的补充说明） |
 | task page: a message to a task for a request … | `test/routing-host.test.mjs:4054` → `:4072` | 期望 `Check Safari too`，实际 `Fix the login bug` |
 | a project task runs isolated in a git worktree … | `test/tickets-host.test.mjs:1063` → `:1099` | 期望 `task/tcr5v0hq4`，实际 `feat/38-isolated-task`（拿到的分支名不属于本例） |
-| squad storage round-trips alongside legacy bot … | `test/memory.test.mjs` | **只在逐文件跑时红**（单进程全量里过）：同一进程内前面用例留下的存储状态恰好满足它 |
+| squad storage round-trips alongside legacy bot … | `test/memory.test.mjs` | **已知 flaky，与跑法无关**：同毫秒内写入同长度内容时 `lib/memory.mjs:465` 的缓存键（`mtimeMs * 1e6 + size`）不变，读到旧值（#239） |
 
-前 4 条都表现为「取到了另一个用例的数据」，怀疑是同一进程内的模块级状态未被用例间清理（时序/顺序敏感），**没验证**，不要当成平台差异随手关掉；第 5 条是同一个病的另一面（共享状态在单进程里替它兜住了）。
+前 4 条都表现为「取到了另一个用例的数据」，怀疑是同一进程内的模块级状态未被用例间清理（时序/顺序敏感），**没验证**，不要当成平台差异随手关掉；第 5 条不同——它是上面说的同毫秒同长度缓存竞态（#239），不是「共享状态替它兜住了」。
 
 > 表里的 task id、时间戳、消息原文（如 `tvso6t9ra`、`2026-12-28T15:55:41.390Z`、`欧洲那份加上英国`）**每次跑都不一样**，别拿它们去 grep；判据是「实际值看起来属于另一个用例」这个形状。
 
@@ -133,7 +133,7 @@ node scripts/test-baseline.mjs --compare prev.json  # 只报「新增 / 已修�
 node scripts/test-baseline.mjs --files client.test.mjs,routing-host.test.mjs   # 只跑指定文件
 ```
 
-`--compare` 按「文件 + 用例名」比集合，是判回归的推荐做法。下面是 `b78a205` 上逐文件跑的一次记录（每文件独立进程；`skipped` 不计入 `tests`）：
+`--compare` 按「文件 + 用例名」比集合，是判回归的推荐做法。下面是 `b78a205` 上逐文件跑的**一次快照**（每文件独立进程；`skipped` 不计入 `tests`）：
 
 | 文件 | tests | pass | fail | 失败用例（首个断言） |
 | --- | ---: | ---: | ---: | --- |
@@ -186,6 +186,8 @@ node scripts/test-baseline.mjs --files client.test.mjs,routing-host.test.mjs   #
 | `test/watchdog.test.mjs` | 14 | 14 | **0** |  |
 | `test/worktree.test.mjs` | 29 | 29 | **0** |  |
 | **合计** | **1213** | **1186** | **27** | |
+
+> 这张表是 **`b78a205` 上的一次快照**，不是当前 main 的期望值：`test/memory.test.mjs` 那行（27 / 26 / 1）来自上面那条 flaky 用例，重跑会变成 27 / 27 / 0（`21515b0` 上实测如此）；合计里的 1213 / 27 也随 main 新增用例变化（`21515b0` 是 1243 / 26）。核对时以你所在提交的实跑为准，只比集合。
 
 ## 判断回归的方式
 
