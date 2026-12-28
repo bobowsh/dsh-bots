@@ -271,11 +271,22 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   tool approvals and work that stalled or failed. Dropped cards fold away below.
 - **To review** holds results you haven’t opened yet, including cards the dispatcher marked done. The sidebar shows
   the count beside **Requests**. Choose **Only show results to review** to find them across pages. When you open a
-  card and its details load, it moves to **Done**. A reopened card returns to **To review** when it finishes again.
+  card and its details load, it moves to **Done**. When knowing that it is done is enough, click **Mark read** at the
+  bottom right of the card instead, which does not open it. A reopened card returns to **To review** when it finishes again.
   Cards you mark done yourself and cards already done before the upgrade count as read. Archived cards are excluded.
-  Work that depends on a card can start as soon as it finishes, even before you review it.
+  Work that depends on a card can start as soon as it finishes, even before you review it. The mobile app's board also
+  shows a **To review** tab and puts the unreviewed count on the **Board** tab icon; opening a loaded card in the
+  foreground on your phone marks it reviewed on the host so both the phone and web panel stay in sync (available in the
+  next mobile app release).
+- **The numbers in the sidebar.** Beside **Requests** and **Tasks**, the red number is what waits for you and the grey one
+  what is in progress; what waits for you is left out of the grey one. Hover to read what each stands for. Where the
+  sidebar is too narrow for both, only the red one stays.
+- **Show progress.** Under its title a card has a line with the latest report. If that is too much to look at, switch off
+  **Show progress** at the right of the filters, and the cards on the board and under **Archived** go without it. Cards
+  under **Waiting for you** keep the line, since it says what a bot asks or what went wrong. “1/3 done” and the notes
+  about tasks that failed or got stuck stay too. This browser remembers the choice, and **Clear filters** does not change it.
 - **Order and dragging.** The first three columns show the latest change on top. To review, Done, dropped cards and
-  **Archived** show the last to finish first. Viewing a result, archiving a task or renaming a card keeps its finish time.
+  **Archived** go by card number. Viewing a result, archiving a task or renaming a card keeps the card where it is.
   Drag a card from **To do** to **In progress** to start it, or onto **Done** to mark it done (its tasks still under way
   are closed after you confirm).
 - **File a card yourself**: **New card** takes a title, a description, a project and who takes it. Given to the

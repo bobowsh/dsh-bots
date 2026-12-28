@@ -5454,6 +5454,178 @@ test('requests: a card whose PR awaits your 通过审核 (待审核) waits in �
   });
 });
 
+test('board: "Show progress" leaves the line with the latest report out of every card but those that wait for you, and this browser remembers it (#91)', async (t) => {
+  const kept = withStorage(t);
+  const word = (status, preview) => ({ latest: { status, at: Date.now() - MIN, botId: 'bot-b', ticket: 'tworking1', preview } });
+  const card = (id, status, over) => ({ id, title: `Card ${id}`, status, done: 0, total: 1, bots: ['bot-b'], createdAt: Date.now() - 60 * MIN, updatedAt: Date.now() - MIN, ...over });
+  const board = [
+    card('nwork0001', 'working', { ...word('progress', 'Half way'), done: 1, total: 3, failed: 1, stalled: 1 }),
+    card('nwait0001', 'waiting', word('question', 'Blue or green?')),
+    card('nfail0001', 'failed', word('failed', 'No access to the site')),
+    card('nread0001', 'done', { ...word('done', 'Plugin upgraded'), review: true, completion: 1 }),
+    card('ndone0009', 'done', word('done', 'Report sent')),
+    card('nstop0001', 'stopped', word('progress', 'Barely begun')),
+  ];
+  const answer = (url) => (url.pathname === '/__dsh_bots/needs' ? { items: url.searchParams.get('archived') ? board.filter((r) => r.status === 'done') : board, next_offset: null } : null);
+  // The list is read again once this test answers for it.
+  const open = async () => {
+    const { v } = await openBoard(answer);
+    click(v.tree, 'data-dsh-bots-board-period', 'month');
+    await v.rerender();
+    click(v.tree, 'data-dsh-bots-needs-stopped');
+    await v.rerender(1);
+    return v;
+  };
+  const lines = (v) => Object.fromEntries(findAll(v.tree, (n) => n.props['data-dsh-bots-need']).filter((n) => attrs(n, 'data-dsh-bots-need-latest').length).map((n) => [n.props['data-dsh-bots-need'], collect(findAll(n, (x) => x.props['data-dsh-bots-need-latest'])[0]).at(-1)]));
+  const on = (v) => findAll(v.tree, (n) => n.props['data-dsh-bots-board-progress'])[0].props['aria-checked'];
+  const asked = { nwait0001: 'Blue or green?', nfail0001: 'No access to the site' };
+  let v = await open();
+  assert.equal(on(v), true, 'shown until switched off');
+  assert.deepEqual(lines(v), { ...asked, nwork0001: 'Half way', nread0001: 'Plugin upgraded', ndone0009: 'Report sent', nstop0001: 'Barely begun' });
+  click(v.tree, 'data-dsh-bots-board-progress');
+  await v.rerender(1);
+  assert.equal(on(v), false);
+  assert.deepEqual(lines(v), asked, 'the question and the reason stay');
+  // How far it got and what went wrong in it are no part of that line.
+  const [working] = findAll(v.tree, (n) => n.props['data-dsh-bots-need'] === 'nwork0001');
+  assert.match(collect(working).join(' '), /1\/3 done .*1 of its tasks did not get done .*1 of its tasks got stuck/);
+  // Not a filter: Clear leaves it off, and so do the archive and the next visit.
+  click(v.tree, 'data-dsh-bots-board-clear');
+  await v.rerender();
+  assert.equal(on(v), false);
+  click(v.tree, 'data-dsh-bots-board-archived', 'off');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need']).length, 2);
+  assert.deepEqual(lines(v), {});
+  v.hooks.runCleanups();
+  assert.equal(kept.get('dsh-bots:board-progress'), '0');
+  v = await open();
+  assert.equal(on(v), false);
+  assert.deepEqual(lines(v), asked);
+  click(v.tree, 'data-dsh-bots-board-progress');
+  await v.rerender(1);
+  assert.equal(kept.get('dsh-bots:board-progress'), '1');
+  assert.equal(Object.keys(lines(v)).length, 6);
+  v.hooks.runCleanups();
+});
+
+test('board: a browser that keeps nothing shows the progress, and still hides it while the page is open (#91)', async (t) => {
+  withStorage(t, { broken: true });
+  const v = await openView('data-dsh-bots-needs-entry');
+  const latest = () => attrs(v.tree, 'data-dsh-bots-need-latest');
+  assert.deepEqual(latest(), ['progress', 'question', 'done']);
+  click(v.tree, 'data-dsh-bots-board-progress');
+  await v.rerender(1);
+  assert.deepEqual(latest(), ['question']);
+  v.hooks.runCleanups();
+});
+
+test('board: only a card to review has Mark read; it marks the result it shows without opening the card, which moves to Done (#91)', async () => {
+  const card = (id, over) => ({ ...needView('ndone0001'), id, title: `Card ${id}`, review: true, completion: 2, ...over });
+  let board = [card('nread0001', { ref: 'OPC-7' }), card('nread0002'), card('nseen0001', { review: undefined, completion: undefined }), needView('nwaiting1'), needView('nworking1')];
+  const { v, gets } = await openBoard((url) => (url.pathname === '/__dsh_bots/needs' ? { items: board, next_offset: null } : null));
+  // The host's answer to `viewed`, held until the test lets it go.
+  const base = globalThis.fetch;
+  let reply;
+  globalThis.fetch = (url, init) => {
+    if (!String(url).endsWith('/viewed')) return base(url, init);
+    v.posts.push({ path: String(url), body: JSON.parse(init.body) });
+    return new Promise((resolve) => (reply = (r) => resolve(typeof r === 'number' ? { ok: false, status: r } : { ok: true, json: async () => r })));
+  };
+  const group = (id) => attrs(findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === id), 'data-dsh-bots-need');
+  const button = (id) => findAll(v.tree, (n) => n.props['data-dsh-bots-mark-read'] === id)[0];
+  const text = () => collect(v.tree).join(' ');
+  const answered = async (r) => {
+    const from = gets.length;
+    reply(r);
+    await v.rerender();
+    return gets.slice(from).map((u) => new URL(u, 'http://x').pathname);
+  };
+  click(v.tree, 'data-dsh-bots-board-period', 'month');
+  await v.rerender();
+  assert.deepEqual(attrs(v.tree, 'data-dsh-bots-mark-read'), ['nread0001', 'nread0002'], 'only on the results to review');
+  assert.equal(button('nread0001').props.title, 'Mark OPC-7 · Card nread0001 as read');
+  assert.deepEqual(collect(button('nread0001')), ['Mark read']);
+  // Neither the click nor a key on the button reaches the card, which would open.
+  const [slot] = findAll(v.tree, (n) => typeof n.props.onKeyDown === 'function' && !n.props['data-dsh-bots-need'] && n.children[0] === button('nread0001'));
+  let stopped = 0;
+  const event = { key: 'Enter', stopPropagation: () => (stopped += 1) };
+  slot.props.onKeyDown(event);
+  slot.props.onClick(event);
+  button('nread0001').props.onClick(event);
+  assert.equal(stopped, 3);
+  await v.rerender(1);
+  assert.deepEqual(v.posts, [{ path: '/__dsh_bots/needs/nread0001/viewed', body: { completion: 2 } }]);
+  assert.equal(button('nread0001').props.disabled, true, 'one request at a time');
+  assert.ok(!button('nread0002').props.disabled);
+  // Read: the list and the counts in the sidebar are asked for again, and the card is under Done.
+  board = board.map((r) => (r.id === 'nread0001' ? { ...r, review: undefined, completion: undefined } : r));
+  const asked = await answered({ ok: true, review: false });
+  assert.ok(asked.includes('/__dsh_bots/needs') && asked.includes('/__dsh_bots/state'), asked.join(', '));
+  assert.match(text(), /Marked as read\./);
+  assert.deepEqual([group('review'), group('done').includes('nread0001')], [['nread0002'], true]);
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] !== undefined).length, 0, 'the card is not opened');
+  v.hooks.runCleanups();
+});
+
+test('board: Mark read on a result that is no longer the latest leaves the card to review, and a failure says why (#91)', async () => {
+  let row = { ...needView('ndone0001'), review: true, completion: 2 };
+  const { v, gets } = await openBoard((url) => (url.pathname === '/__dsh_bots/needs' ? { items: [row], next_offset: null } : null));
+  const base = globalThis.fetch;
+  let answer;
+  globalThis.fetch = async (url, init) => {
+    if (!String(url).endsWith('/viewed')) return base(url, init);
+    v.posts.push({ path: String(url), body: JSON.parse(init.body) });
+    return answer();
+  };
+  click(v.tree, 'data-dsh-bots-board-period', 'month');
+  await v.rerender();
+  const button = () => findAll(v.tree, (n) => n.props['data-dsh-bots-mark-read'] === 'ndone0001')[0];
+  const press = async () => {
+    const from = gets.length;
+    button().props.onClick({ stopPropagation() {} });
+    await v.rerender();
+    return gets.slice(from).filter((u) => u.startsWith('/__dsh_bots/needs?')).length;
+  };
+  // Refused: why, and the button is there to try again.
+  answer = () => ({ ok: false, status: 500 });
+  await press();
+  assert.match(collect(v.tree).join(' '), /HTTP 500/);
+  assert.ok(!button().props.disabled);
+  // It was done again since the list was read: no word of success, and the new result is there to mark.
+  answer = () => {
+    row = { ...row, completion: 3 };
+    return { ok: true, json: async () => ({ ok: true, review: true }) };
+  };
+  assert.ok((await press()) > 0, 'the list is read again');
+  assert.doesNotMatch(collect(v.tree).join(' '), /Marked as read\./);
+  assert.equal(button().props['data-completion'], 3);
+  assert.ok(!button().props.disabled);
+  answer = () => {
+    row = { ...row, review: undefined, completion: undefined };
+    return { ok: true, json: async () => ({ ok: true, review: false }) };
+  };
+  await press();
+  assert.deepEqual(v.posts.map((p) => p.body), [{ completion: 2 }, { completion: 2 }, { completion: 3 }]);
+  assert.match(collect(v.tree).join(' '), /Marked as read\./);
+  assert.equal(button(), undefined);
+  v.hooks.runCleanups();
+});
+
+test('the words of the board\'s progress switch: English and Chinese, in the client and in locale/ (#91)', async () => {
+  const { exports } = await loadClient();
+  const { ctx, seen } = fakeContext();
+  exports.apply(ctx);
+  const { en, zh } = seen.locale.dict;
+  const files = Object.fromEntries(['en', 'zh'].map((l) => [l, JSON.parse(readFileSync(join(root, 'locale', `${l}.json`), 'utf8'))]));
+  for (const k of ['boardProgress', 'boardProgressHint']) {
+    assert.ok(en[k] && zh[k] && en[k] !== zh[k], k);
+    assert.equal(files.en[k], en[k], `locale/en.json ${k}`);
+    assert.equal(files.zh[k], zh[k], `locale/zh.json ${k}`);
+  }
+});
+
+
 test('projects view: a 待审核 card is counted and listed under 等你处理 in the need list status filter (issue #125)', async () => {
   const rows = [{ ...NEEDS[1], pendingReview: true }, NEEDS[2]];
   await withTaskState({ state: { needRows: rows } }, async () => {
@@ -11289,6 +11461,7 @@ for (const kind of ['chat', 'thread']) {
     });
     const events = { addEventListener() {}, removeEventListener() {} };
     shim('document', { ...events, visibilityState: 'visible', hasFocus: () => false, activeElement: null });
+    shim('getComputedStyle', () => ({ getPropertyValue: () => '' }));
     const chat = kind === 'chat';
     const question = { id: 'mtyping1', from: 'bot-a', to: 'user', chat: 'bot-a', kind: 'reply', ticket: 'tquestion', status: 'question', text: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }], at: T0 + 20 * MIN, ...(chat ? {} : { topic: 'pbeijing1' }) };
     const v = await threadsChat(chat ? { items: [...mainItems(), question] } : { replies: { pbeijing1: [...beijingReplies(), question] } });
@@ -11302,7 +11475,7 @@ for (const kind of ['chat', 'thread']) {
     const field = { tagName: 'TEXTAREA' };
     let unread = null;
     const el = { ...events, scrollHeight: 2000, clientHeight: 500, scrollTop: 1500, contains: (x) => x === field, querySelector: () => unread, querySelectorAll: () => [], getBoundingClientRect: () => ({ top: 0 }) };
-    const content = {};
+    const content = { nodeType: 1, childNodes: [], getBoundingClientRect: () => ({ top: 0, bottom: 0, height: 0 }) };
     scroller().props.ref.current = el;
     scroller().children[0].props.ref.current = content;
     await v.rerender(1);
@@ -12160,3 +12333,204 @@ test('regression (full-width slash): the Bots composer opens its `/` menu for `�
     v.hooks.runCleanups();
   }
 });
+
+/**
+ * A thread as a browser lays it out, 500px of it in view from y = 100: `rows` are cards (60px tall) or texts
+ * (how many 10px characters, on 20px lines) that wrap at the room it has, or at the chat's column when narrower.
+ */
+function laidOutThread(rows) {
+  const page = { room: 1000, column: 800 };
+  const perLine = () => Math.floor(Math.min(page.room, page.column) / 10);
+  const heightOf = (n) => (n === 'card' ? 60 : Math.ceil(n / perLine()) * 20);
+  const total = (list) => list.reduce((sum, n) => sum + heightOf(n), 0);
+  const rect = (top, height) => ({ top, bottom: top + height, height });
+  let scrolled = 0;
+  const topOf = (i) => 100 - page.box.scrollTop + total(page.rows.slice(0, i));
+  const row = (n, i) => {
+    const el = { nodeType: 1, childNodes: [], getBoundingClientRect: () => rect(topOf(i), heightOf(n)) };
+    if (n !== 'card') {
+      el.childNodes.push({
+        nodeType: 3,
+        childNodes: [],
+        length: n,
+        rectOf: (from, to) => rect(topOf(i) + Math.floor(from / perLine()) * 20, (Math.ceil(to / perLine()) - Math.floor(from / perLine())) * 20),
+      });
+    }
+    return el;
+  };
+  page.rows = [...rows];
+  page.content = { nodeType: 1, childNodes: rows.map(row), get clientWidth() { return page.room; }, getBoundingClientRect: () => rect(topOf(0), total(page.rows)) };
+  page.box = {
+    clientHeight: 500,
+    get scrollHeight() { return total(page.rows); },
+    get scrollTop() { return Math.max(0, Math.min(scrolled, this.scrollHeight - 500)); },
+    set scrollTop(px) { scrolled = Math.max(0, Math.min(px, this.scrollHeight - 500)); },
+    contains: (x) => page.content.childNodes.some((el) => el === x || el.childNodes.includes(x)),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => rect(100, 500),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  page.add = (n) => {
+    page.content.childNodes.push(row(n, page.rows.length));
+    page.rows.push(n);
+  };
+  /** Where character `at` of row `i` is, or the row itself. */
+  page.at = (i, at) => (at === undefined ? topOf(i) : page.content.childNodes[i].childNodes[0].rectOf(at, at + 1).top);
+  return page;
+}
+
+for (const kind of ['chat', 'thread', 'history']) {
+  test(`${kind}: a pane opening or closing beside it leaves the reader where they are; at the bottom it stays there (#88)`, async (t) => {
+    const timers = [];
+    t.mock.method(globalThis, 'setInterval', (fn, ms) => timers.push({ fn, ms }));
+    t.mock.method(globalThis, 'clearInterval', () => {});
+    const shim = (key, value) => {
+      const old = Object.getOwnPropertyDescriptor(globalThis, key);
+      Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+      t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+    };
+    shim('ResizeObserver', class {
+      constructor(measure) { this.measure = measure; }
+      observe(el) { el.resized = () => this.measure([{ contentRect: { width: 0 } }]); }
+      disconnect() {}
+    });
+    const page = laidOutThread([900, 'card', 1500, 'card', 700, 2000, 'card', 1200, 'card', 640]);
+    const { box, content } = page;
+    const events = { addEventListener() {}, removeEventListener() {} };
+    shim('document', {
+      ...events, visibilityState: 'visible', hasFocus: () => false, activeElement: null,
+      createRange: () => ({
+        setStart(node, from) { Object.assign(this, { node, from }); },
+        setEnd(node, to) { this.to = to; },
+        getBoundingClientRect() { return this.node.rectOf(this.from, this.to); },
+      }),
+    });
+    shim('getComputedStyle', () => ({ getPropertyValue: () => `${page.column}px` }));
+    const v = kind === 'history' ? await openView('data-dsh-bots-needs-entry') : await threadsChat();
+    Object.assign(window, events);
+    if (kind === 'thread') click(v.tree, 'data-dsh-bots-thread-bar', 'pbeijing1');
+    if (kind === 'history') {
+      click(v.tree, 'data-dsh-bots-need', 'nwaiting1');
+      await v.rerender();
+      click(v.tree, 'data-dsh-bots-need-history-toggle', 'nwaiting1');
+    }
+    await v.rerender();
+    const body = { chat: 'data-dsh-bots-thread', thread: 'data-dsh-bots-thread-body', history: 'data-dsh-bots-need-history-body' }[kind];
+    const scroller = () => findAll(v.tree, (n) => n.props[body] !== undefined)[0];
+    scroller().props.ref.current = box;
+    scroller().children[0].props.ref.current = content;
+    await v.rerender(1);
+    const scrolled = () => scroller().props.onScroll({ currentTarget: box });
+    const readAt = (px) => {
+      box.scrollTop = px;
+      scrolled();
+    };
+    /** The room changes, and the chat's column a moment after it, as a pane opens (600) or closes (1000). */
+    const resize = (room) => {
+      page.room = room;
+      content.resized();
+      page.column = Math.min(800, room - 80);
+      content.resized();
+    };
+    const bottom = () => box.scrollHeight - box.clientHeight;
+    content.resized();
+    assert.equal(box.scrollTop, bottom());
+
+    // At the bottom: still there, both ways.
+    resize(600);
+    assert.equal(box.scrollTop, bottom());
+    resize(1000);
+    assert.equal(box.scrollTop, bottom());
+
+    // Reading in the middle of a long message: the same line stays at the top, and comes back to the pixel.
+    const start = page.at(5) + box.scrollTop - 100;
+    readAt(start + 207); // 7px into the 11th line of row 5
+    assert.equal(page.at(5, 800), 93);
+    for (let i = 0; i < 3; i += 1) {
+      resize(600);
+      assert.equal(page.at(5, 800), 93);
+      resize(1000);
+      assert.equal(page.at(5, 800), 93);
+      assert.equal(box.scrollTop, start + 207);
+    }
+
+    // The browser's own scroll anchoring may move it first, and its scroll event may come before the resize is seen.
+    page.room = 600;
+    box.scrollTop += 150;
+    scrolled();
+    content.resized();
+    assert.equal(page.at(5, 800), 93);
+    resize(1000);
+    assert.equal(box.scrollTop, start + 207);
+
+    // A card clicked further down stays under the pointer, not what was at the top; closing goes back.
+    readAt(page.at(6) + box.scrollTop - 100 - 300);
+    const before = box.scrollTop;
+    assert.equal(page.at(6), 400);
+    scroller().props.onClickCapture({ currentTarget: box, target: content.childNodes[6] });
+    resize(600);
+    assert.equal(page.at(6), 400);
+    scrolled(); // of what was set here, not by the reader
+    resize(1000);
+    assert.equal(page.at(6), 400);
+    assert.equal(box.scrollTop, before);
+    // Something clicked in a menu over the thread is no place in it.
+    scroller().props.onClickCapture({ currentTarget: box, target: { nodeType: 1, childNodes: [], getBoundingClientRect: () => ({ top: 300, bottom: 320, height: 20 }) } });
+    resize(600);
+    assert.equal(page.at(6), 400);
+
+    // Read up a little in the narrow thread; closing the pane leaves less than that under it. It is not taken
+    // for being at the bottom: what comes next does not pull the reader down.
+    readAt(bottom() - 130);
+    resize(1000);
+    scrolled();
+    const left = box.scrollTop;
+    assert.ok(bottom() - left < 80);
+    page.add(4000);
+    content.resized();
+    assert.equal(box.scrollTop, left);
+
+    // The reader going back to the bottom follows it again.
+    readAt(bottom());
+    page.add(400);
+    content.resized();
+    assert.equal(box.scrollTop, bottom());
+    v.hooks.runCleanups();
+  });
+}
+
+test('the preview pane is first shown at its remembered width, and so is that of the next file (#88)', async (t) => {
+  const shim = (key, value) => {
+    const old = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => old ? Object.defineProperty(globalThis, key, old) : delete globalThis[key]);
+  };
+  shim('localStorage', { getItem: (k) => (k === 'dsh-bots:width:preview' ? '420' : null), setItem() {} });
+  // The observer reports after the first layout, too late for it: here, never.
+  shim('ResizeObserver', class { observe() {} disconnect() {} });
+  const files = ['plan.txt', 'notes.txt'].map((name, index) => ({ name, path: `/work/${name}`, sessionId: 'sess-a', seq: 2, index }));
+  const v = await threadsChat({
+    items: [...mainItems(), { ...mainItems()[2], id: 'file', delivered: files }],
+    services: { remote: { workspaceFiles: { readBytes: async () => ({ ok: true, value: { data: new Uint8Array(), eof: true } }) } } },
+  });
+  const aside = () => findAll(v.tree, (n) => n.props['data-dsh-bots-preview-pane'] !== undefined)[0];
+  const width = () => aside().props.style['--dshb-pane-width'];
+  click(v.tree, 'data-dsh-bots-delivered-preview', 'plan.txt');
+  await v.rerender(1);
+  aside().props.ref({ parentElement: { clientWidth: 1500 } });
+  await v.rerender(1);
+  assert.equal(width(), '420px');
+  // Another file is another pane: right from its first render, before it is measured.
+  click(v.tree, 'data-dsh-bots-delivered-preview', 'notes.txt');
+  await v.rerender(1);
+  assert.equal(aside().props['data-dsh-bots-preview-pane'], 'notes.txt');
+  assert.equal(width(), '420px');
+  // The window got too narrow for both meanwhile: it is measured again as it mounts.
+  aside().props.ref({ parentElement: { clientWidth: 600 } });
+  await v.rerender(1);
+  assert.equal(width(), undefined);
+  v.hooks.runCleanups();
+});
+

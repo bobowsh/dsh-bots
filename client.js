@@ -1691,6 +1691,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** Red for action needed, the panel accent for unread replies and results. */
     const NeedsBadge = ({ n, label, attr, unread = false }) =>
       h('span', { [attr]: n, 'aria-label': label, title: label, style: { minWidth: 20, height: 20, padding: '0 6px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: unread ? C.label : C.error, color: unread ? C.onLabel : '#fff', fontSize: TINY, fontWeight: 700, fontVariantNumeric: 'tabular-nums', flex: 'none' } }, n > 99 ? '99+' : String(n));
+    /** The room each kind of pane last had: another file's pane starts from it, laid out right at once. */
+    const paneRoom = {};
     function ResizablePane({ kind, t, children, style, ...props }) {
       const { min, compact, initial, label } = paneSizes[kind];
       const key = `dsh-bots:width:${kind}`;
@@ -1703,11 +1705,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         }
       });
       const [pane, setPane] = useState(null);
-      const [available, setAvailable] = useState(0);
+      const [available, setAvailable] = useState(paneRoom[kind] ?? 0);
+      const measured = (px) => {
+        paneRoom[kind] = px;
+        setAvailable(px);
+      };
+      // Measured as it mounts: it is first painted at its own width, not at the one CSS falls back to (#88).
+      const mount = useRef((el) => {
+        setPane(el);
+        if (el?.parentElement) measured(el.parentElement.clientWidth);
+      }).current;
       useEffect(() => {
         const parent = pane?.parentElement;
         if (!parent || typeof ResizeObserver !== 'function') return;
-        const observer = new ResizeObserver(([entry]) => setAvailable(entry.contentRect.width));
+        const observer = new ResizeObserver(([entry]) => measured(entry.contentRect.width));
         observer.observe(parent);
         return () => observer.disconnect();
       }, [pane]);
@@ -1736,7 +1747,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         // Removing the divider mid-drag can release capture after it has already unmounted.
         if (!wide && drag.current) stop();
       }, [wide]);
-      return h('aside', { ...props, id: `dshb-${kind}-pane`, ref: setPane, style: { ...style, '--dshb-pane-width': wide ? `${width}px` : undefined } }, children,
+      return h('aside', { ...props, id: `dshb-${kind}-pane`, ref: mount, style: { ...style, '--dshb-pane-width': wide ? `${width}px` : undefined } }, children,
         wide ? h('div', {
           className: 'dshb-resizer', 'data-window-drag-exclude': true, role: 'separator', tabIndex: 0, 'data-dsh-bots-resize': kind,
           'aria-label': t(label), title: t(label), 'aria-orientation': 'vertical', 'aria-controls': `dshb-${kind}-pane`,
@@ -3659,12 +3670,37 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
+    /** Where `node` is now: an element, or the characters `from`..`to` of a text. */
+    function rectOf(node, from = 0, to = node.length) {
+      if (node.nodeType !== 3) return node.getBoundingClientRect();
+      const range = document.createRange();
+      range.setStart(node, from);
+      range.setEnd(node, to);
+      return range.getBoundingClientRect();
+    }
+    /** The first thing in `root` below `top`, down to one character of a text (`at`): a long message is cut anywhere. */
+    function placeBelow(root, top) {
+      const below = (rect) => rect.height > 0 && rect.bottom > top + 1;
+      let node = root;
+      for (let next = root; next; next = [...node.childNodes].find((x) => below(rectOf(x)))) node = next;
+      if (node.nodeType !== 3) return { node };
+      let at = 0;
+      for (let end = node.length - 1; at < end; ) {
+        const mid = (at + end) >> 1;
+        if (below(rectOf(node, mid, mid + 1))) end = mid;
+        else at = mid + 1;
+      }
+      return { node, at };
+    }
+
     /**
      * Keep a scrolling thread at its bottom while the reader is there: when a message arrives, and when
      * something already shown grows later (a link card or picture loading, the "working" line appearing).
      * Scrolled up to read (or positioned at an unread divider above the bottom), the reader is left alone
      * and `away` becomes true so a jump-to-latest button can bring them back via `stick()`. So is someone
      * typing in the thread itself (an answer under a question): what they write in must not move away.
+     * When its width changes and the text rewraps (a file or a thread opening or closing beside it, #88),
+     * the reader keeps their place: what they clicked last, else the first line in view.
      */
     function useStickToBottom(lastKey, divider) {
       const placed = useRef('');
@@ -3672,13 +3708,38 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const content = useRef(null);
       const pinned = useRef(true);
       const lastTop = useRef(0);
+      const place = useRef(null);
+      const laid = useRef({});
       const [away, setAway] = useState(false);
       const gapOf = (el) => el.scrollHeight - el.scrollTop - el.clientHeight;
+      /** What the text wraps at: the room it has, and the width of the chat's column (#44), which follows a moment later. */
+      const wrapOf = () => (content.current ? `${content.current.clientWidth} ${getComputedStyle(content.current).getPropertyValue('--dshb-chat-width')}` : '');
+      /** Where the place `p` is now, from the top of the thread; null once it is gone (or was never in the thread). */
+      const whereIs = (el, p) => {
+        if (!p || !el.contains(p.node)) return null;
+        const rect = p.at === undefined ? rectOf(p.node) : rectOf(p.node, Math.min(p.at, p.node.length), Math.min(p.at + 1, p.node.length));
+        const from = el.getBoundingClientRect().top;
+        return rect.height ? { top: rect.top - from, bottom: rect.bottom - from } : null;
+      };
+      /** Remember the reader's place: `p` while it is in view, else the first thing that is. */
+      const mark = (el, p) => {
+        if (!content.current) return;
+        const was = whereIs(el, p);
+        const next = was && was.bottom > 1 && was.top < el.clientHeight ? p : placeBelow(content.current, el.getBoundingClientRect().top);
+        const now = whereIs(el, next);
+        place.current = now && { ...next, top: now.top };
+      };
+      /** The view and the layout as they are now: what moves them next is told from this. */
+      const settle = (el) => {
+        lastTop.current = el.scrollTop;
+        laid.current = { wrap: wrapOf(), height: el.scrollHeight };
+      };
       const toBottom = () => {
         const el = box.current;
         if (el) {
           el.scrollTop = el.scrollHeight;
-          lastTop.current = el.scrollTop;
+          settle(el);
+          mark(el);
           setAway(false);
         }
       };
@@ -3692,6 +3753,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         if (far) pinned.current = false;
         setAway(far);
       };
+      /** The thread was laid out anew: still at the bottom, or still at the reader's place. */
+      const follow = (el) => {
+        if (pinned.current && !typing(el)) return toBottom();
+        const rewrapped = laid.current.wrap !== wrapOf();
+        const now = rewrapped ? whereIs(el, place.current) : null;
+        // Whatever the browser's own scroll anchoring did is in what is measured here. The place stays the one
+        // to go back to, even where the end of the thread keeps it from being reached for now.
+        if (now) el.scrollTop += now.top - place.current.top;
+        else if (rewrapped || laid.current.height !== el.scrollHeight) mark(el, place.current);
+        hold(el);
+        settle(el);
+      };
       useEffect(() => {
         const el = box.current;
         if (!el) return;
@@ -3703,7 +3776,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           if (!pinned.current) return;
           if (typing(el)) return hold(el);
           el.scrollTop += start.getBoundingClientRect().top - el.getBoundingClientRect().top - 12;
-          lastTop.current = el.scrollTop;
+          settle(el);
+          mark(el);
           const gap = gapOf(el);
           pinned.current = gap < 2;
           setAway(gap >= 80);
@@ -3717,21 +3791,22 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         if (typeof ResizeObserver !== 'function' || !content.current) return undefined;
         const ro = new ResizeObserver(() => {
           const el = box.current;
-          if (!el || !el.clientHeight) return;
-          if (pinned.current && !typing(el)) toBottom();
-          else hold(el);
+          if (el?.clientHeight) follow(el);
         });
         ro.observe(content.current);
         return () => ro.disconnect();
       }, [content.current]);
       // Only the reader scrolling up lets go of the bottom: the browser nudging the view as content grows
-      // (scroll anchoring) can land before the resize is seen, and must not.
+      // (scroll anchoring) can land before the resize is seen, and must not. Nor does coming near the bottom
+      // because the thread got shorter take hold of it.
       const onScroll = (e) => {
         const el = e.currentTarget;
         if (!el || !el.clientHeight) return;
+        if (laid.current.wrap !== undefined && laid.current.wrap !== wrapOf()) return follow(el);
+        if (el.scrollTop === lastTop.current) return;
         const gap = gapOf(el);
         if (gap < 80) {
-          pinned.current = true;
+          if (laid.current.height === el.scrollHeight) pinned.current = true;
           setAway(false);
         } else if (el.scrollTop < lastTop.current) {
           pinned.current = false;
@@ -3739,14 +3814,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         } else if (!pinned.current) {
           setAway(true);
         }
-        lastTop.current = el.scrollTop;
+        settle(el);
+        mark(el);
+      };
+      /** What is clicked may open a pane beside the thread: it stays under the pointer. */
+      const onClickCapture = (e) => {
+        const p = { node: e.target };
+        mark(e.currentTarget, whereIs(e.currentTarget, p)?.top >= 0 ? p : place.current);
       };
       const stick = () => {
         pinned.current = true;
         setAway(false);
         toBottom();
       };
-      return { box, content, onScroll, stick, away };
+      return { box, content, onScroll, onClickCapture, stick, away };
     }
 
     /** Floating button shown above the composer whenever a chat or thread is scrolled away from its latest messages. */
@@ -4726,6 +4807,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               'data-dsh-bots-thread': bot.id,
               ref: thread.box,
               onScroll: thread.onScroll,
+              onClickCapture: thread.onClickCapture,
               style: { flex: 1, padding: '6px 24px' },
             },
             h(
@@ -4895,7 +4977,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         facts.tickets.length ? h('div', { 'data-dsh-bots-thread-tasks': facts.tickets.length, style: { padding: '6px 10px', borderBottom: `1px solid ${C.border1}`, display: 'flex', flexDirection: 'column', gap: 2, maxHeight: '32%', overflow: 'auto' } }, facts.tickets.map((row) => h(TaskRow, { key: row.id, t, row, env, toast }))) : null,
         h(
           'div',
-          { className: 'dshb-scroll', 'data-dsh-bots-thread-body': rootId, ref: stick.box, onScroll: stick.onScroll, style: { flex: 1, padding: '4px 16px 12px' } },
+          { className: 'dshb-scroll', 'data-dsh-bots-thread-body': rootId, ref: stick.box, onScroll: stick.onScroll, onClickCapture: stick.onClickCapture, style: { flex: 1, padding: '4px 16px 12px' } },
           h(
             'div',
             { ref: stick.content },
@@ -6287,9 +6369,29 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
     /** What the board was last filtered by. Kept while the page is open, so coming back from a card finds the same list. */
     let boardFilters = { project: '', period: '', from: '', to: '', q: '', status: '', archived: false, review: false };
-    /** One card on the board: its reference and title, how far it got, who works on it, the latest word. It can be dragged to another column. */
-    function BoardCard({ t, row, onOpen, onDrag, onAction = null, action = null }) {
-      const latest = row.latest && typeof row.latest === 'object' && str(row.latest.preview).trim() ? row.latest : null;
+    /** Whether the cards show the line with their latest report (#91): on until switched off, kept in this browser. No filter: Clear leaves it. */
+    const BOARD_PROGRESS_KEY = 'dsh-bots:board-progress';
+    function readBoardProgress() {
+      try {
+        return globalThis.localStorage?.getItem(BOARD_PROGRESS_KEY) !== '0';
+      } catch {
+        return true;
+      }
+    }
+    function writeBoardProgress(on) {
+      try {
+        globalThis.localStorage?.setItem(BOARD_PROGRESS_KEY, on ? '1' : '0');
+      } catch {
+        // Not kept: shown again next time.
+      }
+    }
+    /**
+     * One card on the board: its reference and title, how far it got, who works on it, the latest word. It can be dragged to another column.
+     * Without `progress` the latest word is left out, except on a card that needs the person: it says what is asked, or what went wrong.
+     */
+    function BoardCard({ t, row, onOpen, onDrag, progress = true, onAction = null, action = null }) {
+      const shown = progress || needGroupOf(row) === 'needs';
+      const latest = shown && row.latest && typeof row.latest === 'object' && str(row.latest.preview).trim() ? row.latest : null;
       const bots = (Array.isArray(row.bots) ? row.bots : []).filter((b) => typeof b === 'string').slice(0, 4);
       const when = row.status === 'done' && row.endedAt ? t('needDelivered', { when: fmtAgo(t, row.endedAt) }) : fmtAgo(t, row.updatedAt);
       const chip = row.status === 'waiting' || row.status === 'failed' || (row.status === 'working' && Number(row.total) > 1);
@@ -6402,14 +6504,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           bots.length ? h('span', { 'data-dsh-bots-need-bots': bots.length, title: bots.map((b) => botName(t, b)).join('、'), style: { display: 'inline-flex', alignItems: 'center', gap: 2 } }, bots.map((b) => h(BotFace, { key: b, id: b, size: 16 }))) : null,
           bots.length === 1 ? h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 120 } }, botName(t, bots[0])) : null,
           viaBadge(t, row.via, row.who),
-          h('span', { style: { color: C.faint, marginLeft: 'auto' }, title: fmtDate(toMs(row.updatedAt)) }, when),
-          // What can be done to it from the list (an archived card: Restore), without opening it.
-          action ? h('span', { onClick: (e) => e.stopPropagation?.(), onKeyDown: (e) => e.stopPropagation?.(), style: { display: 'inline-flex' } }, action) : null,
+          h(
+            'span',
+            { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginLeft: 'auto', flexWrap: 'wrap' } },
+            h('span', { style: { color: C.faint }, title: fmtDate(toMs(row.updatedAt)) }, when),
+            // What can be done to it from the list (an archived card: Restore; a result to review: Mark read), without opening it.
+            action ? h('span', { onClick: (e) => e.stopPropagation?.(), onKeyDown: (e) => e.stopPropagation?.(), style: { display: 'inline-flex' } }, action) : null,
+          ),
         ),
       );
     }
-    /** One column of the board; while a card is dragged, the columns it may go to are marked, and dropping it there acts. */
-    function BoardColumn({ t, col, rows, count, dragging, over, onOver, onDropCard, onOpen, onDrag, onAction, children }) {
+    /** One column of the board; while a card is dragged, the columns it may go to are marked, and dropping it there acts. `actionOf`: a card's own `action`. */
+    function BoardColumn({ t, col, rows, count, dragging, over, onOver, onDropCard, onOpen, onDrag, onAction, progress, actionOf, children }) {
       const action = dropAction(dragging, col.id);
       const lit = Boolean(action) && over === col.id;
       return h(
@@ -6454,7 +6560,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h('span', { style: { fontWeight: 500, color: C.faint } }, count ?? rows.length),
           action ? h('span', { style: { marginLeft: 'auto', fontSize: TINY, fontWeight: 500, color: C.label } }, t(action === 'start' ? 'boardDropStart' : 'boardDropDone')) : null,
         ),
-        rows.length === 0 ? h('div', { style: { fontSize: TINY, color: C.faint, padding: '4px 4px 8px', lineHeight: 1.5 } }, col.empty) : rows.map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, onDrag, onAction })),
+        rows.length === 0 ? h('div', { style: { fontSize: TINY, color: C.faint, padding: '4px 4px 8px', lineHeight: 1.5 } }, col.empty) : rows.map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, onDrag, onAction, progress, action: actionOf?.(r) })),
         children ?? null,
       );
     }
@@ -7026,6 +7132,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [extra, setExtra] = useState({ path: '', items: [], next: null });
       const [doneShown, setDoneShown] = useState(DONE_PAGE);
       const [showStopped, setShowStopped] = useState(false);
+      const [progress, setProgress] = useState(readBoardProgress);
       const [creating, setCreating] = useState(false);
       const [managing, setManaging] = useState(false);
       const [dragging, setDragging] = useState(null);
@@ -7078,8 +7185,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             void refreshState();
           } else toast(r?.reason || t('actionFailed'), 'error');
         });
-      // Marking a live card done, or dropping one, ends the tasks under it: asked first, as its own page does.
-      const runAction = (row, action) => {
+      // Mark read on a card to review (#91): for the result it shows. `review` still on is a later one, which stays to be read.
+      const markRead = (review) =>
+        postJson(`needs/${encodeURIComponent(review.need)}/viewed`, { completion: review.completion }).then((r) => {
+          if (!r?.ok) {
+            toast(r?.reason || t('actionFailed'), 'error');
+            return false;
+          }
+          if (!r.review) toast(t('deliveryMarkedRead'));
+          void reload();
+          void refreshState();
+          return !r.review;
+        });
+      const readAction = (r) => (r.review && r.completion ? h(MarkReadAction, { key: r.completion, t, m: { review: { need: r.id, completion: r.completion, ref: r.ref, title: r.title } }, onMarkRead: markRead }) : null);
+      // Done closes the tasks still under way: asked first.
+      const dropCard = (row, action) => {
         setDragging(null);
         if (action === 'drop' || (action === 'done' && (row.status === 'working' || row.status === 'waiting' || row.status === 'failed'))) setConfirm({ row, action });
         else void act(row, action);
@@ -7132,6 +7252,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         filtering || filter
           ? h(Btn, { size: 'sm', kind: 'ghost', icon: Icon.close(11), onClick: () => (setTyped(''), look({ project: '', period: '', from: '', to: '', q: '', status: '', review: false })), 'data-dsh-bots-board-clear': true }, t('boardClear'))
           : null,
+        h(
+          'label',
+          { title: t('boardProgressHint'), style: { display: 'inline-flex', alignItems: 'center', gap: 6, marginLeft: 'auto', fontSize: SMALL, color: C.muted, cursor: 'pointer', flex: 'none' } },
+          t('boardProgress'),
+          h(Switch, { on: progress, onChange: (on) => (setProgress(on), writeBoardProgress(on)), title: t('boardProgress'), 'data-dsh-bots-board-progress': true }),
+        ),
       );
       const more = next !== null ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: SMALL, color: C.muted } }, t('boardShowing', { n: all.length }), h(Btn, { size: 'sm', onClick: () => void loadMore(), 'data-dsh-bots-board-more': next }, t('boardLoadMore'))) : null;
       let body;
@@ -7168,7 +7294,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               h(
                 'div',
                 { 'data-dsh-bots-board-archive': items.length, style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 8 } },
-                [...items].sort(byCardNumber).map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, action: h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-need-restore': r.id, onClick: () => void act(r, 'unarchive'), style: { fontSize: TINY } }, t('cardRestore')) })),
+                [...items].sort(byCardNumber).map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, progress, action: h('button', { type: 'button', className: 'dshb-link', 'data-dsh-bots-need-restore': r.id, onClick: () => void act(r, 'unarchive'), style: { fontSize: TINY } }, t('cardRestore')) })),
               )
             : [
                 h(
@@ -7177,7 +7303,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                   columns.filter((g) => view.review ? g.id === 'review' : g.id !== 'review' || g.rows.length).map((g) =>
                     h(
                       BoardColumn,
-                      { key: g.id, t, col: g, rows: g.rows, count: g.id === 'done' ? doneCount : undefined, dragging, over, onOver: setOver, onDropCard: runAction, onOpen, onDrag: setDragging, onAction: runAction },
+                      { key: g.id, t, col: g, rows: g.rows, count: g.id === 'done' ? doneCount : undefined, dragging, over, onOver: setOver, onDropCard: dropCard, onOpen, onDrag: setDragging, onAction: dropCard, progress, actionOf: readAction },
                       g.id === 'done' && doneCount > doneShown ? h('div', null, h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setDoneShown((n) => n + DONE_PAGE), 'data-dsh-bots-needs-more': true }, t('showMore'))) : null,
                     ),
                   ),
@@ -7187,7 +7313,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                       'div',
                       { key: 'stopped', 'data-dsh-bots-need-group': 'stopped', 'data-count': stopped.length },
                       h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setShowStopped((x) => !x), 'data-dsh-bots-needs-stopped': true }, showStopped ? t('needsHideStopped') : t('needsShowStopped', { n: stopped.length })),
-                      showStopped ? h('div', { style: { marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 8 } }, stopped.map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, onDrag: setDragging, onAction: runAction }))) : null,
+                      showStopped ? h('div', { style: { marginTop: 8, display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 8 } }, stopped.map((r) => h(BoardCard, { key: r.id, t, row: r, onOpen, onDrag: setDragging, onAction: dropCard, progress }))) : null,
                     )
                   : null,
               ],
@@ -7968,7 +8094,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ),
         h(
           'div',
-          { className: 'dshb-scroll', 'data-dsh-bots-need-history-body': need.id, ref: stick.box, onScroll: stick.onScroll, style: { flex: 1, padding: '10px 16px 16px' } },
+          { className: 'dshb-scroll', 'data-dsh-bots-need-history-body': need.id, ref: stick.box, onScroll: stick.onScroll, onClickCapture: stick.onClickCapture, style: { flex: 1, padding: '10px 16px 16px' } },
           h(
             'div',
             { ref: stick.content, style: { display: 'flex', flexDirection: 'column', gap: 12 } },
@@ -17116,6 +17242,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         boardCount: '{n} cards',
         boardSearch: 'Search number, title or description',
         boardClear: 'Clear filters',
+        boardProgress: 'Show progress',
+        boardProgressHint: 'The line under a card’s title with its latest report. Cards that wait for you always show it.',
         boardMatches: 'Matching cards: {n}',
         boardNoMatches: 'No card matches. Try other words or another period.',
         boardArchivedCount: 'Archived cards: {n}',
@@ -18764,6 +18892,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         boardCount: '共 {n} 张需求',
         boardSearch: '搜编号、标题或描述',
         boardClear: '清除筛选',
+        boardProgress: '显示进度',
+        boardProgressHint: '卡片标题下面那行最近汇报。「等你处理」的卡片始终显示。',
         boardMatches: '找到 {n} 张卡片',
         boardNoMatches: '没有符合条件的卡片，换个关键词或时间范围试试。',
         boardArchivedCount: '已归档 {n} 张卡片',

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { clampTitle, createSlots, createTickets, isLive, newTicketId, normalizeReportOptions, sessionIdOf, stageOf, ticketIdOf, titleFrom, TICKET_ID_RE } from '../lib/tickets.mjs';
+import { clampTitle, createSlots, createTickets, isLive, newTicketId, normalizeReportOptions, sessionIdOf, stageOf, ticketIdOf, titleFrom, triaging, TICKET_ID_RE } from '../lib/tickets.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'bots-tickets-'));
 /** A clock the test moves by hand, 1 s per read unless told otherwise. */
@@ -675,4 +675,43 @@ test('question reports keep optional structured options and multiSelect, ignorin
   const reloaded = createTickets(dir, { now });
   assert.deepEqual(reloaded.get(t.id).reports[0].options, t.reports[0].options);
   assert.equal(reloaded.get(t.id).reports[0].multiSelect, true);
+});
+
+// --- trouble goes to the bot that asked first (#68) ------------------------------------------------
+
+test("#68: a task in trouble is the requester's for MAX_TRIAGE rounds, and a person's word starts it over", () => {
+  const { tickets, now } = fresh();
+  const t = tickets.create({ text: 'Crawl the docs', botId: 'bot-b', requester: { kind: 'session', sessionId: 'session-1', botId: 'bot-a' } });
+  tickets.start(t.id);
+  // The first go: open, and the stage still says what happened.
+  assert.equal(tickets.beginTriage(t.id, 'failed'), true);
+  assert.equal(triaging(tickets.get(t.id)), true);
+  tickets.end(t.id, { by: 'system', outcome: 'failed', error: '503' });
+  // A failure keeps the record (the requester's trouble); a done or stopped one drops it.
+  assert.equal(triaging(tickets.get(t.id)), true);
+  // The requester acts: it gets the ticket again, and the round counts.
+  tickets.touch(t.id, { requester: true });
+  assert.equal(triaging(tickets.get(t.id)), false);
+  assert.equal(tickets.get(t.id).triage.rounds, 1);
+  // Its second go; then it is out of goes.
+  assert.equal(tickets.beginTriage(t.id, 'failed'), true);
+  tickets.touch(t.id, { requester: true });
+  assert.equal(tickets.get(t.id).triage.rounds, 2);
+  assert.equal(tickets.beginTriage(t.id, 'failed'), false, 'MAX_TRIAGE used up: the person hears of it');
+  // A person's own words do not count as the requester's rounds: the trouble starts over for the bot.
+  tickets.patch(t.id, { triage: { at: now(), kind: 'failed', rounds: 2, open: false } });
+  tickets.touch(t.id, { human: true });
+  assert.equal(tickets.get(t.id).triage, undefined);
+  assert.equal(tickets.beginTriage(t.id, 'failed'), true);
+});
+
+test("#68: a note the person adds on the task page leaves the trouble record alone", () => {
+  const { tickets } = fresh();
+  const t = tickets.create({ text: 'Crawl the docs', botId: 'bot-b' });
+  tickets.start(t.id);
+  tickets.beginTriage(t.id, 'stalled');
+  tickets.addSupplement(t.id, { text: 'A word from the person.' });
+  assert.equal(triaging(tickets.get(t.id)), true, 'the supplement is not the person answering the trouble');
+  tickets.end(t.id, { by: 'system', outcome: 'stopped' });
+  assert.equal(tickets.get(t.id).triage, undefined, "stopped ends the requester's go at it");
 });

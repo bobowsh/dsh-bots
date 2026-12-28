@@ -76,6 +76,8 @@
   "needsReviewHint": "{n} 个待查看",
   "needsReviewEmpty": "没有待查看的结果。",
   "boardReviewOnly": "只看未读结果",
+  "boardProgress": "显示进度",
+  "boardProgressHint": "卡片标题下面那行最近汇报。「等你处理」的卡片始终显示。",
   "chatUnread": "{n} 条未读消息",
   "unreadStart": "以下是未读消息",
   "liveStepsShow": "展开本轮执行过程",
