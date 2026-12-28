@@ -25,8 +25,15 @@ const sha256 = (p) => createHash('sha256').update(readFileSync(p)).digest('hex')
 /** Where client.js lives for a target, and whether that target is the user's running install. */
 export function targetOf(dir) {
   const abs = resolve(dir);
-  const file = statSync(abs, { throwIfNoEntry: false })?.isDirectory() ? join(abs, 'client.js') : abs;
+  const stat = statSync(abs, { throwIfNoEntry: false });
   const userInstall = REFUSED_ROOTS.some((root) => abs.toLowerCase() === root.toLowerCase() || abs.toLowerCase().startsWith(root.toLowerCase() + '\\'));
+  // A path that is not there and does not name a bundle is a mistyped install directory: writing it
+  // would create a file beside the install, then read back that file and report a happy deploy.
+  // The running install is refused by planDeploy either way, so it is not checked for existence here.
+  if (!stat && !userInstall && !abs.toLowerCase().endsWith('.js')) {
+    throw new Error(`target directory does not exist: ${abs} (give the install/profile directory, or a full path to the bundle)`);
+  }
+  const file = stat?.isDirectory() ? join(abs, 'client.js') : abs;
   return { dir: abs, file, userInstall };
 }
 

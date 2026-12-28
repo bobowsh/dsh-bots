@@ -6,11 +6,11 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { RULES, checkClient, liveColorMix, missingRules, patchClient } from '../scripts/chromium109.mjs';
-import { planDeploy, runDeploy } from '../scripts/deploy-local.mjs';
+import { planDeploy, runDeploy, targetOf } from '../scripts/deploy-local.mjs';
 
 const REPO = fileURLToPath(new URL('..', import.meta.url));
 const withTemp = (fn) => {
@@ -103,5 +103,23 @@ test('DBOTS-149-3: the deploy refuses the running install unless it is named, an
       () => planDeploy({ source: REPO, targets: [dir], apply: true }),
       /--apply needs --backup/
     );
+  });
+});
+
+test('DBOTS-149-3: a mistyped --to that is not there stops the deploy instead of writing beside it', () => {
+  withTemp((dir) => {
+    const missing = join(dir, 'fresh-install');
+    // The old behaviour turned this into `fresh-install` as a *file*, then read that file back and
+    // called the deploy a success while the install it named had not changed at all.
+    assert.throws(
+      () => planDeploy({ source: REPO, targets: [missing], apply: true, backup: join(dir, 'bak') }),
+      /target directory does not exist/
+    );
+    assert.equal(existsSync(missing), false, 'nothing is created for a target that is not there');
+    assert.equal(existsSync(join(dir, 'bak')), false, 'and no backup directory either');
+
+    // A path that names the bundle itself is still how you deploy to a file outside an install dir.
+    const bundle = join(dir, 'elsewhere', 'client.js');
+    assert.equal(targetOf(bundle).file, resolve(bundle), 'a *.js path is taken as the bundle, not as a directory');
   });
 });
