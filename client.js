@@ -1425,8 +1425,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      */
     const DragStrip = () => h('div', { 'data-dsh-bots-drag-strip': true, 'data-window-drag': true, 'aria-hidden': true, style: { flex: 'none', height: 18, marginBottom: -18, pointerEvents: 'none' } });
 
-    /** A small popover menu anchored at its parent's corner. */
-    function Menu({ items, onClose, align = 'right' }) {
+    /** A small popover menu anchored at its parent's corner, above it when told to (`dropUp`). */
+    function Menu({ items, onClose, align = 'right', dropUp = false }) {
       const ref = useRef(null);
       useEffect(() => {
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
@@ -1450,7 +1450,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           role: 'menu',
           'data-window-drag-exclude': true,
           className: 'dshb-fade',
-          style: { position: 'absolute', top: 'calc(100% + 6px)', [align]: 0, zIndex: 20, minWidth: 180, padding: 4, borderRadius: 10, background: C.layer3, border: `1px solid ${C.border}`, boxShadow: '0 10px 30px rgba(0,0,0,.28)' },
+          style: { position: 'absolute', ...(dropUp ? { bottom: 'calc(100% + 6px)' } : { top: 'calc(100% + 6px)' }), [align]: 0, zIndex: 20, minWidth: 180, padding: 4, borderRadius: 10, background: C.layer3, border: `1px solid ${C.border}`, boxShadow: '0 10px 30px rgba(0,0,0,.28)' },
         },
         items.map((it) =>
           h(
@@ -9054,8 +9054,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * type — Word, PowerPoint, the archive tool — each with its 32px icon, and which one is the default.
      * @returns the list, or null when the Host could not answer.
      */
-    const deliveredApplications = (coords) =>
-      fetch(`api/present.open?${coords}`, { cache: 'no-store', credentials: 'same-origin' })
+    const deliveredApplications = (coords, signal) =>
+      fetch(`api/present.open?${coords}`, { cache: 'no-store', credentials: 'same-origin', signal })
         .then((r) => (r && r.ok ? r.json() : null))
         .then((v) => (Array.isArray(v) ? v.filter((a) => a && typeof a.id === 'string' && typeof a.name === 'string') : null))
         .catch(() => null);
@@ -9068,6 +9068,19 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       nativeUnavailable: 'deliveredNativeUnavailable',
       saveFailed: 'deliveredSaveFailed',
     };
+    /**
+     * An application's own icon, or the native-open glyph when it brought none or it cannot be drawn
+     * (Harness's `ApplicationIcon` falls back the same way).
+     */
+    function DeliveredAppIcon({ app, size = 14 }) {
+      const [failed, setFailed] = useState(false);
+      const source = app && typeof app.icon === 'string' ? app.icon : '';
+      if (!source || failed) return Icon.open(size);
+      return h('img', {
+        src: source, width: size, height: size, alt: '', draggable: false,
+        style: { width: size, height: size }, onError: () => setFailed(true),
+      });
+    }
     /**
      * The files a bot handed over with its words (`present`), a card each. Its actions are Harness's own
      * file actions: a split button that opens the file in the application this computer registered for
@@ -9088,9 +9101,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [apps, setApps] = useState(null);
       const [appsFailed, setAppsFailed] = useState(false);
       const [menu, setMenu] = useState(false);
+      // The card's own box, to turn its menu upwards when it sits at the bottom of the scrolling column.
+      const box = useRef(null);
+      const [dropUp, setDropUp] = useState(false);
+      // One native gesture at a time, as Harness's control holds: a second click while one runs is dropped.
+      const inFlight = useRef(false);
       const alive = useRef(true);
+      const reading = useRef(null);
       useEffect(() => () => {
         alive.current = false;
+        reading.current?.abort();
       }, []);
       useEffect(() => {
         let live = true;
@@ -9114,7 +9134,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       /** Ask the Host which applications this file's type is registered to; again when the menu opens, as Harness does. */
       const readApps = () => {
         if (!canOpen) return;
-        void deliveredApplications(coords).then((next) => {
+        reading.current?.abort();
+        const controller = new AbortController();
+        reading.current = controller;
+        void deliveredApplications(coords, controller.signal).then((next) => {
           if (!alive.current) return;
           setApps(next ?? []);
           setAppsFailed(next === null);
@@ -9136,7 +9159,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
        * reports it), a file that is gone 404.
        */
       const act = (suffix, phase) => {
-        if (busy) return;
+        if (busy || inFlight.current) return;
+        inFlight.current = true;
         setState(phase);
         const failed = phase === 'revealing' ? 'revealFailed' : 'openFailed';
         fetch(`api/present.open?${coords}${suffix}`, { method: 'POST', cache: 'no-store', credentials: 'same-origin' })
@@ -9144,7 +9168,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             if (r && r.ok) return setState((s) => (s === phase ? '' : s));
             fail(r?.status === 404 ? 'gone' : r?.status === 422 ? 'nativeUnavailable' : failed);
           })
-          .catch(() => fail(failed));
+          .catch(() => fail(failed))
+          .finally(() => {
+            inFlight.current = false;
+          });
       };
       const list = Array.isArray(apps) ? apps : null;
       // Until the Host names this file's applications the split button waits, as Harness's does.
@@ -9161,9 +9188,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const primary = () => {
         if (busy) return;
         if (preferred !== undefined) return open();
-        // Before the Host answers, the OS resolves the association itself; with no application registered
-        // at all the button is `Show file location`, Harness's own fallback.
-        if (list === null && !appsFailed) return act('', 'opening');
+        // No application registered for this type: the button is `Show file location`, Harness's own fallback.
         reveal();
       };
       const save = () =>
@@ -9209,11 +9234,6 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           },
           icon,
         );
-      // The application's own icon, as Harness shows it, or the native-open glyph when it brought none.
-      const appIcon = (app, size = 14) =>
-        app && typeof app.icon === 'string' && app.icon.startsWith('data:')
-          ? h('img', { key: app.icon, src: app.icon, width: size, height: size, alt: '', draggable: false, style: { width: size, height: size } })
-          : Icon.open(size);
       const primaryTitle = preferred !== undefined
         ? t('deliveredOpenApp', { app: preferred.name })
         : list === null && !appsFailed ? t('deliveredOpen') : t('deliveredReveal');
@@ -9221,7 +9241,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         ...(list ?? []).map((app) => ({
           id: `app:${app.id}`,
           label: app.id === preferred?.id ? t('deliveredAppDefault', { app: app.name }) : app.name,
-          icon: appIcon(app),
+          icon: h(DeliveredAppIcon, { app }),
           run: () => openWith(app),
         })),
         ...(appsFailed ? [{ id: 'appsError', label: t('deliveredAppsError'), icon: Icon.alert(14), disabled: true }] : []),
@@ -9235,7 +9255,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       ];
       return h(
         'div',
-        { className: 'dshb-dfile', 'data-dsh-bots-delivered-file': name, 'data-missing': gone || undefined, title: `${f.path}${canPreview ? `\n${t(previewHint)}` : ''}` },
+        { ref: box, className: 'dshb-dfile', 'data-dsh-bots-delivered-file': name, 'data-missing': gone || undefined, title: `${f.path}${canPreview ? `\n${t(previewHint)}` : ''}` },
         h('button', { type: 'button', className: 'dshb-dfile-main', 'data-dsh-bots-delivered-preview': name, 'aria-label': `${t(canPreview ? previewHint : canOpen ? 'deliveredOpen' : 'deliveredSave')}: ${name}`, disabled: gone, onClick: main }),
         h('span', { style: { display: 'inline-flex', flex: 'none', color: gone ? C.faint : C.muted, pointerEvents: 'none' } }, Icon.file(20)),
         h(
@@ -9248,18 +9268,24 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           ? h(
               'div',
               { className: 'dshb-dfile-split' },
-              action('data-dsh-bots-delivered-open', primaryTitle, preferred !== undefined ? appIcon(preferred, 15) : loading ? Icon.open(15) : Icon.folder(15), primary, busy || loading),
+              action('data-dsh-bots-delivered-open', primaryTitle, preferred !== undefined ? h(DeliveredAppIcon, { app: preferred, size: 15 }) : loading ? Icon.open(15) : Icon.folder(15), primary, busy || loading),
               action(
                 'data-dsh-bots-delivered-apps',
                 t('deliveredAppsMore'),
                 Icon.chevron(12),
                 () => {
-                  if (!menu) readApps();
+                  if (!menu) {
+                    readApps();
+                    // The card sits at the end of a scrolling column: turn the menu upwards when what is
+                    // below it could not hold it.
+                    const rect = box.current?.getBoundingClientRect?.();
+                    if (rect) setDropUp(rect.bottom + 220 > (globalThis.innerHeight || 0));
+                  }
                   setMenu((openMenu) => !openMenu);
                 },
                 busy || loading,
               ),
-              menu ? h(Menu, { items: menuItems, onClose: () => setMenu(false) }) : null,
+              menu ? h(Menu, { items: menuItems, onClose: () => setMenu(false), dropUp }) : null,
             )
           : null,
         action('data-dsh-bots-delivered-save', t('deliveredSave'), Icon.download(15), () => void save(), gone),

@@ -9317,6 +9317,15 @@ test('chat: a delivered file with no registered application falls back to Show f
     items()[1].props.onClick();
     await rerender();
     assert.deepEqual(asked.at(-1), ['POST', 'api/present.open?sessionId=sess-b&seq=4&index=0&action=reveal']);
+    // An application list with no OS-marked default: the button names the first entry and asks for that one by
+    // id, instead of letting the OS resolve the association again (Harness's own rule for a missing marker).
+    answer.apps = [{ id: 'wps', name: 'WPS Office', default: false }, { id: 'powerpoint', name: 'PowerPoint', default: false }];
+    button('data-dsh-bots-delivered-apps').props.onClick({ stopPropagation() {} });
+    await rerender();
+    assert.equal(button('data-dsh-bots-delivered-open').props.title, 'Open in WPS Office');
+    button('data-dsh-bots-delivered-open').props.onClick({ stopPropagation() {} });
+    await rerender();
+    assert.deepEqual(asked.at(-1), ['POST', 'api/present.open?sessionId=sess-b&seq=4&index=0&application=wps']);
     // A file with no desktop path on this Host (422) says so on the card; a file that is gone (404) does too.
     answer.apps = [];
     answer.status = 422;
