@@ -44,7 +44,11 @@ git worktree remove --force .worktrees/<id>     # 仅在已确认无未提交改
 
 ## 忽略规则
 
-`.worktrees/` 写进版本化的 `.gitignore`（#189 / PR #190），不再只依赖本地的 `.git/info/exclude`——后者在新克隆、换机器或文件被覆盖后就失效，一次 `git add -A` 会把几百棵工作树提交进仓库。索引里本来没有已跟踪条目，所以不需要 `git rm -r --cached`；远端历史也没有需要清理的路径（见 PR #190 的核查）。
+`.worktrees/` 已经写进版本化的 `.gitignore`（#190 合入 `b85ed37f`）：本机 `git check-ignore -v .worktrees` → `.gitignore:8:.worktrees/`。
+
+它不再只依赖本地的 `.git/info/exclude`——后者在新克隆、换机器或文件被覆盖后就失效，一次 `git add -A` 会把几百棵工作树提交进仓库。`lib/worktree.mjs` 仍会往 `.git/info/exclude` 追加同名条目（本机那份还有一条 `.worktrees/`），现在只是冗余的历史遗留：版本化规则优先，`check-ignore` 报的是 `.gitignore`。
+
+索引里没有已跟踪条目（`git ls-files -- .worktrees` → 0），所以不需要 `git rm -r --cached`；远端历史也没有需要清理的路径（见 PR #190 的核查）。
 
 ## 主工作树
 
