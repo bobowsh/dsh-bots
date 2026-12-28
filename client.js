@@ -1,4 +1,4 @@
-﻿window.__ModuleLoader__.load({
+window.__ModuleLoader__.load({
   id: '@kadaliao/dsh-bots',
   factory(require) {
     const React = require('react');

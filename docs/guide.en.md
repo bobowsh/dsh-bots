@@ -286,7 +286,7 @@ up), and several messages (you ask, then add "include the UK in the Europe one",
   under **Waiting for you** keep the line, since it says what a bot asks or what went wrong. “1/3 done” and the notes
   about tasks that failed or got stuck stay too. This browser remembers the choice, and **Clear filters** does not change it.
 - **Order and dragging.** The first three columns show the latest change on top. To review, Done, dropped cards and
-  **Archived** show the last to finish first. Viewing a result, archiving a task or renaming a card keeps its finish time.
+  **Archived** go by card number. Viewing a result, archiving a task or renaming a card keeps the card where it is.
   Drag a card from **To do** to **In progress** to start it, or onto **Done** to mark it done (its tasks still under way
   are closed after you confirm).
 - **File a card yourself**: **New card** takes a title, a description, a project and who takes it. Given to the

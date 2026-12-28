@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import test, { afterEach } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -5436,6 +5436,20 @@ test('requests: the rail counts what waits for you; the board groups the person\
     click(v.tree, 'data-dsh-bots-needs-tasks');
     await v.rerender();
     assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-tasks']).length, 1);
+    v.hooks.runCleanups();
+  });
+});
+
+test('requests: a card whose PR awaits your 通过审核 (待审核) waits in 等你处理, not 已完成 (issue #125)', async () => {
+  const rows = [...NEEDS, { ...NEEDS[2], id: 'npending1', title: 'Ready for your review', pendingReview: true }];
+  await withTaskState({ state: { needRows: rows } }, async () => {
+    const v = await openView('data-dsh-bots-needs-entry');
+    const groups = Object.fromEntries(
+      findAll(v.tree, (n) => n.props['data-dsh-bots-need-group']).map((n) => [n.props['data-dsh-bots-need-group'], findAll(n, (x) => x.props['data-dsh-bots-need']).map((x) => x.props['data-dsh-bots-need'])]),
+    );
+    assert.ok(groups.needs.includes('npending1'), 'the 待审核 card is in 等你处理');
+    assert.equal(groups.done.includes('npending1'), false, 'not in 已完成');
+    assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-group'] === 'needs')[0].props['data-count'], 2, 'the column counts it too');
     v.hooks.runCleanups();
   });
 });
