@@ -55,6 +55,10 @@ shots-dir: FAIL — refusing a verify root inside the running install or a home 
 
 残留的代价很实在：下次同名任务重跑会读到上一轮的状态（登录态、草稿、旧缓存），测出来的结论不可信；磁盘也会被慢慢吃掉。
 
+### 分工先说清
+
+**删除逻辑归运维组**（`tools/sandbox/` 的 `new-sandbox.ps1 -Cleanup` 与「关进程 → 重试 → 报残留」的可靠删除流程，见 bobowsh/dsh-bots#207）。本文只规定**测试这一侧必须先做什么、报告里必须写什么**，不另写一套删法。
+
 ### 收尾顺序（照这个次序，不要跳）
 
 ```powershell
@@ -62,26 +66,24 @@ shots-dir: FAIL — refusing a verify root inside the running install or a home 
 #    逐项确认：隔离副本窗口、浏览器、被测程序（如 PowerPoint/资源管理器）、截图工具
 Get-Process | Where-Object { $_.MainWindowTitle -match '<本轮窗口标题关键字>' } | Select-Object Id,ProcessName,MainWindowTitle
 
-# ② 跑主目录守卫，留证据（退出码 0 才算干净）
+# ② 跑主目录守卫，留证据（退出码 0 才算干净；缺基线 exit 3 时按它的提示补拍）
 powershell -NoProfile -File E:\dsbot-work\tools\assert-no-home-writes.ps1 -Mode end -TaskId <任务ID>
 
-# ③ 删本任务的验证目录（截图 + 副本，一次删干净）
-node scripts/shots-dir.mjs <任务ID> --clean
-#   => removed: E:\tmp-verify\<任务ID>
+# ③ 删除交给运维组的收尾器（清只读 + 重试 + 列出残留），不要自己拼 Remove-Item
+powershell -NoProfile -File E:\dsbot-work\tools\new-sandbox.ps1 <任务ID> -Cleanup
 
-# ④ 沙箱目录整个删（含 home / appdata / temp，由运维组的沙箱规范定义）
-Remove-Item -LiteralPath 'E:\dsbot-work\sandbox\<任务ID>' -Recurse -Force
-
-# ⑤ 浏览器 profile：若这轮单独给过 userDataDir，一并删
-Remove-Item -LiteralPath '<本轮 userDataDir>' -Recurse -Force
+# ④ 收尾器管不到的、本轮自己起的目录，按它打印的残留清单逐个处理：
+#    - 验证目录（截图 + 副本）：<验证根>\<任务ID>（默认 E:\tmp-verify\<任务ID>）
+#    - 浏览器 profile：这轮单独给过的 userDataDir
+#    删之前先确认路径就是上面这两个，不要用变量拼路径
 ```
 
-- `node scripts/shots-dir.mjs <任务ID> --clean` 只删 `<验证根>\<任务ID>` 这一层，且拒绝 `D:\LinkBots`、home 等验证根；删不到就报 `already gone`，不会误删别的东西。
-- 第 ② 步必须在第 ③④ 步**之前**：守卫比的是主目录，与验证目录无关，但删目录前先留证据，出问题还能回看。
+- 第 ② 步必须在删除**之前**：守卫比的是主目录，与验证目录无关，但删目录前先留证据，出问题还能回看。
+- 浏览器 profile 被占用导致删不掉时，先确认进程真的退出了（不是最小化），再按 bobowsh/dsh-bots#207 的重试流程走；仍删不掉的要在报告里写明残留路径与原因。
 - 报告里固定附一行「**已关闭的窗口/进程清单**」，并声明无残留；有残留必须写明原因。
 
 ### 派单模板里必须带的三句
 
 > 1. 先跑 `E:\dsbot-work\tools\new-sandbox.ps1 <任务ID>`，在它给出的环境里跑测试（`. <沙箱>\env.ps1`），禁止写入 `D:\Users\bobowsh`、`E:\` 根、`D:\LinkBots`。
 > 2. 截图一律落到 `E:\tmp-verify\<任务ID>\shots`（`node scripts/shots-dir.mjs <任务ID>` 拿路径），不得落到运行实例工作区。
-> 3. 收尾按本文第 2 节：关窗口/进程 → 守卫 `-Mode end` → `shots-dir.mjs <任务ID> --clean` → 删沙箱目录与浏览器 profile；报告附「已关闭的窗口/进程清单」。
+> 3. 收尾按本文第 2 节：关窗口/进程 → 守卫 `-Mode end` → `new-sandbox.ps1 <任务ID> -Cleanup` → 清掉本轮验证目录与浏览器 profile；报告附「已关闭的窗口/进程清单」。

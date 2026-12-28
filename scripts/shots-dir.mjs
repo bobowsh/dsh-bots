@@ -8,12 +8,11 @@
 //
 // Usage:
 //   node scripts/shots-dir.mjs <task id>            create it if needed, print the path
-//   node scripts/shots-dir.mjs <task id> --clean    delete <verify root>\<task id> (shots and copies)
 //   node scripts/shots-dir.mjs <task id> --json     { ok, task, dir }
 //
 // The verify root comes from DSH_VERIFY_ROOT, so a sandbox or another machine can point it elsewhere.
 // A root inside the running install (D:\LinkBots) or the user's home is refused.
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -51,38 +50,11 @@ export function shotsDir(taskId, { root = process.env.DSH_VERIFY_ROOT || DEFAULT
   return dir;
 }
 
-/**
- * The task's whole verification directory: the shots and the copies a run made live together.
- * This is what `--clean` removes, and it refuses anything that is not exactly <root>\<task id>.
- */
-export function taskDir(taskId, { root = process.env.DSH_VERIFY_ROOT || DEFAULT_ROOT } = {}) {
-  return join(resolve(root), checkTaskId(taskId));
-}
-
-/** Remove a task's verification directory. Returns { dir, removed } (removed=false when absent). */
-export function cleanTask(taskId, { root = process.env.DSH_VERIFY_ROOT || DEFAULT_ROOT } = {}) {
-  const base = resolve(root);
-  if (!/^[A-Za-z]:\\/.test(base)) throw new Error(`verify root must be an absolute path: ${base}`);
-  if (!isOsTemp(base) && REFUSED.some((re) => re.test(base))) throw new Error(`refusing a verify root inside the running install or a home folder: ${base}`);
-  const dir = join(base, checkTaskId(taskId));
-  if (dir !== join(base, taskId.trim())) throw new Error(`refusing to remove something other than the task directory: ${dir}`);
-  const removed = existsSync(dir);
-  if (removed) rmSync(dir, { recursive: true, force: true });
-  return { dir, removed };
-}
-
 function main(argv) {
   const args = argv.slice(2);
   const json = args.includes('--json');
-  const clean = args.includes('--clean');
   const task = args.find((a) => !a.startsWith('--'));
   try {
-    if (clean) {
-      const { dir, removed } = cleanTask(task);
-      if (json) console.log(JSON.stringify({ ok: true, task, dir, removed }));
-      else console.log(`${removed ? 'removed' : 'already gone'}: ${dir}`);
-      return 0;
-    }
     const dir = shotsDir(task);
     if (json) console.log(JSON.stringify({ ok: true, task, dir }));
     else console.log(dir);
