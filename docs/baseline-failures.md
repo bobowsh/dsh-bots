@@ -7,9 +7,11 @@
 仓库里两个入口（`package.json` 的 `scripts`）：
 
 ```powershell
-npm test                                     # = node --test test/*.test.mjs（全量，单进程）
+npm test                                     # = node --test test/*.test.mjs（全量；每个测试文件一个独立进程，默认并发跑）
 npm run test:file -- test/memory.test.mjs    # 单个文件
 ```
+
+注意这条命令**不是一个进程跑全部用例**：Node 的 test runner 给每个测试文件起一个子进程，且默认并发（`--test-concurrency=1` 才是串行）。跨文件的 `globalThis` / 模块级状态因此**不共享**，但跨文件的时序会互相影响。
 
 `node --test test/` 这个目录形式自 Node 22 起已经不成立（Node 24 会把目录当模块解析，报 `Cannot find module`）；`test/*.test.mjs` 的 glob 由 Node 自己展开，PowerShell / cmd / bash 同一条命令都成立。
 
@@ -38,11 +40,13 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 | commit | 口径 | 结果 |
 | --- | --- | --- |
-| `b78a205` | `npm test`（单进程全量） | tests 1214 · pass 1187 · **fail 26** |
-| `b78a205` | `node scripts/test-baseline.mjs`（逐文件，每文件一个进程） | tests 1213 · pass 1186 · **fail 27** |
+| `b78a205` | `npm test`（全量，TAP 口径：`tests` 含 `skipped`） | tests 1214 · pass 1187 · **fail 26** · skipped 1 |
+| `b78a205` | `node scripts/test-baseline.mjs`（逐文件进程，`tests` = pass + fail，不计 `skipped`） | tests 1213 · pass 1186 · **fail 27** |
 | `21515b0` | `node scripts/test-baseline.mjs`（逐文件） | tests 1243 · pass 1217 · **fail 26** |
 
-两种口径会差 1 条，但**不是每次都差**，而且差的这一条跟跑法无关：`test/memory.test.mjs` 的 `squad storage round-trips alongside legacy bot, global and project notes with colliding ids` 是**已知 flaky**——`lib/memory.mjs:462-469` 的缓存键是 `mtimeMs * 1e6 + size`（`:465`），同一毫秒内把文件换成**另一段同长度**的文本时键不变，于是读到旧值；单跑 `node --test test/memory.test.mjs` 本机复跑 20 次红 3 次，与单进程 / 逐文件无关。所以**判回归要比「失败用例名集合」，不要比数字**；`21515b0` 的 26 条与 `b78a205` 的集合用 `--compare` 比是 `added 0`。见到这一条单条出现时先当 flaky 处理（重跑或看 #239），别判成回归。
+**两列 `tests` 恒差 1 条，那是统计口径，不是跑法**：`scripts/test-baseline.mjs` 的 `tests` 列等于 pass + fail，而 `npm test`（Node 自带 runner，spec 汇总行 / TAP 的 `# tests`）的 `tests` 含 `skipped`（本仓库恒有 1 条 skipped）。同树实测（2026-12-29，`ff9d7e4` 的代码，`npm test` 与脚本各跑一次）：`npm test` = `tests 1244 / pass 1217 / fail 26 / skipped 1`，脚本 = `1243 / 1217 / 26`——差的这 1 条就是 skipped。要比就比「文件 + 用例名」的集合，别比 `tests` 总数；`21515b0` 的 26 条与 `b78a205` 的集合用 `--compare` 比是 `added 0`。
+
+**`fail` 之间可能差 1 条**，那一条才是 flaky：`test/memory.test.mjs` 的 `squad storage round-trips alongside legacy bot, global and project notes with colliding ids` 是**已知 flaky**——`lib/memory.mjs:462-469` 的缓存键是 `mtimeMs * 1e6 + size`（`:465`）：`mtimeMs * 1e6` 约 1.8e18，早已超过 `Number.MAX_SAFE_INTEGER`（2^53），`size` 在浮点加法里被整个吞掉，所以**同一毫秒内的任何改写**（不必等长，更长的文本也一样）键都不变，读到旧值。单跑 `node --test test/memory.test.mjs` 本机复跑 20 次红 3 次；单次采样复现不出很正常，要写红率得多次采样（机理本身由确定性探针证实）。它的红率**随加载/时序变**，因此不是「跟跑法完全无关」：`npm test` 默认并发跑（多个文件子进程同时读写临时目录）与 `--test-concurrency=1` 串行跑的时机分布不同，红不红会跟着变；但同一个文件内的用例始终在同一个进程里，跨文件 `globalThis` 不共享。见 #239，修复在 **PR #240**（两者均未合并，main 上 `lib/memory.mjs:465` 仍是旧判据）。见到这一条单条出现时先当 flaky 处理（重跑或看 #239），别判成回归。
 
 > **表里的行号按 base commit `fbecda0` 记**。main 会继续前进（截稿时已到 `b78a205`，`test/host.test.mjs` 的同一批用例行号已经偏移，例如原来的 `:1072` 现在在 `:1102`）。核对时请**按用例名检索**，行号只当定位参考。
 
@@ -117,9 +121,9 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | needs: the router names a request once … | `test/routing-host.test.mjs:2958` → `:3008` | 期望 `Add a column for annual plans`，实际 `欧洲那份加上英国`（取到了别处的补充说明） |
 | task page: a message to a task for a request … | `test/routing-host.test.mjs:4054` → `:4072` | 期望 `Check Safari too`，实际 `Fix the login bug` |
 | a project task runs isolated in a git worktree … | `test/tickets-host.test.mjs:1063` → `:1099` | 期望 `task/tcr5v0hq4`，实际 `feat/38-isolated-task`（拿到的分支名不属于本例） |
-| squad storage round-trips alongside legacy bot … | `test/memory.test.mjs` | **已知 flaky，与跑法无关**：同毫秒内写入同长度内容时 `lib/memory.mjs:465` 的缓存键（`mtimeMs * 1e6 + size`）不变，读到旧值（#239） |
+| squad storage round-trips alongside legacy bot … | `test/memory.test.mjs` | **已知 flaky，红率随加载/并发变**：同一毫秒内的任何改写（不必等长——`size` 被浮点吞掉）都让 `lib/memory.mjs:465` 的缓存键（`mtimeMs * 1e6 + size`）不变，读到旧值（#239，修复在 PR #240） |
 
-前 4 条都表现为「取到了另一个用例的数据」，怀疑是同一进程内的模块级状态未被用例间清理（时序/顺序敏感），**没验证**，不要当成平台差异随手关掉；第 5 条不同——它是上面说的同毫秒同长度缓存竞态（#239），不是「共享状态替它兜住了」。
+前 4 条都表现为「取到了另一个用例的数据」，怀疑是同一进程内的模块级状态未被用例间清理（时序/顺序敏感），**没验证**，不要当成平台差异随手关掉；第 5 条不同——它是上面说的同毫秒缓存竞态（#239，修复在 PR #240），不是「共享状态替它兜住了」。
 
 > 表里的 task id、时间戳、消息原文（如 `tvso6t9ra`、`2026-12-28T15:55:41.390Z`、`欧洲那份加上英国`）**每次跑都不一样**，别拿它们去 grep；判据是「实际值看起来属于另一个用例」这个形状。
 
