@@ -4237,8 +4237,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /**
      * Decide when the person has finished talking (DBOTS-146). The caller owns sampling: one `push` per
      * level read, each carrying the reading's time, and no timer lives in here. Returns 'hint' one second
-     * before the end, 'resume' when speech starts again after that hint, and 'fire' once — the host still
-     * stops the recording itself.
+     * before the end, 'resume' when speech starts again after that hint, and then once: 'fire' when there
+     * are words worth sending, or 'stop' when the duration cap ended a recording that never held speech —
+     * the host still stops the recording itself, and only 'fire' makes its transcript a message.
      */
     function createVoiceEndpointer(options = {}) {
       const cfg = { ...VOICE_ENDPOINT, ...options };
