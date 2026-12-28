@@ -1238,6 +1238,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 .dshb-dfile-act{position:relative;display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:none;border-radius:7px;background:transparent;color:${C.muted};cursor:pointer;flex:none}
 .dshb-dfile-act:hover:not(:disabled){background:${C.hover};color:${C.primary}}
 .dshb-dfile-act:disabled{opacity:.4;cursor:default}
+.dshb-dfile-split{position:relative;display:inline-flex;align-items:center;gap:0;flex:none}
+.dshb-dfile-split .dshb-dfile-act+.dshb-dfile-act{width:20px}
+.dshb-dfile-split img{border-radius:3px;object-fit:contain}
 .dshb-filepick{display:flex;flex-direction:column;gap:4px;margin:2px 2px 6px;padding:6px;border-radius:9px;border:1px solid ${C.border1};background:${C.layer2}}
 .dshb-filepick-list{display:flex;flex-direction:column;max-height:200px;overflow:auto}
 .dshb-filepick-row{display:flex;align-items:baseline;gap:8px;min-width:0;padding:4px 6px;border:none;border-radius:6px;background:transparent;color:${C.primary};font:inherit;font-size:12px;text-align:left;cursor:pointer;flex:none}
@@ -1422,8 +1425,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      */
     const DragStrip = () => h('div', { 'data-dsh-bots-drag-strip': true, 'data-window-drag': true, 'aria-hidden': true, style: { flex: 'none', height: 18, marginBottom: -18, pointerEvents: 'none' } });
 
-    /** A small popover menu anchored at its parent's corner. */
-    function Menu({ items, onClose, align = 'right' }) {
+    /** A small popover menu anchored at its parent's corner, above it when told to (`dropUp`). */
+    function Menu({ items, onClose, align = 'right', dropUp = false }) {
       const ref = useRef(null);
       useEffect(() => {
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined;
@@ -1447,7 +1450,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           role: 'menu',
           'data-window-drag-exclude': true,
           className: 'dshb-fade',
-          style: { position: 'absolute', top: 'calc(100% + 6px)', [align]: 0, zIndex: 20, minWidth: 180, padding: 4, borderRadius: 10, background: C.layer3, border: `1px solid ${C.border}`, boxShadow: '0 10px 30px rgba(0,0,0,.28)' },
+          style: { position: 'absolute', ...(dropUp ? { bottom: 'calc(100% + 6px)' } : { top: 'calc(100% + 6px)' }), [align]: 0, zIndex: 20, minWidth: 180, padding: 4, borderRadius: 10, background: C.layer3, border: `1px solid ${C.border}`, boxShadow: '0 10px 30px rgba(0,0,0,.28)' },
         },
         items.map((it) =>
           h(
@@ -9046,9 +9049,44 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           return v && typeof v === 'object' ? v : null;
         }));
     /**
-     * The files a bot handed over with its words (`present`), a card each: a click previews it in
-     * Bots (in Harness on older hosts); the buttons open it in its own app on this
-     * computer (when Harness can) and download it. Each is reached by where Harness recorded it.
+     * The applications this computer registered for one delivered file: Harness's own answer over its
+     * authenticated route (`GET api/present.open`), listing what the Shell would offer for that file's
+     * type — Word, PowerPoint, the archive tool — each with its 32px icon, and which one is the default.
+     * @returns the list, or null when the Host could not answer.
+     */
+    const deliveredApplications = (coords, signal) =>
+      fetch(`api/present.open?${coords}`, { cache: 'no-store', credentials: 'same-origin', signal })
+        .then((r) => (r && r.ok ? r.json() : null))
+        .then((v) => (Array.isArray(v) ? v.filter((a) => a && typeof a.id === 'string' && typeof a.name === 'string') : null))
+        .catch(() => null);
+    /** What a card says in place of the file's description while one of its native actions settles. */
+    const DELIVERED_STATE = {
+      opening: 'deliveredOpening',
+      revealing: 'deliveredRevealing',
+      openFailed: 'deliveredOpenFailed',
+      revealFailed: 'deliveredRevealFailed',
+      nativeUnavailable: 'deliveredNativeUnavailable',
+      saveFailed: 'deliveredSaveFailed',
+    };
+    /**
+     * An application's own icon, or the native-open glyph when it brought none or it cannot be drawn
+     * (Harness's `ApplicationIcon` falls back the same way).
+     */
+    function DeliveredAppIcon({ app, size = 14 }) {
+      const [failed, setFailed] = useState(false);
+      const source = app && typeof app.icon === 'string' ? app.icon : '';
+      if (!source || failed) return Icon.open(size);
+      return h('img', {
+        src: source, width: size, height: size, alt: '', draggable: false,
+        style: { width: size, height: size }, onError: () => setFailed(true),
+      });
+    }
+    /**
+     * The files a bot handed over with its words (`present`), a card each. Its actions are Harness's own
+     * file actions: a split button that opens the file in the application this computer registered for
+     * it, a menu of every registered application, and `Show file location` last — the same ones, in the
+     * same order and words, as Harness's delivered-file card. A click still previews it in Bots, and
+     * `Download` copies it over. Each file is reached by where Harness recorded it, never by its path.
      */
     function DeliveredFiles({ t, files, align, onPreview }) {
       const list = (Array.isArray(files) ? files : []).filter(isDelivery);
@@ -9056,8 +9094,24 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return h('div', { className: 'dshb-dfiles', 'data-dsh-bots-delivered': list.length, style: align ? { justifyContent: align } : undefined }, list.map((f) => h(DeliveredCard, { key: `${f.sessionId}:${f.seq}:${f.index}`, t, f, onPreview })));
     }
     function DeliveredCard({ t, f, onPreview }) {
+      const coords = new URLSearchParams({ sessionId: f.sessionId, seq: String(f.seq), index: String(f.index) }).toString();
       const [state, setState] = useState(f.missing ? 'gone' : '');
       const [host, setHost] = useState(null);
+      // The applications this file's type is registered to: null until the Host answers, [] when it names none.
+      const [apps, setApps] = useState(null);
+      const [appsFailed, setAppsFailed] = useState(false);
+      const [menu, setMenu] = useState(false);
+      // The card's own box, to turn its menu upwards when it sits at the bottom of the scrolling column.
+      const box = useRef(null);
+      const [dropUp, setDropUp] = useState(false);
+      // One native gesture at a time, as Harness's control holds: a second click while one runs is dropped.
+      const inFlight = useRef(false);
+      const alive = useRef(true);
+      const reading = useRef(null);
+      useEffect(() => () => {
+        alive.current = false;
+        reading.current?.abort();
+      }, []);
       useEffect(() => {
         let live = true;
         void deliveredHostInfo().then((v) => {
@@ -9073,21 +9127,69 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const name = str(f.name) || baseName(f.path);
       const gone = state === 'gone';
       const canOpen = !gone && host?.available === true;
+      const busy = state === 'opening' || state === 'revealing';
       const canPreview = !gone && (onPreview || hostEnv?.canPreview?.());
       const previewHint = onPreview ? 'previewHere' : 'deliveredPreview';
-      const coords = new URLSearchParams({ sessionId: f.sessionId, seq: String(f.seq), index: String(f.index) }).toString();
       const download = `${R}delivered/${encodeURIComponent(f.sessionId)}/${f.seq}/${f.index}`;
+      /** Ask the Host which applications this file's type is registered to; again when the menu opens, as Harness does. */
+      const readApps = () => {
+        if (!canOpen) return;
+        reading.current?.abort();
+        const controller = new AbortController();
+        reading.current = controller;
+        void deliveredApplications(coords, controller.signal).then((next) => {
+          if (!alive.current) return;
+          setApps(next ?? []);
+          setAppsFailed(next === null);
+        });
+      };
+      useEffect(() => {
+        setApps(null);
+        readApps();
+      }, [canOpen, coords]);
       // A failure says so on the card for a moment; a file that is gone stays so.
       const fail = (next) => {
         setState(next);
         if (next !== 'gone') setTimeout(() => setState((s) => (s === next ? '' : s)), 4000);
       };
-      const open = () => {
-        if (state === 'opening') return;
-        setState('opening');
-        fetch(`api/present.open?${coords}`, { method: 'POST', cache: 'no-store', credentials: 'same-origin' })
-          .then((r) => (r && r.ok ? setState((s) => (s === 'opening' ? '' : s)) : fail(r?.status === 404 ? 'gone' : 'openFailed')))
-          .catch(() => fail('openFailed'));
+      /**
+       * Run one native file action on the Host, by the coordinates it recorded — never by a path:
+       * no suffix opens the OS default application, `&application=` a named one, `&action=reveal` the
+       * file manager. A Host that has no desktop path for the file answers 422 (as Harness's own card
+       * reports it), a file that is gone 404.
+       */
+      const act = (suffix, phase) => {
+        if (busy || inFlight.current) return;
+        inFlight.current = true;
+        setState(phase);
+        const failed = phase === 'revealing' ? 'revealFailed' : 'openFailed';
+        fetch(`api/present.open?${coords}${suffix}`, { method: 'POST', cache: 'no-store', credentials: 'same-origin' })
+          .then((r) => {
+            if (r && r.ok) return setState((s) => (s === phase ? '' : s));
+            fail(r?.status === 404 ? 'gone' : r?.status === 422 ? 'nativeUnavailable' : failed);
+          })
+          .catch(() => fail(failed))
+          .finally(() => {
+            inFlight.current = false;
+          });
+      };
+      const list = Array.isArray(apps) ? apps : null;
+      // Until the Host names this file's applications the split button waits, as Harness's does.
+      const loading = canOpen && list === null && !appsFailed;
+      // Harness picks the OS-marked default, else the first application the Shell offers.
+      const preferred = list === null ? undefined : list.find((a) => a.default === true) ?? list[0];
+      const defaultId = list === null ? undefined : list.find((a) => a.default === true)?.id;
+      const open = () =>
+        // With no default marker the button names the Host's first entry: ask for it by id, as Harness
+        // does, instead of letting the OS resolve the association a second time.
+        act(preferred === undefined || preferred.id === defaultId ? '' : `&application=${encodeURIComponent(preferred.id)}`, 'opening');
+      const openWith = (app) => act(`&application=${encodeURIComponent(app.id)}`, 'opening');
+      const reveal = () => act('&action=reveal', 'revealing');
+      const primary = () => {
+        if (busy) return;
+        if (preferred !== undefined) return open();
+        // No application registered for this type: the button is `Show file location`, Harness's own fallback.
+        reveal();
       };
       const save = () =>
         fetch(download, { method: 'HEAD', cache: 'no-store', credentials: 'same-origin' })
@@ -9111,13 +9213,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       };
       const sub = gone
         ? t('deliveredGone')
-        : state === 'opening'
-          ? t('deliveredOpening')
-          : state === 'openFailed'
-            ? t('deliveredOpenFailed')
-            : state === 'saveFailed'
-              ? t('deliveredSaveFailed')
-              : str(f.description).trim() || t(canPreview ? previewHint : canOpen ? 'deliveredOpenHint' : 'deliveredSaveHint');
+        : DELIVERED_STATE[state]
+          ? t(DELIVERED_STATE[state])
+          : str(f.description).trim() || t(canPreview ? previewHint : canOpen ? 'deliveredOpenHint' : 'deliveredSaveHint');
+      const errorState = gone || state === 'openFailed' || state === 'revealFailed' || state === 'nativeUnavailable' || state === 'saveFailed';
       const action = (attr, title, icon, onClick, disabled) =>
         h(
           'button',
@@ -9135,18 +9234,60 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           },
           icon,
         );
+      const primaryTitle = preferred !== undefined
+        ? t('deliveredOpenApp', { app: preferred.name })
+        : list === null && !appsFailed ? t('deliveredOpen') : t('deliveredReveal');
+      const menuItems = [
+        ...(list ?? []).map((app) => ({
+          id: `app:${app.id}`,
+          label: app.id === preferred?.id ? t('deliveredAppDefault', { app: app.name }) : app.name,
+          icon: h(DeliveredAppIcon, { app }),
+          run: () => openWith(app),
+        })),
+        ...(appsFailed ? [{ id: 'appsError', label: t('deliveredAppsError'), icon: Icon.alert(14), disabled: true }] : []),
+        // Reveal stays last, as Harness's menu has it; with no application registered it is the default.
+        {
+          id: 'reveal',
+          label: list !== null && list.length ? t('deliveredReveal') : t('deliveredAppDefault', { app: t('deliveredReveal') }),
+          icon: Icon.folder(14),
+          run: reveal,
+        },
+      ];
       return h(
         'div',
-        { className: 'dshb-dfile', 'data-dsh-bots-delivered-file': name, 'data-missing': gone || undefined, title: `${f.path}${canPreview ? `\n${t(previewHint)}` : ''}` },
+        { ref: box, className: 'dshb-dfile', 'data-dsh-bots-delivered-file': name, 'data-missing': gone || undefined, title: `${f.path}${canPreview ? `\n${t(previewHint)}` : ''}` },
         h('button', { type: 'button', className: 'dshb-dfile-main', 'data-dsh-bots-delivered-preview': name, 'aria-label': `${t(canPreview ? previewHint : canOpen ? 'deliveredOpen' : 'deliveredSave')}: ${name}`, disabled: gone, onClick: main }),
         h('span', { style: { display: 'inline-flex', flex: 'none', color: gone ? C.faint : C.muted, pointerEvents: 'none' } }, Icon.file(20)),
         h(
           'div',
           { className: 'dshb-dfile-body' },
           h('span', { className: 'dshb-dfile-name', style: gone ? { color: C.faint } : undefined }, name),
-          h('span', { className: 'dshb-dfile-sub', 'data-error': gone || state === 'openFailed' || state === 'saveFailed' || undefined, role: state ? 'status' : undefined }, sub),
+          h('span', { className: 'dshb-dfile-sub', 'data-error': errorState || undefined, role: state ? 'status' : undefined }, sub),
         ),
-        canOpen ? action('data-dsh-bots-delivered-open', t('deliveredOpen'), Icon.open(15), open, state === 'opening') : null,
+        canOpen
+          ? h(
+              'div',
+              { className: 'dshb-dfile-split' },
+              action('data-dsh-bots-delivered-open', primaryTitle, preferred !== undefined ? h(DeliveredAppIcon, { app: preferred, size: 15 }) : loading ? Icon.open(15) : Icon.folder(15), primary, busy || loading),
+              action(
+                'data-dsh-bots-delivered-apps',
+                t('deliveredAppsMore'),
+                Icon.chevron(12),
+                () => {
+                  if (!menu) {
+                    readApps();
+                    // The card sits at the end of a scrolling column: turn the menu upwards when what is
+                    // below it could not hold it.
+                    const rect = box.current?.getBoundingClientRect?.();
+                    if (rect) setDropUp(rect.bottom + 220 > (globalThis.innerHeight || 0));
+                  }
+                  setMenu((openMenu) => !openMenu);
+                },
+                busy || loading,
+              ),
+              menu ? h(Menu, { items: menuItems, onClose: () => setMenu(false), dropUp }) : null,
+            )
+          : null,
         action('data-dsh-bots-delivered-save', t('deliveredSave'), Icon.download(15), () => void save(), gone),
       );
     }
@@ -16740,14 +16881,23 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         previewTooLarge: 'This file is too large to preview here.',
         previewFailed: 'Could not read this file for preview.',
         deliveredPreview: 'Preview in Harness',
-        deliveredOpen: 'Open in its app',
+        deliveredOpen: 'Open',
         deliveredOpenHint: 'Click to open it on this computer',
         deliveredSave: 'Download',
         deliveredSaveHint: 'Click to download',
         deliveredOpening: 'Opening…',
-        deliveredOpenFailed: 'Could not open it',
+        deliveredRevealing: 'Showing in file manager…',
+        deliveredOpenFailed: 'Could not open. Click to retry.',
+        deliveredRevealFailed: 'Could not show in file manager. Try again.',
+        deliveredNativeUnavailable: 'This file has no available Host path. Preview it in the sidebar.',
         deliveredSaveFailed: 'Could not download it',
         deliveredGone: 'No longer there: moved or deleted',
+        // Harness's own open-in-app words, so a delivered file reads exactly as it does in the native chat.
+        deliveredOpenApp: 'Open in {app}',
+        deliveredAppDefault: '{app} (default)',
+        deliveredAppsMore: 'More ways to open',
+        deliveredAppsError: 'Could not load applications',
+        deliveredReveal: 'Show file location',
         turnFailed: 'Failed',
         // tasks
         tasks: 'Tasks',
@@ -18377,14 +18527,23 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         previewTooLarge: '文件太大，无法在对话旁预览。',
         previewFailed: '无法读取文件进行预览。',
         deliveredPreview: '在 Harness 中预览',
-        deliveredOpen: '用默认应用打开',
+        deliveredOpen: '打开',
         deliveredOpenHint: '点击用默认应用打开',
         deliveredSave: '下载',
         deliveredSaveHint: '点击下载',
         deliveredOpening: '正在打开…',
-        deliveredOpenFailed: '打不开这个文件',
+        deliveredRevealing: '正在文件管理器中显示…',
+        deliveredOpenFailed: '打开失败，点击重试',
+        deliveredRevealFailed: '无法在文件管理器中显示，请重试',
+        deliveredNativeUnavailable: '此文件没有可用的主机路径，请在侧边栏预览',
         deliveredSaveFailed: '下载失败',
         deliveredGone: '文件已不在原处（被移动或删除）',
+        // 与原生 open-in-app 词典逐字一致：交付文件在 Bots 里的用词和原生聊天里一样。
+        deliveredOpenApp: '用 {app} 打开',
+        deliveredAppDefault: '{app}（默认）',
+        deliveredAppsMore: '更多打开方式',
+        deliveredAppsError: '无法获取应用列表',
+        deliveredReveal: '显示文件位置',
         turnFailed: '失败',
         // tasks
         tasks: '任务',
