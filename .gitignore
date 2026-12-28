@@ -4,3 +4,6 @@ node_modules/
 
 tmp/
 
+# 机器人任务在仓库内建的临时 worktree（DSH bots 工作区），不纳入版本库
+.worktrees/
+
