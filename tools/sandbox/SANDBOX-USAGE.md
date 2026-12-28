@@ -22,6 +22,15 @@
 **禁止**在 `E:\` 根、`D:\Users\bobowsh`、`D:\LinkBots` / `D:\LinkBot`、任何仓库目录里建临时内容。
 `new-sandbox.ps1` 与 `cleanup-sandbox.ps1` 都硬拒这些路径（exit 1 / exit 2，一个目录都不建/不删）。
 
+**`-Root` 只能指到 `E:\dsbot-work\sandbox` 或它下面的目录**（DBOTS-147 复审收口）：
+`-Root 'E:\'`、`-Root 'D:\Users'`、`-Root 'E:\dsbot-work\dsh-bots'`（仓库里）一律拒绝，
+一个目录都不建/不删。这条同时决定 `cleanup-sandbox.ps1` 能删哪里——能不能删和能不能建用的是同一条规则、
+同一个 helper（`tools/sandbox/sandbox-common.ps1`）。
+
+基线放在 **`<Root>\_guard\`**（默认就是 `E:\dsbot-work\sandbox\_guard\`），文件名按**规范化后的**任务 ID：
+`<id>.home-baseline.json`，所以 `<id>-rerun2` 与 `<id>` 共用同一份；`new-sandbox.ps1` 把当前 `-Root`
+用 `-BaselineDir` 传给守卫，非默认 `-Root` 也找得到、删得掉。
+
 ## 2. 一次完整流程（四个动作）
 
 ```powershell
@@ -51,7 +60,14 @@ powershell -NoProfile -File E:\dsbot-work\tools\cleanup-sandbox.ps1 -TaskId <任
 | --- | --- | --- |
 | `0` | 守卫在**这次比对窗口内**没有发现主目录变化 | 「守卫 exit 0（= 快照窗口内无写入，不等于全程没写）」 |
 | `1` | 发现差异，已逐条列出 | 「守卫 exit 1 + 差异清单」（必须贴清单，不许只写「有差异」） |
-| `2` | 用法/IO 问题：基线缺失、home root 不存在、路径不收 | 「守卫未生效（exit 2）→ 本次**不能**判为无写入」 |
+| `2` | 用法/IO 问题：home root 不存在、路径不收、`-Deep` 超时间预算没走完 | 「守卫未生效（exit 2）→ 本次**不能**判为无写入」 |
+| `3` | **没有基线**：这次运行压根没有可比对的证据（`-Mode begin` 没跑过 / ID 或 `-BaselineDir` 不一致） | 「守卫未生效（exit 3，无基线）→ 本次**不能**判为无写入」 |
+
+`exit 3` 不会只丢一个裸错误码：它会打印期望的基线路径、**两条恢复命令**
+（`new-sandbox.ps1 <ID>` / `assert-no-home-writes.ps1 -Mode begin -TaskId <ID>`）、
+`_guard` 下**既有基线里最新的 5 个**（带 UTC 时间），并在没有以该 ID 开头的基线时明确写
+「任务 `<ID>` 从没跑过 `-Mode begin`」。看到 exit 3 就照那两条命令补拍基线再跑测试，
+**不许**把「没基线」写成「无写入」。
 
 ### 3.2 「exit 0」到底证明了什么
 
@@ -89,7 +105,9 @@ powershell -NoProfile -File E:\dsbot-work\tools\cleanup-sandbox.ps1 -TaskId <任
 * `-DeepTimeBudgetSec`：递归的时间预算（默认 60s；`new-sandbox.ps1` 传 300s）。**超预算一律 exit 2**
   （「无法判定」），并列出没走完的子树；截断时**抑制 REMOVED 类差异**（没走到 ≠ 文件消失），ADDED / 变更照常报；
 * 基线 schema 升为 `dsh-sandbox-home-guard/2`；`-Deep` 的大条目表单独存成 `<基线>.deep.json` 旁边那个文件，
-  `cleanup-sandbox.ps1` 会连它一起删。旧 `/1` 基线带 `-Deep` 跑会明确要求重拍（exit 2）。
+  `cleanup-sandbox.ps1` 会连它一起删。旧 `/1` 基线带 `-Deep` 跑会明确要求重拍（exit 2）；
+* 基线存放目录由 `-BaselineDir` 决定（默认 `<沙箱根>\_guard`，`new-sandbox.ps1` 自动传当前 `-Root`）；
+  `-Mode end` 找不到基线是 **exit 3**（不是 exit 2），并给出补拍命令。
 
 ### 4.2 排除清单与理由（`-Deep` 默认排除，`-DeepInclude` 可加回）
 
@@ -142,6 +160,10 @@ powershell -NoProfile -File E:\dsbot-work\tools\cleanup-sandbox.ps1 -TaskId <任
 （按路径判，不按镜像名，也不会碰只把路径写在命令行里的宿主进程）→ 清属性 + 长路径 `\\?\` 重试 5 次 →
 还有残留就报清单，并用 **Restart Manager** 点名是哪个 pid / 什么程序锁着（只报不杀）。
 
+**基线最后删**：只有沙箱目录确认删干净之后才删 `<id>.home-baseline.json`（含 `.deep.json`）。
+删不掉、留了残留时基线**保留**，输出里会打 `[KEEP] baseline NOT removed`——证据必须活得比目录久，
+否则下次 `-Mode end` 会变成「这个任务从没测过」（exit 3）。
+
 已知删不干净的三种情形：
 
 1. **浏览器 / Electron profile 锁**：测试起的 Chromium 或 `openExternal` 拉起的程序仍在跑；
@@ -153,8 +175,9 @@ powershell -NoProfile -File E:\dsbot-work\tools\cleanup-sandbox.ps1 -TaskId <任
 ## 7. 脚本清单
 
 * `tools\sandbox\new-sandbox.ps1` — 建沙箱、拍基线、武装写拦截、探测隔离真相
-* `tools\sandbox\assert-no-home-writes.ps1` — 主目录快照/比对（exit 0/1/2）
+* `tools\sandbox\assert-no-home-writes.ps1` — 主目录快照/比对（exit 0/1/2/3）
 * `tools\sandbox\cleanup-sandbox.ps1` — 收尾删除：关进程→重试→残留与锁报告
+* `tools\sandbox\sandbox-common.ps1` — 三个脚本共用的常量与 helper（`-Root` 白名单、TaskId 规范化、基线目录）
 * `tools\sandbox\sandbox-home-guard.cjs` — Node 写拦截（`NODE_OPTIONS=--require`）
 * `tools\sandbox\selftest-sandbox.ps1`、`tools\sandbox\selftest-home-guard.cjs` — 自测
 * `tools\sandbox\proto-acl-guard.ps1` — ACL 方案原型（否决，留证据）
