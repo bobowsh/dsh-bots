@@ -110,6 +110,7 @@
   "needMessageToTask": "Sent to {name}’s task.",
   "needMessageToBot": "Sent to {name}.",
   "taskMessageHintCard": "{name} reads it in the task’s own conversation; it is also kept in the Product Manager’s chat · Enter to send",
+  "voiceSendingHint": "Sending soon",
   "backToHarness": "Back to Harness",
   "setPanel": "Panel",
   "setFoldSidebar": "Fold the Harness sidebar while Bots is open",

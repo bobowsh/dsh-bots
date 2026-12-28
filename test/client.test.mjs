@@ -7267,10 +7267,15 @@ const threadSummaries = () => ({
  * `&topic=` a thread (its root and replies); POST /send answers with the Host's copy (queued), and
  * POST /threads/seen marks the thread read. `send` overrides the answer to /send.
  */
-async function threadsChat({ items = mainItems(), replies = { pbeijing1: beijingReplies() }, threads = threadSummaries(), send, services, state } = {}) {
+async function threadsChat({ items = mainItems(), replies = { pbeijing1: beijingReplies() }, threads = threadSummaries(), send, services, state, voice } = {}) {
   const { exports, hooks } = await loadClient();
   const { ctx, seen } = fakeContext({ services });
   exports.apply(ctx);
+  // DBOTS-146: a host voice entry in the composer, registering after the panel so the live slot shows it.
+  if (voice) {
+    ctx.slots.entriesOfSlot = (key) => (key === 'conversation.input.activity' ? [voice] : []);
+    ctx.slots.subscribe = () => () => {};
+  }
   const posts = mockFetch();
   const base = globalThis.fetch;
   const gets = [];
@@ -12532,5 +12537,417 @@ test('the preview pane is first shown at its remembered width, and so is that of
   await v.rerender(1);
   assert.equal(width(), undefined);
   v.hooks.runCleanups();
+});
+
+// --- Voice auto-stop and auto-send (DBOTS-146 / issue #194) ------------------------------------------
+
+/** A stand-in for one host capture row: its two buttons record clicks and its attributes stay readable. */
+function fakeVoiceRow({ buttons = 2 } = {}) {
+  const row = {
+    clicks: [],
+    attributes: new Map(),
+    setAttribute(name, value) { row.attributes.set(name, String(value)); },
+    removeAttribute(name) { row.attributes.delete(name); },
+    querySelectorAll(selector) {
+      if (selector !== 'button') return [];
+      const cancel = { click: () => row.clicks.push('cancel') };
+      const stop = { click: () => row.clicks.push('stop') };
+      return buttons >= 2 ? [cancel, stop] : [cancel];
+    },
+  };
+  return row;
+}
+
+/** The element the panel searches for its capture row inside, holding one row (or none). */
+function fakeVoiceScope(row) {
+  return { querySelector: (selector) => (row && selector === '[data-voice-activity="recording"]' ? row : null) };
+}
+
+/** A recording the test drives itself: it reports whatever level `state.level` holds, `stop` only records. */
+function fakeVoiceRecording(level = 0.0005) {
+  const state = { at: 0, level, stops: [], started: 0, disposed: 0 };
+  return {
+    state,
+    start: async () => { state.started += 1; },
+    amplitude: () => { state.at += 1; return state.level; },
+    stop: async (max) => { state.stops.push(max); return new Uint8Array(0); },
+    dispose: async () => { state.disposed += 1; },
+  };
+}
+
+/** A controllable `Date.now`, so a 2.5 s silence costs no seconds of test time. */
+function fakeVoiceClock(t, start = 1_700_000_000_000) {
+  const box = { now: start };
+  const real = Date.now;
+  Date.now = () => box.now;
+  t.after(() => { Date.now = real; });
+  return box;
+}
+
+/** Levels as the capture chain reports them: speech sits near −30 dBFS, silence and room noise far below. */
+const VOICE_SPEECH = 0.03; // ≈ −30.5 dBFS
+const VOICE_SILENCE = 0.0005; // ≈ −66 dBFS
+const VOICE_NOISE = 0.0014; // ≈ −57 dBFS, the noisiest measured room
+
+/** Mount the panel with a voice entry whose recording the test feeds by hand. `row: null` means no capture row. */
+async function mountVoiceDrive({ row } = {}) {
+  const recording = fakeVoiceRecording();
+  const audio = row === undefined ? fakeVoiceRow() : row;
+  const voice = makeVoiceEntry({
+    inject: () => ({ createRecording: () => recording, hooks: { speechReadiness: voice.store } }),
+  });
+  const m = await mountVoicePanel({ initialEntries: [voice.entry] });
+  const scope = findAll(m.current, (n) => n.props['data-dsh-bots-voice-scope'])[0];
+  assert.ok(scope, 'the panel renders a scope around the host voice control');
+  scope.props.ref.current = fakeVoiceScope(audio);
+  return { m, voice, recording, row: audio };
+}
+
+/**
+ * Create and start the recording the host would make, and hand back the wrapper plus `hold`: that reads one
+ * level `times` times, each read `step` ms after the last one (the cadence of the host's own waveform).
+ */
+async function startVoiceDrive(drive, clock) {
+  const proxy = drive.voice.captured.props.createRecording();
+  await proxy.start();
+  return {
+    proxy,
+    hold(level, times, step = 66) {
+      drive.recording.state.level = level;
+      for (let i = 0; i < times; i += 1) {
+        clock.now += step;
+        proxy.amplitude();
+      }
+    },
+  };
+}
+
+test('voice auto-stop DBOTS-146: 2.5 s of silence after speech clicks the host stop button, exactly once', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const drive = await mountVoiceDrive();
+  const { m, recording, row } = drive;
+  try {
+    const { hold } = await startVoiceDrive(drive, clock);
+    hold(VOICE_SPEECH, 15); // ≈ 1 s of speech
+    hold(VOICE_SILENCE, 20); // ≈ 1.3 s: not yet
+    assert.deepEqual(row.clicks, [], 'a pause shorter than 2.5 s leaves the recording alone');
+    hold(VOICE_SILENCE, 20); // past 2.5 s
+    assert.deepEqual(row.clicks, ['stop'], 'the host’s own stop button is clicked once, never cancel');
+    hold(VOICE_SILENCE, 10);
+    assert.deepEqual(row.clicks, ['stop'], 'the endpoint fires once per recording');
+    assert.equal(recording.state.started, 1);
+  } finally { m.cleanup(); }
+});
+
+test('voice auto-stop DBOTS-146: a 2.4 s thinking pause is untouched and talking again takes the hint away', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const drive = await mountVoiceDrive();
+  const { m, row } = drive;
+  try {
+    const { hold } = await startVoiceDrive(drive, clock);
+    hold(VOICE_SPEECH, 15, 60);
+    hold(VOICE_SILENCE, 40, 60); // 2.4 s
+    assert.deepEqual(row.clicks, [], 'a 2.4 s pause does not cut the sentence');
+    assert.ok(row.attributes.get('data-dshb-voice-hint'), 'the hint shows while the end is pending');
+    hold(VOICE_SPEECH, 4, 60);
+    assert.deepEqual(row.clicks, []);
+    assert.equal(row.attributes.get('data-dshb-voice-hint'), undefined, 'talking again takes the hint away');
+    hold(VOICE_SILENCE, 45, 60); // and now it is really over
+    assert.deepEqual(row.clicks, ['stop']);
+  } finally { m.cleanup(); }
+});
+
+test('voice auto-stop DBOTS-146: one second before the end the row says so, and speech cancels it', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const drive = await mountVoiceDrive();
+  const { m, row } = drive;
+  try {
+    const { hold } = await startVoiceDrive(drive, clock);
+    hold(VOICE_SPEECH, 15, 60);
+    hold(VOICE_SILENCE, 26, 60); // 1.56 s
+    const hint = row.attributes.get('data-dshb-voice-hint');
+    assert.ok(hint, 'the row carries the hint while the send is imminent');
+    assert.match(hint, /send/i);
+    hold(VOICE_SPEECH, 3, 60);
+    assert.equal(row.attributes.get('data-dshb-voice-hint'), undefined, 'speaking again takes the hint away');
+    assert.deepEqual(row.clicks, []);
+  } finally { m.cleanup(); }
+});
+
+test('voice auto-stop DBOTS-146: steady room noise never fires and never hints', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const drive = await mountVoiceDrive();
+  const { m, row } = drive;
+  try {
+    const { hold } = await startVoiceDrive(drive, clock);
+    hold(VOICE_NOISE, 300); // ≈ 20 s of fan and hiss
+    assert.deepEqual(row.clicks, [], 'noise below the threshold is not speech');
+    assert.equal(row.attributes.get('data-dshb-voice-hint'), undefined);
+  } finally { m.cleanup(); }
+});
+
+test('voice auto-stop DBOTS-146: a recording that never becomes speech still ends at the 60 s cap', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const drive = await mountVoiceDrive();
+  const { m, row } = drive;
+  try {
+    const { hold } = await startVoiceDrive(drive, clock);
+    hold(VOICE_SILENCE, 200, 250); // 50 s
+    assert.deepEqual(row.clicks, []);
+    hold(VOICE_SILENCE, 60, 250); // past 60 s
+    assert.deepEqual(row.clicks, ['stop'], 'the product cap ends it inside the host’s own 120 s');
+  } finally { m.cleanup(); }
+});
+
+test('voice auto-stop DBOTS-146: a row or stop button that cannot be found keeps the manual behaviour', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const warned = [];
+  const realWarn = console.warn;
+  console.warn = (...args) => { warned.push(args.join(' ')); };
+  t.after(() => { console.warn = realWarn; });
+  const drive = await mountVoiceDrive({ row: null });
+  const { m, row } = drive;
+  try {
+    assert.equal(row, null);
+    const { hold } = await startVoiceDrive(drive, clock);
+    hold(VOICE_SPEECH, 20);
+    hold(VOICE_SILENCE, 60); // well past the endpoint
+    assert.ok(warned.some((line) => line.includes('[dsh-bots] voice:')), 'the panel says why it backed off');
+  } finally { m.cleanup(); }
+
+  const one = await mountVoiceDrive({ row: fakeVoiceRow({ buttons: 1 }) });
+  try {
+    const { hold } = await startVoiceDrive(one, clock);
+    hold(VOICE_SPEECH, 20);
+    hold(VOICE_SILENCE, 60);
+    assert.deepEqual(one.row.clicks, [], 'a lone cancel button is never clicked by the panel');
+  } finally { one.m.cleanup(); }
+});
+
+test('voice auto-stop DBOTS-146: disposing a recording takes the hint away and stops reading levels', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const drive = await mountVoiceDrive();
+  const { m, recording, row } = drive;
+  try {
+    const { proxy, hold } = await startVoiceDrive(drive, clock);
+    hold(VOICE_SPEECH, 15, 60);
+    hold(VOICE_SILENCE, 26, 60);
+    assert.ok(row.attributes.get('data-dshb-voice-hint'));
+    await proxy.dispose();
+    assert.equal(recording.state.disposed, 1, 'the host recording is disposed through the wrapper');
+    assert.equal(row.attributes.get('data-dshb-voice-hint'), undefined, 'no stale hint stays on the row');
+    hold(VOICE_SILENCE, 40, 60);
+    assert.deepEqual(row.clicks, [], 'a disposed wrapper no longer ends anything');
+  } finally { m.cleanup(); }
+});
+
+/** The chat composer with a host voice entry whose recording the test drives itself. */
+async function mountChatVoice({ row } = {}) {
+  const recording = fakeVoiceRecording();
+  const voice = makeVoiceEntry({
+    inject: () => ({ createRecording: () => recording, hooks: { speechReadiness: voice.store } }),
+  });
+  const v = await threadsChat({ voice: voice.entry });
+  const audio = row === undefined ? fakeVoiceRow() : row;
+  // The chat composer's box holds the voice slot; `data-dsh-bots-composer` marks its textarea.
+  const boxNode = () => findAll(v.tree, (n) => n.props['data-dsh-bots-composer-box'] !== undefined)[0];
+  const scopeNode = () => findAll(boxNode(), (n) => n.props['data-dsh-bots-voice-scope'])[0];
+  const fieldNode = () => findAll(boxNode(), (n) => n.props['data-dsh-bots-composer'] !== undefined)[0];
+  assert.ok(scopeNode(), 'the chat composer mounts the host voice control');
+  scopeNode().props.ref.current = fakeVoiceScope(audio);
+  return { v, voice, recording, row: audio, composer: boxNode, box: () => fieldNode().props, actions: () => voice.captured.props.inputActions };
+}
+
+test('voice auto-send DBOTS-146: an automatic stop sends the transcript as a message, as Enter would', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const chat = await mountChatVoice();
+  const { v, row } = chat;
+  try {
+    const span = chat.actions().captureInsertion();
+    const { proxy, hold } = await startVoiceDrive(chat, clock);
+    hold(VOICE_SPEECH, 15);
+    hold(VOICE_SILENCE, 60);
+    assert.deepEqual(row.clicks, ['stop'], 'precondition: the panel ended the recording by itself');
+    await proxy.stop(60); // what the host's finish() does after that click
+    assert.equal(chat.actions().insertText('今天下午三点开会', span), true);
+    await v.rerender(2);
+    const sent = v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body.text);
+    assert.deepEqual(sent, ['今天下午三点开会'], 'the words went out as a message');
+    assert.equal(chat.box().value, '', 'nothing is left in the draft');
+    chat.box().onKeyDown({ key: 'ArrowUp', shiftKey: false, preventDefault() {} });
+    await v.rerender(2);
+    assert.equal(chat.box().value, '今天下午三点开会', 'the composer history knows the spoken message');
+  } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-send DBOTS-146: a draft already being written only receives the transcript', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const chat = await mountChatVoice();
+  const { v } = chat;
+  try {
+    chat.box().onChange({ target: { value: '先写一半', selectionStart: 2 } });
+    await v.rerender(1);
+    chat.box().ref.current = fakeField(2).el;
+    const span = chat.actions().captureInsertion();
+    const { proxy, hold } = await startVoiceDrive(chat, clock);
+    hold(VOICE_SPEECH, 15);
+    hold(VOICE_SILENCE, 60);
+    await proxy.stop(60);
+    assert.equal(chat.actions().insertText('语音', span), true);
+    await v.rerender(2);
+    assert.equal(chat.box().value, '先写语音一半', 'the transcript lands at the caret');
+    assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send')), [], 'nothing is sent over a draft');
+  } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-send DBOTS-146: stopping by hand leaves the transcript in the draft as it does today', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const chat = await mountChatVoice();
+  const { v, row } = chat;
+  try {
+    const span = chat.actions().captureInsertion();
+    const { proxy, hold } = await startVoiceDrive(chat, clock);
+    hold(VOICE_SPEECH, 15);
+    hold(VOICE_SILENCE, 20); // the person clicks stop long before the endpoint
+    assert.deepEqual(row.clicks, [], 'the panel did not end this recording');
+    await proxy.stop(60);
+    assert.equal(chat.actions().insertText('手动停下的一句', span), true);
+    await v.rerender(2);
+    assert.equal(chat.box().value, '手动停下的一句', 'a hand-stopped recording still only fills the draft');
+    assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send')), []);
+  } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-send DBOTS-146: the arm is one-shot, so a later hand-stopped recording only fills the draft', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const chat = await mountChatVoice();
+  const { v } = chat;
+  try {
+    const first = chat.actions().captureInsertion();
+    const one = await startVoiceDrive(chat, clock);
+    one.hold(VOICE_SPEECH, 15);
+    one.hold(VOICE_SILENCE, 60);
+    await one.proxy.stop(60);
+    assert.equal(chat.actions().insertText('第一句', first), true);
+    await v.rerender(2);
+    assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body.text), ['第一句']);
+
+    const second = chat.actions().captureInsertion();
+    const two = await startVoiceDrive(chat, clock);
+    two.hold(VOICE_SPEECH, 15);
+    two.hold(VOICE_SILENCE, 20);
+    await two.proxy.stop(60);
+    assert.equal(chat.actions().insertText('第二句', second), true);
+    await v.rerender(2);
+    const sent = v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body.text);
+    assert.deepEqual(sent, ['第一句'], 'the second, hand-stopped recording is not sent');
+    assert.equal(chat.box().value, '第二句');
+  } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-send DBOTS-146: an empty transcript, or a draft edited during the recording, never sends', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const chat = await mountChatVoice();
+  const { v } = chat;
+  try {
+    const span = chat.actions().captureInsertion();
+    const { proxy, hold } = await startVoiceDrive(chat, clock);
+    hold(VOICE_SPEECH, 15);
+    hold(VOICE_SILENCE, 60);
+    await proxy.stop(60);
+    assert.equal(chat.actions().insertText('', span), false, 'the host never inserts an empty transcript');
+    await v.rerender(1);
+    assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send')), []);
+
+    const stale = chat.actions().captureInsertion();
+    const second = await startVoiceDrive(chat, clock);
+    second.hold(VOICE_SPEECH, 15);
+    second.hold(VOICE_SILENCE, 60);
+    await second.proxy.stop(60);
+    chat.box().onChange({ target: { value: '录音中又打字了', selectionStart: 7 } });
+    await v.rerender(1);
+    assert.equal(chat.actions().insertText('这次识别的话', stale), false, 'the native conflict flow keeps the transcript pending');
+    await v.rerender(1);
+    assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send')), [], 'a conflict never sends');
+    assert.equal(chat.box().value, '录音中又打字了', 'the person’s words are left alone');
+  } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-send DBOTS-146: both locales and the composer styles carry the sending hint', () => {
+  const zh = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8'));
+  const en = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8'));
+  assert.match(zh.voiceSendingHint, /即将发送/);
+  assert.match(en.voiceSendingHint, /^Sending soon$/);
+  assert.doesNotMatch(en.voiceSendingHint, /[\u4e00-\u9fa5]/, 'the English dictionary stays English');
+  assert.match(source, /\[data-voice-activity=recording\]\[data-dshb-voice-hint\]::after\{content:attr\(data-dshb-voice-hint\)/);
+});
+
+test('voice auto-send DBOTS-146: a spoken message carries the attachments the composer holds', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const chat = await mountChatVoice();
+  const { v } = chat;
+  try {
+    chat.composer().props.onDrop({ preventDefault() {}, dataTransfer: { types: ['Files'], files: [{ name: 'plan.txt', path: '/work/plan.txt' }] } });
+    await v.rerender(1);
+    const span = chat.actions().captureInsertion();
+    const { proxy, hold } = await startVoiceDrive(chat, clock);
+    hold(VOICE_SPEECH, 15);
+    hold(VOICE_SILENCE, 60);
+    await proxy.stop(60);
+    assert.equal(chat.actions().insertText('看一下这个文件', span), true);
+    await v.rerender(2);
+    const sent = v.posts.filter((p) => p.path.endsWith('/send'));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].body.text, '看一下这个文件');
+    assert.deepEqual(sent[0].body.files, ['/work/plan.txt'], 'the file the composer holds goes with it, as Enter would');
+  } finally { v.hooks.runCleanups(); }
+});
+
+test('voice auto-stop DBOTS-146: a microphone preview is metered but never ends itself', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const drive = await mountVoiceDrive();
+  const { m, voice, recording, row } = drive;
+  try {
+    // The setup dialog's own meter reads a recording that was never started for capture.
+    const preview = voice.captured.props.createRecording();
+    await preview.preview();
+    recording.state.level = VOICE_SPEECH;
+    for (let i = 0; i < 100; i += 1) {
+      clock.now += 700;
+      preview.amplitude();
+    }
+    assert.deepEqual(row.clicks, [], 'a preview never ends itself');
+    assert.equal(row.attributes.get('data-dshb-voice-hint'), undefined);
+  } finally { m.cleanup(); }
+});
+
+test('voice auto-stop DBOTS-146: a recording or row that throws never breaks the composer', async (t) => {
+  const clock = fakeVoiceClock(t);
+  const recording = {
+    state: {},
+    start: async () => {},
+    amplitude: () => { throw new Error('analyser is gone'); },
+    stop: async () => new Uint8Array(0),
+    dispose: async () => {},
+  };
+  const voice = makeVoiceEntry({
+    inject: () => ({ createRecording: () => recording, hooks: { speechReadiness: voice.store } }),
+  });
+  const m = await mountVoicePanel({ initialEntries: [voice.entry] });
+  const realWarn = console.warn;
+  console.warn = () => {};
+  t.after(() => { console.warn = realWarn; });
+  try {
+    const scope = findAll(m.current, (n) => n.props['data-dsh-bots-voice-scope'])[0];
+    scope.props.ref.current = { querySelector: () => { throw new Error('detached row'); } };
+    const proxy = voice.captured.props.createRecording();
+    await proxy.start();
+    for (let i = 0; i < 100; i += 1) {
+      clock.now += 700;
+      assert.equal(proxy.amplitude(), 0, 'a read that fails reports silence instead of throwing');
+    }
+    // Past the 60 s cap the panel looks for the row too; that lookup throws as well and must stay quiet.
+    await proxy.dispose();
+  } finally { m.cleanup(); }
 });
 

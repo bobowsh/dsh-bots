@@ -110,6 +110,7 @@
   "needMessageToTask": "已发给 {name} 的任务。",
   "needMessageToBot": "已发给 {name}。",
   "taskMessageHintCard": "{name} 会在这个任务自己的会话里看到，产品经理的聊天里也会记一份 · Enter 发送",
+  "voiceSendingHint": "即将发送",
   "backToHarness": "返回 Harness",
   "setPanel": "面板",
   "setFoldSidebar": "打开 Bots 时收起 Harness 左栏",
