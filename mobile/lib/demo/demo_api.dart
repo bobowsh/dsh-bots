@@ -156,7 +156,7 @@ class DemoApi extends BotsApi {
       };
 
   Map<String, Object?> _messages(String bot, String topic) {
-    final all = [for (final m in world.messages) if (bot.isEmpty || m['chat'] == bot) m]..sort((a, b) => jMs(a['at']).compareTo(jMs(b['at'])));
+    final all = [for (final m in world.messages) if (bot.isEmpty || m['chat'] == bot) {...m, 'request': ?_needOfTicket(jStr(m['ticket']))}]..sort((a, b) => jMs(a['at']).compareTo(jMs(b['at'])));
     if (topic.isNotEmpty) {
       final items = [for (final m in all) if (m['id'] == topic || m['topic'] == topic) m];
       final sum = world.threadOf(topic);

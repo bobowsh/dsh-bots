@@ -17,13 +17,14 @@ are out, or hand out work from Feishu, Telegram, Slack or Discord.
   lead, and one dispatcher serves them all.
 - **Several things at once.** Each piece of work handed out is a task in a conversation of its own, four at a time by
   default, so a bot's own chat stays free for you. A watchdog checks every 5 minutes: it retries passing errors,
-  asks a quiet task for a report and flags the ones that stall. Work still goes out when a model fills in a report
-  status it does not need.
+  asks a quiet task for a report and flags the ones that stall. A task that is blocked, fails or stalls goes to
+  the bot that handed it out first, and to you only when that does not help; a sub-task's trouble stays with the task
+  that opened it. Work still goes out when a model fills in a report status it does not need.
 - **A board.** Every request is a card, numbered within its project (`OPC-12`), and a card can wait for others; drag
   one from To do to In progress and work starts.
 - **A chat that reads like a chat app.** Reply to any message to open a thread, where the bot sees that message and
   what came before it. Message actions (**Reply** and **Mark read** on final deliveries) sit at the bottom right of each
-  message, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices
+  message, a report opens its task or the request it is for, a **Latest messages** button jumps back when you scroll up, and structured question reports offer clickable choices
   or an answer of your own, which stays put as new messages arrive.
   Send pictures and reference any file on your computer; the files a bot hands you show as
   cards and preview beside the chat (Markdown fills the preview pane width as you resize it). The panel shows an unread count for each bot’s main chat and a divider at the first unread reply;

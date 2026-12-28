@@ -18,6 +18,8 @@ test('a need\'s status comes from its tasks: waiting for the person first, then 
   const s = (tasks) => needStatus(need, tasks, stageOf);
   assert.equal(s([task('t1', report('question')), task('t2')]).status, 'waiting');
   assert.deepEqual(s([task('t1', report('question')), task('t2')]).waiting, ['t1']);
+  // One that failed while the bot that asked deals with it (the host reads it as working, #68) keeps the need going.
+  assert.equal(needStatus({ tickets: ['t1'] }, [{ id: 't1', ended: { at: 5, outcome: 'failed' } }], () => 'working').status, 'working');
   // A blocked report nobody answered: the person must unblock it.
   assert.equal(s([task('t1', report('blocked'))]).status, 'waiting');
   // Answered since: back to work.

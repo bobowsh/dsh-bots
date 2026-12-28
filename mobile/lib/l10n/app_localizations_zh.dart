@@ -627,6 +627,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get openTask => '打开任务';
 
   @override
+  String get openNeed => '打开需求';
+
+  @override
   String get addedToTask => '补充';
 
   @override
@@ -842,6 +845,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get askingChip => '在问你';
+
+  @override
+  String get triageChip => '派发 bot 处理中';
 
   @override
   String get approvalChip => '等你批准';

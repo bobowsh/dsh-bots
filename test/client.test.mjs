@@ -4086,6 +4086,29 @@ const click = (tree, attr, value = true) => {
 };
 const confirmButton = (tree) => findAll(tree, (n) => n.type === 'button' && n.props.className === 'dshb-btn dshb-btn-primary dshb-btn-danger')[0];
 
+test('tasks: one whose trouble the bot that asked deals with is in progress, and says so (#68)', async () => {
+  const rows = [ticketRow('ttriage01', 'bot-b', 'failed', 'Deploy the site', { triage: true })];
+  await withTaskState({ state: { attention: rows } }, async () => {
+    const v = await openView('data-dsh-bots-tasks-entry');
+    const inGroup = (id) => findAll(findAll(v.tree, (n) => n.props['data-dsh-bots-task-group'] === id)[0], (n) => n.props['data-dsh-bots-task'] === 'ttriage01').length;
+    assert.deepEqual([inGroup('needs'), inGroup('progress')], [0, 1]);
+    assert.match(collect(findAll(v.tree, (n) => n.props['data-dsh-bots-task-triage'] === 'ttriage01')[0]).join(''), /Bot on it/);
+  });
+});
+
+test('tasks: one that failed for a request that is over is listed with the finished ones, as failed (#78)', async () => {
+  const rows = [ticketRow('tmoot0001', 'bot-b', 'failed', 'Deploy the site', { moot: true, updatedAt: Date.now() })];
+  TICKETS.push(...rows);
+  try {
+    const v = await openView('data-dsh-bots-tasks-entry');
+    const inGroup = (id) => findAll(findAll(v.tree, (n) => n.props['data-dsh-bots-task-group'] === id)[0], (n) => n.props['data-dsh-bots-task'] === 'tmoot0001');
+    assert.deepEqual([inGroup('needs').length, inGroup('progress').length, inGroup('done').length], [0, 0, 1]);
+    assert.match(collect(inGroup('done')[0]).join(' '), /Failed/);
+  } finally {
+    TICKETS.splice(TICKETS.length - rows.length);
+  }
+});
+
 test('tasks: the rail badge counts what needs you; the view groups needs you, in progress and recently done', async () => {
   await withTaskState({ state: { attention: ATTENTION }, ...TASK_COUNTS }, async () => {
     const v = await openView('data-dsh-bots-tasks-entry');
@@ -6774,7 +6797,7 @@ test('live words: each kind of tool reads as what it does, in English and Chines
   }
   const enLocale = JSON.parse(readFileSync(join(root, 'locale', 'en.json'), 'utf8'));
   const zhLocale = JSON.parse(readFileSync(join(root, 'locale', 'zh.json'), 'utf8'));
-  for (const k of ['liveStepsShow', 'liveStepsHide', 'liveStepsEmpty', 'liveStepsEnded', 'liveStepsFailed', 'liveStepsTruncated', 'elapsedSubS', 'needAsksShow', 'needAsksHide', 'needTasksClose', 'taskBackToNeed', 'markDeliveryRead', 'markDeliveryReadHint', 'deliveryMarkedRead', 'jumpToLatest', 'questionChoicesHint']) {
+  for (const k of ['liveStepsShow', 'liveStepsHide', 'liveStepsEmpty', 'liveStepsEnded', 'liveStepsFailed', 'liveStepsTruncated', 'elapsedSubS', 'needAsksShow', 'needAsksHide', 'needTasksClose', 'taskBackToNeed', 'openNeed', 'markDeliveryRead', 'markDeliveryReadHint', 'deliveryMarkedRead', 'jumpToLatest', 'questionChoicesHint']) {
     assert.equal(enLocale[k], en[k], `locale/en.json ${k}`);
     assert.equal(zhLocale[k], zh[k], `locale/zh.json ${k}`);
   }
@@ -9075,6 +9098,73 @@ test('board: a card started from the board shows in the chat with its reference,
   await v.rerender();
   assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'ntodo0001').length, 1);
   v.hooks.runCleanups();
+});
+
+test('chat: a message about a task opens its request too, from beside Open task; not a task of no request, nor twice next to a card (#81)', async () => {
+  const request = { id: 'ntodo0001', title: 'Pricing page', ref: 'OPC-2' };
+  const at = (n) => T0 + (10 + 6 * n) * MIN;
+  const items = [
+    ...mainItems(),
+    { id: 'q-report', from: 'bot-b', to: 'user', chat: 'bot-a', kind: 'reply', text: 'The page is up.', at: at(0), thread: 'panel:sess-a', ticket: 'tworking1', status: 'done', request },
+    { id: 'q-follow', from: 'user', to: 'bot-b', chat: 'bot-a', kind: 'user', text: 'Make the toggle yearly.', at: at(1), thread: 'panel:sess-a', ticket: 'tworking1', request },
+    { id: 'q-card', from: 'user', to: 'bot-b', chat: 'bot-a', kind: 'user', text: 'Pricing page', at: at(2), thread: 'panel:sess-a', ticket: 'tworking1', need: request.id, card: request, request },
+    // A schedule's task is for no request.
+    { id: 'q-none', from: 'bot-b', to: 'user', chat: 'bot-a', kind: 'reply', text: 'The nightly check passed.', at: at(3), thread: 'panel:sess-a', ticket: 'tdone0001', status: 'done' },
+  ];
+  const v = await threadsChat({ items });
+  const row = (id) => findAll(mainOf(v.tree), (n) => n.props['data-dsh-bots-msg-id'] === id)[0];
+  const links = (id) => findAll(row(id), (n) => n.props['data-dsh-bots-msg-request']);
+  for (const id of ['q-report', 'q-follow']) {
+    assert.match(collect(row(id)).join(' '), /Open task Open request/, id);
+    assert.deepEqual(links(id).map((n) => [n.props['data-dsh-bots-msg-request'], n.props.title]), [['ntodo0001', 'OPC-2 · Pricing page']], id);
+  }
+  assert.equal(findAll(row('q-card'), (n) => n.props['data-dsh-bots-msg-card']).length, 1);
+  assert.equal(links('q-card').length, 0, 'its card link goes there already');
+  assert.match(collect(row('q-none')).join(' '), /Open task/);
+  assert.equal(links('q-none').length, 0);
+  click(row('q-report'), 'data-dsh-bots-msg-request', 'ntodo0001');
+  await v.rerender();
+  assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'ntodo0001').length, 1);
+  v.hooks.runCleanups();
+});
+
+test('chat: between bots a row still opens its task, with a button beside it for the request; Full has the link in its header (#81)', async () => {
+  const request = { id: 'ntodo0001', title: 'Pricing page', ref: 'OPC-2' };
+  const TRAFFIC = () => {
+    DELEGATIONS();
+    for (const m of MESSAGES) if (m.ticket === 'tworking1') m.request = request;
+  };
+  const group = (v) => findAll(v.tree, (n) => n.props['data-dsh-bots-traffic'])[1];
+  for (const botMessages of ['line', 'short']) {
+    await withLive({ state: { display: { botMessages } } }, () =>
+      withFixtures(TRAFFIC, async () => {
+        const v = await openTab('chat', 'bot-a');
+        await v.rerender();
+        const rows = findAll(group(v), (n) => n.props.className === 'dshb-tline');
+        assert.equal(rows.length, 3);
+        assert.ok(rows.every((r) => findAll(r, (n) => n.type === 'button').length === 1), 'no button inside a button');
+        assert.deepEqual(findAll(group(v), (n) => n.type === 'button' && n.props['data-dsh-bots-msg-request']).map((n) => n.props.title), ['Open request: OPC-2 · Pricing page', 'Open request: OPC-2 · Pricing page']);
+        assert.equal(findAll(group(v), (n) => n.props.className === 'dshb-taskopen').length, 3, 'a row for no request keeps the room, so the times line up');
+        assert.equal(findAll(findAll(v.tree, (n) => n.props['data-dsh-bots-traffic'])[0], (n) => n.props.className === 'dshb-taskopen').length, 0, 'a group with no request is as it was');
+        rows[0].props.onClick({ stopPropagation() {} });
+        await v.rerender();
+        assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-ticket'] === 'tworking1').length, 1);
+        v.hooks.runCleanups();
+      }),
+    );
+  }
+  await withLive({ state: { display: { botMessages: 'full' } } }, () =>
+    withFixtures(TRAFFIC, async () => {
+      const v = await openTab('chat', 'bot-a');
+      await v.rerender();
+      assert.equal(findAll(group(v), (n) => n.type === 'button' && n.props['data-dsh-bots-msg-request']).length, 2);
+      assert.match(collect(group(v)).join(' '), /Open task Open request/);
+      click(group(v), 'data-dsh-bots-msg-request', 'ntodo0001');
+      await v.rerender();
+      assert.equal(findAll(v.tree, (n) => n.props['data-dsh-bots-need-detail'] === 'ntodo0001').length, 1);
+      v.hooks.runCleanups();
+    }),
+  );
 });
 
 test('waiting cards: one whose wait is over but that did not start says why, on the board and on its page', async () => {

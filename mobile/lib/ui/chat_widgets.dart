@@ -25,6 +25,7 @@ import '../l10n/app_localizations.dart';
 import '../state/chat_state.dart';
 import '../state/providers.dart';
 import 'avatar.dart';
+import 'board_widgets.dart';
 import 'file_preview.dart';
 import 'image_viewer.dart';
 import 'link_image.dart';
@@ -229,6 +230,7 @@ class TaskChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final l = AppLocalizations.of(context);
     if (row.asking) return Tag(row.askingApproval ? l.approvalChip : l.askingChip, color: warnColor(context), icon: Icons.help_outline);
+    if (row.triage) return Tag(l.triageChip, color: Theme.of(context).colorScheme.primary);
     return StageChip(row.stage);
   }
 }
@@ -1013,7 +1015,7 @@ class RowActions {
   final void Function(Message m)? onRetry;
 }
 
-/// Long-press on a message: reply, copy, open its task.
+/// Long-press on a message: reply, copy, open its task or the request the task serves.
 Future<void> showMessageMenu(BuildContext context, Message m, RowActions actions) async {
   final l = AppLocalizations.of(context);
   final canReply = actions.onReply != null && !m.local;
@@ -1024,7 +1026,8 @@ Future<void> showMessageMenu(BuildContext context, Message m, RowActions actions
     context: context,
     showDragHandle: true,
     builder: (sheet) => SafeArea(
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
+      // It scrolls where the phone is on its side and the sheet is short.
+      child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
         if (canReply)
           ListTile(
             leading: const Icon(Icons.reply),
@@ -1053,7 +1056,17 @@ Future<void> showMessageMenu(BuildContext context, Message m, RowActions actions
               openTask(context, m.ticket);
             },
           ),
-      ]),
+        if (m.request != null)
+          ListTile(
+            leading: const Icon(Icons.track_changes),
+            title: Text(l.openNeed),
+            subtitle: Text('${m.request!.ref.isNotEmpty ? '${m.request!.ref} ' : ''}${m.request!.title}', maxLines: 1, overflow: TextOverflow.ellipsis),
+            onTap: () {
+              Navigator.pop(sheet);
+              openCard(context, m.request!.id);
+            },
+          ),
+      ])),
     ),
   );
 }
@@ -1146,6 +1159,7 @@ class UserMessage extends ConsumerWidget {
                 if (m.via.isNotEmpty) Tag(l.viaChannel(channelName(l, m.via), m.who.isNotEmpty ? m.who : l.you), color: cs.tertiary),
                 Text(m.to != botId && to.kind == PartyKind.bot ? '${l.toName(to.name)} · $time' : time, style: faint),
                 if (m.ticket.isNotEmpty) _Link(l.openTask, () => openTask(context, m.ticket)),
+                if (m.request != null) _Link(l.openNeed, () => openCard(context, m.request!.id)),
               ]),
             ),
           if (m.images.isNotEmpty)
@@ -1257,6 +1271,7 @@ class BotMessage extends ConsumerWidget {
                       if (report.isNotEmpty && report != 'done') ReportChip(report),
                       if (notice.isNotEmpty) StageChip(notice),
                       if (m.ticket.isNotEmpty) _Link(l.openTask, () => openTask(context, m.ticket)),
+                      if (m.request != null) _Link(l.openNeed, () => openCard(context, m.request!.id)),
                     ]),
                   ),
                 if (row.quote != null)
@@ -1398,12 +1413,17 @@ class _TrafficItemState extends ConsumerState<TrafficItem> {
           children: [
             Row(children: [
               ...who,
-              const Spacer(),
-              if (chip != null) Flexible(child: chip),
-              if (ticketId.isNotEmpty && !delegation) ...[const SizedBox(width: 6), _Link(l.openTask, () => openTask(context, ticketId))],
-              if (_open && widget.level != 'full') ...[const SizedBox(width: 6), _Link(l.showLess, () => setState(() => _open = false))],
               const SizedBox(width: 6),
-              Text(widget.time, style: faint),
+              // Two links do not fit beside the names on a narrow phone: they go on to a second line.
+              Expanded(
+                child: _Header(end: true, children: [
+                  ?chip,
+                  if (ticketId.isNotEmpty && !delegation) _Link(l.openTask, () => openTask(context, ticketId)),
+                  if (m.request != null) _Link(l.openNeed, () => openCard(context, m.request!.id)),
+                  if (_open && widget.level != 'full') _Link(l.showLess, () => setState(() => _open = false)),
+                  Text(widget.time, style: faint),
+                ]),
+              ),
             ]),
             const SizedBox(height: 4),
             if (delegation) Padding(padding: const EdgeInsets.only(bottom: 6), child: TaskCard(id: ticketId, botId: m.to, title: firstLine(m.text))),

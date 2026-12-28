@@ -1154,6 +1154,12 @@ abstract class AppLocalizations {
   /// **'Open task'**
   String get openTask;
 
+  /// No description provided for @openNeed.
+  ///
+  /// In en, this message translates to:
+  /// **'Open request'**
+  String get openNeed;
+
   /// No description provided for @addedToTask.
   ///
   /// In en, this message translates to:
@@ -1543,6 +1549,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Asks you'**
   String get askingChip;
+
+  /// No description provided for @triageChip.
+  ///
+  /// In en, this message translates to:
+  /// **'Bot on it'**
+  String get triageChip;
 
   /// No description provided for @approvalChip.
   ///

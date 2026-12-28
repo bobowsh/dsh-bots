@@ -95,11 +95,12 @@ String _signature(List<Message> items, Map<String, ThreadSummary> threads) {
       ..write(m.id)
       ..write(m.pending ? '~' : '')
       ..write(m.movedTo.isNotEmpty ? '>${m.movedTo}' : '')
+      ..write(m.request != null ? '@${m.request!.id}' : '')
       ..write(':${m.text.length}:${m.delivered.where((d) => d.missing).length}:${m.error.isNotEmpty},');
   }
   for (final e in threads.entries) {
     final t = e.value;
-    b.write('|${e.key}:${t.count}:${t.lastAt}:${t.unread}:${t.running}:${t.answering}:${t.tickets.map((r) => '${r.id}${r.stage}${r.asking}').join()}');
+    b.write('|${e.key}:${t.count}:${t.lastAt}:${t.unread}:${t.running}:${t.answering}:${t.tickets.map((r) => '${r.id}${r.stage}${r.asking}${r.triage}').join()}');
   }
   return b.toString();
 }
