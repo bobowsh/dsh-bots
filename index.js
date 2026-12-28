@@ -117,6 +117,21 @@ const llmModule = await harnessModule('@deepseek-ai/dsh-llm');
 /** The MCP client plugin, mounted per bot for its apps; absent outside a Harness. */
 const mcpClient = (await harnessModule('@deepseek-ai/dsh-mcp-client')) ?? null;
 const scopeOf = (await harnessModule('@deepseek-ai/dsh-scope'))?.scopeOf ?? (() => undefined);
+/** Where the running Harness reports its own version, for the kernel the panel shows beside the Bots version. */
+const appBootModule = await harnessModule('@deepseek-ai/dsh-app-boot');
+/**
+ * The Harness (host kernel) version this process runs, read from the runtime at start-up: `dsh-app-boot` reports its
+ * own manifest version in source and bundled installations alike, so nothing about the kernel is written down here.
+ * '' when the runtime cannot be reached, which the panel shows as unknown rather than as a wrong number.
+ */
+const HOST_VERSION = (() => {
+  try {
+    const v = typeof appBootModule?.getDshRuntimeVersion === 'function' ? appBootModule.getDshRuntimeVersion() : '';
+    return typeof v === 'string' ? v.trim() : '';
+  } catch {
+    return '';
+  }
+})();
 // The registry wants the compiled definition; outside a Harness the raw one stands in.
 const defineTool = toolsModule?.defineTool ?? ((definition) => definition);
 const createUserMessage = llmModule?.createUserMessage ?? ((input) => Object.freeze({ ...structuredClone(input), role: 'user', id: randomUUID() }));
@@ -8102,6 +8117,8 @@ export function apply(ctx, config, deps = {}) {
       version: store.version(),
       // The Bots this process loaded (the panel asks for a restart when it is newer), and the last new topic.
       botsVersion: VERSION,
+      // The Harness (host kernel) this process runs on: the panel puts it beside the Bots version (`''` when unread).
+      hostVersion: HOST_VERSION,
       rotatedAt,
       limits: { skills: MAX_SKILLS, skillsOn: MAX_SKILLS_ON, connections: MAX_CONNECTIONS },
       teamNotes: memory.notes('team').length,

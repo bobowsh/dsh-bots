@@ -81,6 +81,7 @@ State = {
   messageCount: number,
   version: number,                              // the store's revision
   botsVersion: string,                          // the Bots version this Harness process loaded
+  hostVersion: string,                          // the Harness (host kernel) version this process runs on, read at start-up; '' when unread
   rotatedAt: number,                            // ms of the latest time Bots archived a conversation (a new topic, an idle thread); 0 since start
   apps: TeamApp[],                              // the team's apps (see Apps), keys masked
   limits: { skills: 200, skillsOn: 50, connections: 20 },

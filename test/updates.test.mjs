@@ -657,6 +657,26 @@ test('About shows the version and links to the repository, in the language Harne
   assert.equal(find(bareNode, (n) => n.type === 'a').length, 1);
 });
 
+// This fork names the Harness (host kernel) the plugin runs on, and its panel shows that instead of the repository mark.
+test('About can name the kernel the host runs on, and leave the repository mark out', () => {
+  const p = kadaliaoUpdates({ locale: { resolveText: (text) => text.zh } }, { React, name: '@kadaliao/dsh-example', version: '1.2.3' });
+  const node = React.createElement(p.About, { kernel: '0.3.0-rc.3', source: false });
+  assert.equal(textOf(node), 'v1.2.3· 内核 0.3.0-rc.3', 'the kernel follows the plugin version');
+  assert.equal(find(node, (n) => n.props?.['data-kadaliao-kernel'] === '0.3.0-rc.3')[0].props.title, '内核 0.3.0-rc.3');
+  assert.equal(find(node, (n) => n.type === 'a').length, 0, 'no repository mark is drawn');
+
+  // A kernel that could not be read reads as unknown, rather than as nothing at all.
+  const unknown = React.createElement(p.About, { kernel: '', source: false });
+  assert.equal(textOf(unknown), 'v1.2.3· 内核 未知');
+  assert.equal(find(unknown, (n) => n.type === 'a').length, 0);
+
+  // Without the kernel asked for, the block behaves as it always did for other plugins.
+  const plain = React.createElement(p.About, { source: false });
+  assert.equal(textOf(plain), 'v1.2.3', 'no kernel line when none is asked for');
+  assert.equal(find(plain, (n) => n.type === 'a').length, 0);
+  assert.equal(find(React.createElement(p.About, null), (n) => n.type === 'a').length, 1);
+});
+
 // In a plugin's repository this file sits in test/ beside client.js: the plugin must say its own version and show it.
 const pluginRoot = join(here, '..');
 const isPlugin = source === join(pluginRoot, 'client.js') && existsSync(join(pluginRoot, 'package.json'));
