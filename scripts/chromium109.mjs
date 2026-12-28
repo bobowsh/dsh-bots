@@ -6,12 +6,22 @@
 // color-mix(), so a deploy must patch them into the same colours computed in JS, and it must prove
 // the patch took before anything is copied into an install (DBOTS-149-3).
 //
-// Usage:
-//   node scripts/chromium109.mjs [--check] [<repo dir | client.js>]   patch in memory, assert, no write
-//   node scripts/chromium109.mjs --fix <repo dir | client.js>         write the patched client.js
-//   node scripts/chromium109.mjs --json [...]                         machine-readable result
+// The repo keeps client.js exactly as upstream ships it (its own tests read that text), so the gate
+// has two jobs and they are deliberately different:
+//   --check  judges the file as it is on disk: a live color-mix() is a failure, with line numbers.
+//            That is the guard a person runs after an upstream sync.
+//   --fix/--patch  writes the JS-computed colours into the file (idempotent), then re-checks it.
+//            A rule that no longer matches the bundle is an error, never a silent skip.
+// Deploy (scripts/deploy-local.mjs) does not run the CLI: it calls checkClient(), which patches in
+// memory and asserts the result, so the bytes it copies are the patched ones and a broken table
+// stops the deploy before the first write.
 //
-// Exit codes: 0 pass, 1 fail (with the reason), 2 usage.
+// Usage:
+//   node scripts/chromium109.mjs [--check] [<repo dir | client.js>]       read-only; exit 1 while a live color-mix() remains
+//   node scripts/chromium109.mjs --fix|--patch [<repo dir | client.js>]   rewrite them into JS-computed colours (idempotent)
+//   node scripts/chromium109.mjs --json [...]                            machine-readable result
+//
+// Exit codes: 0 pass, 1 fail (with the reason), 2 usage (target cannot be read).
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -90,11 +100,28 @@ export const RULES = [
 /** The marker the patch leaves behind; its absence means the bundle is unpatched. */
 export const PATCH_MARKER = 'const mixColor =';
 
-/** Lines that still call color-mix() in code (comments mention it on purpose and are allowed). */
+/** A comment line may mention color-mix() on purpose; only code counts. */
+function isCommentLine(line) {
+  return /^\s*(\/\/|\*|\/\*)/.test(line);
+}
+
+/** Lines that still call color-mix() in code. */
 export function liveColorMix(text) {
   return String(text)
     .split(/\r?\n/)
-    .filter((line) => /color-mix\(/.test(line) && !/^\s*(\/\/|\*|\/\*)/.test(line));
+    .filter((line) => /color-mix\s*\(/.test(line) && !isCommentLine(line));
+}
+
+/** The same hits with 1-based line numbers and how many calls each line holds. */
+export function liveHits(text) {
+  const hits = [];
+  String(text)
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (!/color-mix\s*\(/.test(line) || isCommentLine(line)) return;
+      hits.push({ line: index + 1, count: (line.match(/color-mix\s*\(/g) || []).length, text: line.trim().slice(0, 130) });
+    });
+  return hits;
 }
 
 /** Every pattern the patch needs, so drift shows up before a deploy instead of half way through it. */
@@ -138,6 +165,7 @@ export function clientPath(target) {
 
 /**
  * The gate every deploy runs first. Throws on failure with a reason a person can act on.
+ * Patches in memory: the caller writes the returned text, never the file it read.
  * Returns { file, liveBefore, liveAfter, alreadyPatched, text }.
  */
 export function checkClient(target) {
@@ -153,39 +181,88 @@ export function checkClient(target) {
   return { file, liveBefore: result.liveBefore, liveAfter: result.liveAfter, alreadyPatched: result.alreadyPatched, text: result.text };
 }
 
+function printHits(file, hits) {
+  for (const hit of hits) console.log(`  ${file}:${hit.line}: ${hit.text}`);
+}
+
 function main(argv) {
   const args = argv.slice(2);
   const json = args.includes('--json');
-  const fix = args.includes('--fix');
+  const write = args.includes('--fix') || args.includes('--patch');
   const target = args.find((a) => !a.startsWith('--')) ?? '.';
+  const file = clientPath(target);
+
+  let text;
   try {
-    const checked = checkClient(target);
-    if (fix && !checked.alreadyPatched) writeFileSync(checked.file, checked.text, 'utf8');
-    const report = {
-      file: checked.file,
-      alreadyPatched: checked.alreadyPatched,
-      liveColorMixBefore: checked.liveBefore,
-      liveColorMixAfter: checked.liveAfter,
-      written: Boolean(fix && !checked.alreadyPatched),
-    };
-    if (json) console.log(JSON.stringify(report));
-    else {
-      console.log(`chromium109: ${report.file}`);
-      console.log(`  live color-mix() before patch: ${report.liveColorMixBefore}`);
-      console.log(`  live color-mix() after patch:  ${report.liveColorMixAfter}`);
-      if (report.alreadyPatched) console.log('  bundle already carries the patch');
-      if (report.written) console.log('  patched in place');
-      console.log('chromium109: PASS');
-    }
-    return 0;
+    text = readFileSync(file, 'utf8');
   } catch (e) {
-    if (json) console.log(JSON.stringify({ ok: false, error: String(e?.message ?? e) }));
-    else console.error(`chromium109: FAIL — ${String(e?.message ?? e)}`);
+    const message = `cannot read ${file}: ${String(e?.message ?? e)}`;
+    if (json) console.log(JSON.stringify({ ok: false, error: message }));
+    else console.error(`chromium109: FAIL — ${message}`);
+    return 2;
+  }
+
+  const hits = liveHits(text);
+  const declarations = hits.reduce((n, hit) => n + hit.count, 0);
+  const hasHelpers = text.includes(PATCH_MARKER);
+
+  if (!write) {
+    if (declarations === 0 && hasHelpers) {
+      if (json) console.log(JSON.stringify({ ok: true, mode: 'check', file, declarations, lines: 0, helpers: true }));
+      else console.log(`OK: no live color-mix() in ${file}; the mixColor()/tint() helpers are present`);
+      return 0;
+    }
+    const reason = declarations === 0
+      ? 'no live color-mix(), but the mixColor()/tint() helpers are missing as well'
+      : `${declarations} live color-mix() declaration(s) on ${hits.length} line(s) of ${file}; Chromium 109 drops them silently`;
+    if (json) console.log(JSON.stringify({ ok: false, mode: 'check', file, declarations, lines: hits.length, helpers: hasHelpers, hits }));
+    else {
+      console.log(`FAIL: ${reason}`);
+      printHits(file, hits);
+      console.log('  fix: node scripts/chromium109.mjs --patch');
+    }
     return 1;
   }
+
+  const result = patchClient(text);
+  if (result.missing.length) {
+    const message = `${file}: patch rules no longer match (${result.missing.join(', ')}) — pattern not found; the table is pinned to the client.js shape, extend it for the new expression`;
+    if (json) console.log(JSON.stringify({ ok: false, mode: 'patch', file, written: false, missing: result.missing }));
+    else console.error(`chromium109: FAIL — ${message}`);
+    return 1;
+  }
+  if (result.alreadyPatched) {
+    if (result.liveAfter > 0) {
+      if (json) console.log(JSON.stringify({ ok: false, mode: 'patch', file, written: false, liveColorMix: result.liveAfter }));
+      else {
+        console.error(`chromium109: FAIL — ${file}: already carries the helpers, yet ${result.liveAfter} live color-mix() line(s) remain; a live color-mix() is still present after patching`);
+        printHits(file, hits);
+      }
+      return 1;
+    }
+    if (json) console.log(JSON.stringify({ ok: true, mode: 'patch', file, written: false, alreadyPatched: true }));
+    else console.log(`already patched: ${file}`);
+    return 0;
+  }
+  if (result.liveAfter > 0) {
+    if (json) console.log(JSON.stringify({ ok: false, mode: 'patch', file, written: false, liveColorMix: result.liveAfter }));
+    else {
+      console.error(`chromium109: FAIL — ${file}: a live color-mix() is still present after patching (${result.liveAfter} line(s)); extend the replacement table for the new expression`);
+      printHits(file, liveHits(result.text));
+    }
+    return 1;
+  }
+  writeFileSync(file, result.text, 'utf8');
+  if (json) {
+    console.log(JSON.stringify({ ok: true, mode: 'patch', file, written: true, liveColorMixBefore: result.liveBefore, bytes: Buffer.byteLength(result.text, 'utf8') }));
+  } else {
+    console.log(`patched: ${file}`);
+    console.log(`  live color-mix() lines: ${result.liveBefore} -> ${result.liveAfter}`);
+  }
+  return 0;
 }
 
-// Run the CLI only when this file is what node started (not when a test imports it).
+// Run the CLI only when this file is what node started (not when a test or deploy imports it).
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   process.exit(main(process.argv));
 }
