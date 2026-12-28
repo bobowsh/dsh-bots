@@ -60,11 +60,11 @@ powershell -NoProfile -File E:\dsbot-work\tools\cleanup-sandbox.ps1 -TaskId <任
 它**不**等于「本次测试没有写过真实主目录」，至少要扣掉这些：
 
 1. 测试开始时还没拍基线（基线是 begin 的时点，写在那之前的看不见）；
-2. 写入后又删除或改回原样（名字/大小/mtime 都回到基线）——只有 `-HashDeep` 能多看见一点；
+2. 写入后又删除或改回原样（名字/大小/mtime 都回到基线）——深层条目没有哈希兜底；
 3. **排除清单里的目录**（高频缓存，见 §4.2），写进去不报；
 4. 通过 junction / 硬链接绕过的路径，递归时不跟随（见 §4.3）；
 5. 写进了主目录**以外**的禁区，例如 `D:\LinkBots`、`E:\` 根——守卫只盯 `HomeRoot`；
-6. 超过时间预算没走完的子树（输出里会写 `complete=false` 的那部分）。
+6. 超时间预算没走完的子树——这种情况**不会**给出 exit 0，而是 exit 2（见 §4.1）。
 
 所以报告里的标准写法是：
 
@@ -84,8 +84,12 @@ powershell -NoProfile -File E:\dsbot-work\tools\cleanup-sandbox.ps1 -TaskId <任
 * 3 个敏感文件（`.env`、`.credentials.yaml`、`.anonymous-user-id`）的 size / mtime / sha256 前 8 位；
 * 主目录顶层条目的新增 / 删除 / 类型变化；
 * `-HashTopLevel`：顶层文件额外记 size/mtime/sha256；
-* **`-Deep`（DBOTS-147 新增）**：递归比对每个子目录与文件（默认只记 size+mtime，不哈希，避免上万文件时跑十几分钟）；
-* `-DeepTimeBudgetSec`：递归的时间预算，超了会打印未走完的子树。
+* **`-Deep`（DBOTS-147 新增，#204 / PR #231）**：递归比对每个子目录与文件（只记 `size + mtime ticks`，不哈希）；
+  目录时间戳有 ±2s 容忍（NTFS 建条目后 ~1ms 内会补写目录时间），文件的 size/mtime 严格比较；
+* `-DeepTimeBudgetSec`：递归的时间预算（默认 60s；`new-sandbox.ps1` 传 300s）。**超预算一律 exit 2**
+  （「无法判定」），并列出没走完的子树；截断时**抑制 REMOVED 类差异**（没走到 ≠ 文件消失），ADDED / 变更照常报；
+* 基线 schema 升为 `dsh-sandbox-home-guard/2`；`-Deep` 的大条目表单独存成 `<基线>.deep.json` 旁边那个文件，
+  `cleanup-sandbox.ps1` 会连它一起删。旧 `/1` 基线带 `-Deep` 跑会明确要求重拍（exit 2）。
 
 ### 4.2 排除清单与理由（`-Deep` 默认排除，`-DeepInclude` 可加回）
 
@@ -95,18 +99,26 @@ powershell -NoProfile -File E:\dsbot-work\tools\cleanup-sandbox.ps1 -TaskId <任
 | --- | --- |
 | `<home>\.cache` | 各种工具缓存（实测 7,950 个文件 / 22.6 GB），随时写 |
 | `<home>\.rustup` | 实测 217,200 个文件，cargo 构建时整树更新 |
-| `<home>\.dsh` | 活跃 DSH home（19.6 万文件 / 10.4 GB），正在跑的 host 会持续写 session |
-| `<home>\AppData`、`<home>\cache`、`<home>\npm-cache`、`<home>\.npm` | 包管理与应用缓存 |
+| `<home>\.dsh`、`<home>\.dsh*` | 活跃 DSH home（19.6 万文件 / 10.4 GB）+ 各种旧副本（`.dsh-editor`/`.dsh.bak`/`.dsh222`），各自实例在写 |
+| `<home>\AppData`、`<home>\cache`、`<home>\npm-cache`、`<home>\.npm`、`<home>\.pnpm*` | 包管理与应用缓存 |
 | `<home>\node_modules` | 依赖目录，安装类测试必写 |
-| 文件：`NTUSER.DAT*`、`ntuser.ini`、`*.log` 顶层滚动日志 | 系统/日志自身节奏 |
+| `<home>\.nuget`、`<home>\.cargo`、`<home>\.bun`、`<home>\.unsloth`、`<home>\.lmstudio` | 包/模型缓存（实测 `.nuget` 7,265 文件 457 MB、`.bun` 26,212、`.unsloth` 21,313），构建与下载在写 |
+| `<home>\.codebase-cli`、`<home>\.pi`、`<home>\.pi-lens`、`<home>\.codegraph`、`<home>\.qoder*` | 编辑器/agent 的索引与会话缓存（实测 58,680 / 50,510 / 11,107 文件），随用随写 |
+| `<home>\.vscode`、`<home>\.git` | 编辑器状态与仓库元数据（任意深度都排除），每次 git 调用都会刷新 |
+| 文件：`NTUSER.DAT*`、`ntuser.ini` | 系统落盘节奏，不是测试写的 |
 
-排除清单是**可审计的**：`-DeepExclude` 换、`-DeepInclude` 反选，报告里必须写出本次用的清单。
+排除清单是**可审计的**：`-DeepExclude` **整体替换**默认清单、`-DeepInclude` 反选（按名或相对路径），
+守卫每次运行都会把「本次实际用的清单 + 每条理由」打出来，报告里直接抄。
+
+为什么清单这么长（实测）：只带前 8 项在真机上跑 60s 预算，只走到 `.nuget` 就被截断（exit 2，51 棵子树没走完）；
+补齐上表后 300s 预算内可走完整棵树，`new-sandbox.ps1` 端到端（探测 + 基线 + 打印）实测 46 秒。
 
 ### 4.3 递归时的三个已知盲点（必须写进报告）
 
 1. **不跟随 junction / 符号链接**（否则会走出沙箱、也走不完）——指向主目录的 junction 里的写入看不见；
-2. 只记 **size + mtime**：同大小同时间戳的内容改写看不见（敏感文件有 sha256 兜底）；
-3. 访问被拒的目录记 `skipped`（输出里给数量），不是「确认没写」。
+   守卫会报跳过的 reparse point 数（本机实测 46–48 个）；
+2. 只记 **size + mtime**：同大小同时间戳的内容改写看不见（3 个敏感文件有 sha256 兜底）；
+3. 访问被拒 / IO 出错的目录记 `skipped`（输出里给数量与前几条路径），不是「确认没写」（本机实测 3–4 个）。
 
 ### 4.4 主目录到底有多大（为什么要预算）
 
