@@ -44,7 +44,7 @@ git worktree remove --force .worktrees/<id>     # 仅在已确认无未提交改
 
 ## 忽略规则
 
-`.worktrees/` 已经写进版本化的 `.gitignore`（#190 合入 `b85ed37f`）：本机 `git check-ignore -v .worktrees` → `.gitignore:8:.worktrees/`。
+`.worktrees/` 已经写进版本化的 `.gitignore`（#190 合入 `b85ed37f`）：本机 `git check-ignore -v .worktrees/` → `.gitignore:8:.worktrees/`（规则带尾斜杠，只匹配目录，所以查的时候要连尾斜杠一起写；写成 `.worktrees` 不带斜杠会 exit 1、什么都不输出，别读成「没生效」）。
 
 它不再只依赖本地的 `.git/info/exclude`——后者在新克隆、换机器或文件被覆盖后就失效，一次 `git add -A` 会把几百棵工作树提交进仓库。`lib/worktree.mjs` 仍会往 `.git/info/exclude` 追加同名条目（本机那份还有一条 `.worktrees/`），现在只是冗余的历史遗留：版本化规则优先，`check-ignore` 报的是 `.gitignore`。
 
