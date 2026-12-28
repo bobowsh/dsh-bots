@@ -9176,12 +9176,18 @@ test('chat: hosts without workspace file reads keep the native preview, open and
     exports.apply(ctx);
     mockFetch();
     const base = globalThis.fetch;
+    const APPS = [
+      { id: 'typora', name: 'Typora', icon: 'data:image/png;base64,AA', default: true },
+      { id: 'notepad', name: 'Notepad', icon: null, default: false },
+    ];
     globalThis.fetch = async (url, init) => {
       const path = String(url);
       if (path === 'api/present.host') return { ok: true, json: async () => ({ name: 'Mac', available: true, fileManager: 'finder' }) };
       if (path.startsWith('api/present.open?')) {
-        asked.push([init?.method, path]);
-        return { ok: true, status: 204, json: async () => null };
+        const method = init?.method ?? 'GET';
+        asked.push([method, path]);
+        // Harness answers a GET with the applications this computer registered for the file's type.
+        return method === 'GET' ? { ok: true, json: async () => APPS } : { ok: true, status: 204, json: async () => null };
       }
       return base(url, init);
     };
@@ -9220,9 +9226,110 @@ test('chat: hosts without workspace file reads keep the native preview, open and
     assert.deepEqual(opened, ['sess-a']);
     assert.deepEqual(resources, [`dsh-resource://file/session/sess-a/${encodeURIComponent('发布清单.md')}`]);
     // Harness can open it on this computer: by where it recorded the file, never by its path.
-    findAll(card('发布清单.md'), (n) => n.props['data-dsh-bots-delivered-open'])[0].props.onClick({ stopPropagation() {} });
+    const button = (attr) => findAll(card('发布清单.md'), (n) => n.props[attr] !== undefined)[0];
+    assert.deepEqual(asked, [['GET', 'api/present.open?sessionId=sess-a&seq=12&index=0']]);
+    // The main button names the OS-marked default application (Harness's own `open.title`), and asks for it.
+    assert.equal(button('data-dsh-bots-delivered-open').props.title, 'Open in Typora');
+    button('data-dsh-bots-delivered-open').props.onClick({ stopPropagation() {} });
     await flush();
-    assert.deepEqual(asked, [['POST', 'api/present.open?sessionId=sess-a&seq=12&index=0']]);
+    assert.deepEqual(asked.at(-1), ['POST', 'api/present.open?sessionId=sess-a&seq=12&index=0']);
+    // `More ways to open`: every registered application with the default marked, then `Show file location`
+    // last, exactly as Harness's menu has them.
+    const items = () => findAll(card('发布清单.md'), (n) => n.props.role === 'menuitem');
+    const openMenu = async () => {
+      button('data-dsh-bots-delivered-apps').props.onClick({ stopPropagation() {} });
+      await rerender();
+    };
+    await openMenu();
+    assert.deepEqual(items().map((n) => collect(n).join('').trim()), ['Typora (default)', 'Notepad', 'Show file location']);
+    items()[1].props.onClick();
+    await rerender();
+    assert.deepEqual(asked.at(-1), ['POST', 'api/present.open?sessionId=sess-a&seq=12&index=0&application=notepad']);
+    await openMenu();
+    items().at(-1).props.onClick();
+    await rerender();
+    assert.deepEqual(asked.at(-1), ['POST', 'api/present.open?sessionId=sess-a&seq=12&index=0&action=reveal']);
+    // Every request carries where Harness recorded the file, never a path this page could aim elsewhere.
+    assert.equal(asked.some(([, path]) => path.includes('/work') || path.includes(encodeURIComponent('/work'))), false);
+    hooks.runCleanups();
+  });
+});
+
+test('chat: a delivered file with no registered application falls back to Show file location, and failures show (DBOTS-140)', async () => {
+  const now = Date.now();
+  const deck = { path: '/work/deck.pptx', name: 'deck.pptx', sessionId: 'sess-b', seq: 4, index: 0 };
+  // What the Host answers: its applications for this file, and how a native action settles.
+  const answer = { apps: [], status: 204 };
+  await withFixtures(() => {
+    MESSAGES.push(
+      { id: 'f1', from: 'user', to: 'bot-a', text: 'Make the deck', at: now - 9_000, kind: 'user', thread: 'panel:sess-b' },
+      { id: 'f2', from: 'bot-a', to: 'user', chat: 'bot-a', text: 'The deck is ready.', at: now - 8_000, kind: 'reply', thread: 'panel:sess-b', delivered: [deck] },
+    );
+  }, async () => {
+    const asked = [];
+    const { exports, hooks } = await loadClient();
+    const { ctx, seen } = fakeContext({ services: {} });
+    exports.apply(ctx);
+    mockFetch();
+    const base = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const path = String(url);
+      if (path === 'api/present.host') return { ok: true, json: async () => ({ name: 'PC', available: true, fileManager: 'explorer' }) };
+      if (path.startsWith('api/present.open?')) {
+        const method = init?.method ?? 'GET';
+        asked.push([method, path]);
+        if (method === 'GET') {
+          return answer.apps === null ? { ok: false, status: 500, json: async () => null } : { ok: true, json: async () => answer.apps };
+        }
+        return { ok: answer.status === 204, status: answer.status, json: async () => null };
+      }
+      return base(url, init);
+    };
+    const panel = seen.slots.find((s) => s.options.name === 'main').component;
+    let tree = await renderSettled(panel, {}, hooks);
+    const rerender = async () => {
+      for (let i = 0; i < 3; i += 1) {
+        hooks.rewind();
+        tree = panel({});
+        await flush();
+      }
+      hooks.rewind();
+      tree = panel({});
+    };
+    findAll(tree, (n) => n.props['data-dsh-bots-row'] === 'bot-a')[0].props.onClick();
+    await rerender();
+    findAll(tree, (n) => n.props['data-dsh-bots-tab'] === 'chat')[0].props.onClick();
+    await rerender();
+    const card = () => findAll(tree, (n) => n.props['data-dsh-bots-delivered-file'] === 'deck.pptx')[0];
+    const button = (attr) => findAll(card(), (n) => n.props[attr] !== undefined)[0];
+    const items = () => findAll(card(), (n) => n.props.role === 'menuitem');
+    // This computer registers no application for the type: the main button is `Show file location`, Harness's fallback.
+    assert.equal(button('data-dsh-bots-delivered-open').props.title, 'Show file location');
+    button('data-dsh-bots-delivered-open').props.onClick({ stopPropagation() {} });
+    await rerender();
+    assert.deepEqual(asked.at(-1), ['POST', 'api/present.open?sessionId=sess-b&seq=4&index=0&action=reveal']);
+    // A Host that cannot list them says so in the menu, and reveal stays the default there.
+    answer.apps = null;
+    button('data-dsh-bots-delivered-apps').props.onClick({ stopPropagation() {} });
+    await rerender();
+    assert.deepEqual(items().map((n) => collect(n).join('').trim()), ['Could not load applications', 'Show file location (default)']);
+    assert.equal(items()[0].props.disabled, true);
+    items()[1].props.onClick();
+    await rerender();
+    assert.deepEqual(asked.at(-1), ['POST', 'api/present.open?sessionId=sess-b&seq=4&index=0&action=reveal']);
+    // A file with no desktop path on this Host (422) says so on the card; a file that is gone (404) does too.
+    answer.apps = [];
+    answer.status = 422;
+    button('data-dsh-bots-delivered-open').props.onClick({ stopPropagation() {} });
+    await rerender();
+    assert.match(collect(card()).join(' '), /This file has no available Host path\. Preview it in the sidebar\./);
+    assert.equal(findAll(card(), (n) => n.props['data-error'] === true).length, 1);
+    answer.status = 404;
+    button('data-dsh-bots-delivered-open').props.onClick({ stopPropagation() {} });
+    await rerender();
+    assert.match(collect(card()).join(' '), /No longer there: moved or deleted/);
+    assert.equal(card().props['data-missing'], true);
+    assert.equal(asked.every(([, path]) => !path.includes('deck.pptx') && !path.includes('/work')), true);
     hooks.runCleanups();
   });
 });
