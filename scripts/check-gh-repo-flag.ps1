@@ -10,7 +10,12 @@
   -----
   * Every `gh <subcommand>` call is checked on its own: one line may hold several
     calls, and `--repo` in one of them does not cover the others. PowerShell `
-    and (outside markdown) sh \ continuations are joined first.
+    and shell/yml \ continuations are joined first.
+  * A trailing comment does not count: `gh pr list  # 记得带 --repo x` is still a
+    call without --repo (the comment is cut before the flag is looked for:
+    # for ps1/psm1/sh/yml, // for js/mjs/cjs, <!-- for markdown).
+  * A splat that is defined in the same file with --repo counts:
+    `$R = @('--repo','x/y')` ... `gh pr list @R`.
   * `--repo <x>`, `--repo=<x>`, `-R <x>` and `-R=<x>` all count (gh 2.88.1 takes
     every one of them).
   * Subcommands that never need a repo pass: auth, config, help, version,
@@ -37,7 +42,7 @@
 [CmdletBinding()]
 param(
   [string[]]$Path = @('.'),
-  [string[]]$Include = @('*.md', '*.ps1', '*.psm1', '*.mjs', '*.js', '*.sh', '*.yml', '*.yaml', '*.txt'),
+  [string[]]$Include = @('*.md', '*.ps1', '*.psm1', '*.mjs', '*.js', '*.cjs', '*.sh', '*.yml', '*.yaml', '*.txt'),
   [string[]]$ExcludeDir = @('.git', 'node_modules', '.worktrees', 'tmp', '.tmp', 'dist', 'obj'),
   [string[]]$AllowSubcommand = @('auth', 'config', 'help', 'version', 'completion', 'extension', 'alias', 'api', 'skills'),
   [switch]$SelfTest,
@@ -65,8 +70,10 @@ $AllowSubcommand = Split-List $AllowSubcommand
 $CallRe = [regex]'(?<![\w.-])gh\s+(?<sub>[a-z][a-z-]*)(?:(?<rest>\s+[a-z][a-z-]*))?'
 $RepoRe = [regex]'(?<![-\w])(?:--repo|-R)(?:=|\s+)\S+'
 # `gh repo <sub> <owner/repo|owner>` - the positional form, since `gh repo` has
-# no --repo flag at all.
+# no --repo flag at all. A later `owner/repo` token also counts, because flags
+# may come first (`gh repo clone -q bobowsh/dsh-bots`).
 $RepoPositionalRe = [regex]'\bgh\s+repo\s+[a-z][a-z-]*\s+(?![-#])(?:[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+(?:\s|$)'
+$OwnerRepoTokenRe = [regex]'(?<![\w.-])[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*'
 $ExemptRe = [regex]'gh-no-repo-ok'
 # Opt-out must be a line of its own; prose mentioning the marker does not count.
 $SkipFileRe = [regex]'(?m)^[ \t]*(?:<!--\s*gh-repo-check:\s*off[^\r\n]*-->|#\s*gh-repo-check:\s*off[^\r\n]*)\r?$'
@@ -85,9 +92,37 @@ $KnownSubcommand = @(
   'gpg-key', 'ssh-key', 'agent-task'
 )
 
+function Get-CodePart([string]$line, [string]$file) {
+  $ext = [IO.Path]::GetExtension($file).ToLowerInvariant()
+  $markers = switch ($ext) {
+    '.js' { @('//') }
+    '.mjs' { @('//') }
+    '.cjs' { @('//') }
+    '.md' { @('<!--') }
+    default { @('#') }
+  }
+  $cut = $line.Length
+  foreach ($m in $markers) {
+    $i = $line.IndexOf($m)
+    if ($i -ge 0 -and $i -lt $cut) { $cut = $i }
+  }
+  return $line.Substring(0, $cut)
+}
+
+# `$R = @('--repo','x/y')` defined in the same file: `gh pr list @R` counts.
+function Get-SplatWithRepo([string]$text) {
+  $names = New-Object System.Collections.Generic.List[string]
+  if (-not $text) { return $names }
+  foreach ($m in [regex]::Matches($text, '(?m)^\s*\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*@\((?<body>[^)]*)\)')) {
+    if ($m.Groups['body'].Value -match '(?:--repo|-R)') { $names.Add($m.Groups['1'].Value) }
+  }
+  return $names
+}
+
 function Get-LogicalLines([string]$file) {
   $raw = @(Get-Content -LiteralPath $file -Encoding UTF8 -ErrorAction Stop)
-  $isMd = $file -like '*.md'
+  $ext = [IO.Path]::GetExtension($file).ToLowerInvariant()
+  $slashContinues = @('.ps1', '.psm1', '.sh', '.yml', '.yaml') -contains $ext
   $out = New-Object System.Collections.Generic.List[object]
   $buf = ''
   $start = 0
@@ -96,7 +131,7 @@ function Get-LogicalLines([string]$file) {
     if (-not $buf) { $start = $i + 1 }
     $trimmed = $line.TrimEnd()
     $cont = $trimmed.EndsWith('`')
-    if (-not $cont -and -not $isMd) { $cont = $trimmed.EndsWith('\') }
+    if (-not $cont -and $slashContinues) { $cont = $trimmed.EndsWith('\') }
     if ($cont) {
       $buf += $trimmed.Substring(0, $trimmed.Length - 1)
       continue
@@ -115,6 +150,7 @@ function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
   if ($text -and $SkipFileRe.IsMatch($text)) {
     return [pscustomobject]@{ File = $file; Skipped = $true; Issues = $issues; Exempt = $exempt }
   }
+  $splatNames = @(Get-SplatWithRepo $text)
   foreach ($entry in (Get-LogicalLines $file)) {
     $line = $entry.Line
     if ($null -eq $line) { continue }
@@ -132,8 +168,15 @@ function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
       # --repo x` must not let the second call cover the first.
       $end = if ($i + 1 -lt $matches.Count) { $matches[$i + 1].Index } else { $line.Length }
       $slice = $line.Substring($m.Index, $end - $m.Index)
-      if ($RepoRe.IsMatch($slice)) { continue }
-      if ($sub -eq 'repo' -and $RepoPositionalRe.IsMatch($slice)) { continue }
+      # A trailing comment never vouches for a call.
+      $code = Get-CodePart $slice $file
+      if ($RepoRe.IsMatch($code)) { continue }
+      if ($sub -eq 'repo' -and ($RepoPositionalRe.IsMatch($code) -or $OwnerRepoTokenRe.IsMatch($code))) { continue }
+      $viaSplat = $false
+      foreach ($nm in $splatNames) {
+        if ($code -match ('@' + [regex]::Escape($nm) + '\b')) { $viaSplat = $true; break }
+      }
+      if ($viaSplat) { continue }
       if ($ExemptRe.IsMatch($line)) {
         $exempt.Add([pscustomobject]@{ File = $file; No = $entry.No; Line = $slice.Trim() })
         continue
@@ -144,11 +187,12 @@ function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
   return [pscustomobject]@{ File = $file; Skipped = $false; Issues = $issues; Exempt = $exempt }
 }
 
-function Expand-Targets([string[]]$paths, [string[]]$include, [string[]]$excludeDir) {
+function Expand-Targets([string[]]$paths, [string[]]$include, [string[]]$excludeDir, [ref]$missing) {
   $files = New-Object System.Collections.Generic.List[string]
   foreach ($p in $paths) {
     if (-not (Test-Path -LiteralPath $p)) {
       Write-Host "[warn] not found: $p" -ForegroundColor Yellow
+      $missing.Value.Add($p) | Out-Null
       continue
     }
     $item = Get-Item -LiteralPath $p -Force
@@ -220,6 +264,17 @@ if ($SelfTest) {
       'gh repo view',
       'gh repo view --json nameWithOwner'
     )
+    Set-Content -LiteralPath (Join-Path $tmp 'comment.ps1') -Encoding UTF8 -Value @(
+      'gh pr list --state open  # 记得带 --repo bobowsh/dsh-bots'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'splat.ps1') -Encoding UTF8 -Value @(
+      "`$R = @('--repo','bobowsh/dsh-bots')",
+      'gh pr list @R --state open'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'repoedge.ps1') -Encoding UTF8 -Value @(
+      'gh repo clone -q bobowsh/dsh-bots',
+      'gh repo list'
+    )
     $prose = (Test-File (Join-Path $tmp 'prose.md') $allow $known)
     $bad = (Test-File (Join-Path $tmp 'bad.ps1') $allow $known)
     $good = (Test-File (Join-Path $tmp 'good.ps1') $allow $known)
@@ -230,6 +285,9 @@ if ($SelfTest) {
     $sub = (Test-File (Join-Path $tmp 'sub.md') $allow $known)
     $repoOk = (Test-File (Join-Path $tmp 'repo.ps1') $allow $known)
     $repoBad = (Test-File (Join-Path $tmp 'repobad.ps1') $allow $known)
+    $comment = (Test-File (Join-Path $tmp 'comment.ps1') $allow $known)
+    $splat = (Test-File (Join-Path $tmp 'splat.ps1') $allow $known)
+    $repoEdge = (Test-File (Join-Path $tmp 'repoedge.ps1') $allow $known)
     $checks = @(
       @{ Name = 'a call without --repo is caught (2 hits)'; Ok = ($bad.Issues.Count -eq 2); Detail = "got $($bad.Issues.Count)" },
       @{ Name = '--repo / -R / --repo= / -R= all count'; Ok = ($good.Issues.Count -eq 0); Detail = "got $($good.Issues.Count)" },
@@ -242,7 +300,10 @@ if ($SelfTest) {
       @{ Name = 'prose mentioning the marker does not switch the file off'; Ok = (-not $prose.Skipped); Detail = '' },
       @{ Name = 'markdown: a trailing backslash is not a continuation'; Ok = ($sub.Issues.Count -eq 1 -and -not $sub.Skipped); Detail = "got $($sub.Issues.Count)" },
       @{ Name = 'gh repo with a positional owner/repo is accepted (no --repo flag exists)'; Ok = ($repoOk.Issues.Count -eq 0); Detail = "got $($repoOk.Issues.Count)" },
-      @{ Name = 'a bare `gh repo view` that falls back to the default is caught'; Ok = ($repoBad.Issues.Count -eq 2); Detail = "got $($repoBad.Issues.Count)" }
+      @{ Name = 'a bare `gh repo view` that falls back to the default is caught'; Ok = ($repoBad.Issues.Count -eq 2); Detail = "got $($repoBad.Issues.Count)" },
+      @{ Name = 'a trailing comment saying --repo does not count'; Ok = ($comment.Issues.Count -eq 1); Detail = "got $($comment.Issues.Count)" },
+      @{ Name = 'a splat defined in the same file with --repo counts'; Ok = ($splat.Issues.Count -eq 0); Detail = "got $($splat.Issues.Count)" },
+      @{ Name = 'gh repo clone/-q with owner/repo counts, a bare gh repo list does not'; Ok = ($repoEdge.Issues.Count -eq 1); Detail = "got $($repoEdge.Issues.Count)" }
     )
     $failed = 0
     foreach ($c in $checks) {
@@ -259,7 +320,14 @@ if ($SelfTest) {
 }
 
 # ---- scan ---------------------------------------------------------------
-$files = Expand-Targets $Path $Include $ExcludeDir
+$missing = New-Object System.Collections.Generic.List[string]
+$files = Expand-Targets $Path $Include $ExcludeDir ([ref]$missing)
+if ($missing.Count -gt 0) {
+  # A typo in -Path must not pass as "clean": exit 0 is this tool's promise.
+  Write-Host "[FAIL] path(s) do not exist: $($missing -join ', ')" -ForegroundColor Red
+  Write-Host '       check the -Path argument (comma separated); nothing was verified' -ForegroundColor Yellow
+  exit 2
+}
 if ($files.Count -eq 0) {
   Write-Host "[FAIL] nothing to scan under: $($Path -join ', ')" -ForegroundColor Red
   exit 2

@@ -47,8 +47,12 @@ powershell -NoProfile -File scripts\check-gh-repo-flag.ps1 -SelfTest
 - 需要仓库的子命令必须出现 `--repo <owner>/<repo>`、`--repo=<owner>/<repo>`、`-R <owner>/<repo>` 或 `-R=<owner>/<repo>`（gh 2.88.1 四种都收）。
 - 免检子命令：`auth`、`config`、`help`、`version`、`completion`、`extension`、`alias`、`api`、`repo set-default`、`skills`。
 - **`gh repo …` 没有 `--repo` 参数**（`gh repo view --repo bobowsh/dsh-bots` 直接 `unknown flag: --repo`，gh 2.88.1 实测）。它认的是**位置参数**：`gh repo view bobowsh/dsh-bots`。检查器把带位置 owner/repo 的 `gh repo` 调用算合规，把裸 `gh repo view`（会回落到默认仓库）判失败。
+- **行尾注释不算数**：`gh pr list --state open  # 记得带 --repo bobowsh/dsh-bots` 仍判失败——`#` 后是注释，真实执行就是没带。判之前会先按文件类型截掉注释（`#` for ps1/sh/yml，`//` for js/mjs/cjs，`<!--` for md）。
+- **splat 算数**：`$R = @('--repo','bobowsh/dsh-bots')` 与同一个文件里的 `gh pr list @R` 视为合规。
+- `-Path` 写错（如 `scritps`）直接 **exit 2**，不会「什么都没扫却报 OK」。
 - 确实不需要 `--repo` 的行，行尾写 `# gh-no-repo-ok: <原因>` 显式豁免（该行所有调用一起豁免，且会打印出来，好事）。
 - 整份文件要跳过（例如本文件要引用错误写法当反例），必须**单独一行**写 `<!-- gh-repo-check: off -->` 或 `# gh-repo-check: off`；正文里提到这个标记不会关闭检查。
+- **要讲解这个标记本身，请写在行内**（像上面这句），不要单独成行，也不要放进代码块——单独成行就是真的跳过整份文件（markdown 里 `# gh-repo-check: off` 还会被当成标题）。
 - 检查器**不扫自己**（它的自检要用不带 `--repo` 的字符串当反例），运行时打印 `[skip-self]` 标明。
 
 ### B. 设默认仓库（让「忘了带」也落到 fork）
