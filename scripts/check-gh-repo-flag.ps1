@@ -101,22 +101,68 @@ function Get-CodePart([string]$line, [string]$file) {
     '.md' { @('<!--') }
     default { @('#') }
   }
-  $cut = $line.Length
-  foreach ($m in $markers) {
-    $i = $line.IndexOf($m)
-    if ($i -ge 0 -and $i -lt $cut) { $cut = $i }
+  # Markers inside quotes are not comments: --body "see #202" keeps its '#'.
+  $quote = [char]0
+  $i = 0
+  while ($i -lt $line.Length) {
+    $ch = $line[$i]
+    if ($quote -ne [char]0) {
+      if ($ch -eq $quote) { $quote = [char]0 }
+      $i++
+      continue
+    }
+    if ($ch -eq '"' -or $ch -eq "'") { $quote = $ch; $i++; continue }
+    foreach ($m in $markers) {
+      if ($i + $m.Length -le $line.Length -and $line.Substring($i, $m.Length) -eq $m) {
+        return $line.Substring(0, $i)
+      }
+    }
+    $i++
   }
-  return $line.Substring(0, $cut)
+  return $line
+}
+
+# `gh repo <sub>` accepts a positional owner or owner/repo as its first
+# non-flag argument; anything after a flag (--json x/y) is a value, not a repo.
+function Test-RepoPositional([string]$code) {
+  $m = [regex]::Match($code, '\bgh\s+repo\s+(?<sub>[a-z][a-z-]*)\s*(?<rest>.*)$')
+  if (-not $m.Success) { return $false }
+  if ($m.Groups['sub'].Value -eq 'set-default') { return $true }
+  $tokens = @($m.Groups['rest'].Value -split '\s+' | Where-Object { $_ })
+  $tokenRe = '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)?$'
+  $pendingFlag = $null
+  foreach ($t in $tokens) {
+    # `gh repo list | Select-String x/y` is a pipeline, not a positional argument.
+    if ($t -match '^[|;]+$' -or $t -match '[|;]$') { break }
+    if ($t.StartsWith('-')) {
+      $pendingFlag = $t
+      if ($t -match '=') { $pendingFlag = $null }
+      continue
+    }
+    $isRepoLike = [regex]::IsMatch($t, $tokenRe)
+    if ($isRepoLike) {
+      # A long flag takes a value: `--json x/y` is not a repo.
+      # A short boolean flag does not: `-q bobowsh/dsh-bots` is a repo.
+      if ($pendingFlag -and $pendingFlag.StartsWith('--')) { $pendingFlag = $null; continue }
+      return $true
+    }
+    $pendingFlag = $null
+  }
+  return $false
 }
 
 # `$R = @('--repo','x/y')` defined in the same file: `gh pr list @R` counts.
-function Get-SplatWithRepo([string]$text) {
-  $names = New-Object System.Collections.Generic.List[string]
-  if (-not $text) { return $names }
-  foreach ($m in [regex]::Matches($text, '(?m)^\s*\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*@\((?<body>[^)]*)\)')) {
-    if ($m.Groups['body'].Value -match '(?:--repo|-R)') { $names.Add($m.Groups['1'].Value) }
+function Get-SplatWithRepo([string]$text, [string]$file) {
+  $map = @{}
+  if (-not $text) { return @() }
+  foreach ($lineText in ($text -split "`r?`n")) {
+    $codeLine = Get-CodePart $lineText $file
+    $m = [regex]::Match($codeLine, '^\s*\$([A-Za-z_][A-Za-z0-9_]*)\s*=\s*@\((?<body>.*)\)\s*$')
+    if (-not $m.Success) { continue }
+    # Anchored token: `--raw` must not pass for `-R`.
+    $map[$m.Groups['1'].Value] = [bool]([regex]::IsMatch($m.Groups['body'].Value, '(?<![\w-])(?:--repo|-R)(?![\w-])'))
   }
-  return $names
+  return @($map.Keys | Where-Object { $map[$_] })
 }
 
 function Get-LogicalLines([string]$file) {
@@ -171,7 +217,7 @@ function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
       # A trailing comment never vouches for a call.
       $code = Get-CodePart $slice $file
       if ($RepoRe.IsMatch($code)) { continue }
-      if ($sub -eq 'repo' -and ($RepoPositionalRe.IsMatch($code) -or $OwnerRepoTokenRe.IsMatch($code))) { continue }
+      if ($sub -eq 'repo' -and (Test-RepoPositional $code)) { continue }
       $viaSplat = $false
       foreach ($nm in $splatNames) {
         if ($code -match ('@' + [regex]::Escape($nm) + '\b')) { $viaSplat = $true; break }
@@ -275,6 +321,23 @@ if ($SelfTest) {
       'gh repo clone -q bobowsh/dsh-bots',
       'gh repo list'
     )
+    Set-Content -LiteralPath (Join-Path $tmp 'quotepound.ps1') -Encoding UTF8 -Value @(
+      'gh pr list --body "see the #202 thread" --repo bobowsh/dsh-bots'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'repoedge2.ps1') -Encoding UTF8 -Value @(
+      'gh repo list  # 见 docs/conventions/gh-cli.md',
+      'gh repo view --json x/y'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'splatraw.ps1') -Encoding UTF8 -Value @(
+      "`$R = @('--raw')",
+      'gh pr list @R'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'searchhash.ps1') -Encoding UTF8 -Value @(
+      'gh pr list --search "#42" --repo bobowsh/dsh-bots'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'pipe.ps1') -Encoding UTF8 -Value @(
+      'gh repo list | Select-String bobowsh/dsh-bots'
+    )
     $prose = (Test-File (Join-Path $tmp 'prose.md') $allow $known)
     $bad = (Test-File (Join-Path $tmp 'bad.ps1') $allow $known)
     $good = (Test-File (Join-Path $tmp 'good.ps1') $allow $known)
@@ -288,6 +351,11 @@ if ($SelfTest) {
     $comment = (Test-File (Join-Path $tmp 'comment.ps1') $allow $known)
     $splat = (Test-File (Join-Path $tmp 'splat.ps1') $allow $known)
     $repoEdge = (Test-File (Join-Path $tmp 'repoedge.ps1') $allow $known)
+    $quotePound = (Test-File (Join-Path $tmp 'quotepound.ps1') $allow $known)
+    $repoEdge2 = (Test-File (Join-Path $tmp 'repoedge2.ps1') $allow $known)
+    $splatRaw = (Test-File (Join-Path $tmp 'splatraw.ps1') $allow $known)
+    $searchHash = (Test-File (Join-Path $tmp 'searchhash.ps1') $allow $known)
+    $pipe = (Test-File (Join-Path $tmp 'pipe.ps1') $allow $known)
     $checks = @(
       @{ Name = 'a call without --repo is caught (2 hits)'; Ok = ($bad.Issues.Count -eq 2); Detail = "got $($bad.Issues.Count)" },
       @{ Name = '--repo / -R / --repo= / -R= all count'; Ok = ($good.Issues.Count -eq 0); Detail = "got $($good.Issues.Count)" },
@@ -303,7 +371,12 @@ if ($SelfTest) {
       @{ Name = 'a bare `gh repo view` that falls back to the default is caught'; Ok = ($repoBad.Issues.Count -eq 2); Detail = "got $($repoBad.Issues.Count)" },
       @{ Name = 'a trailing comment saying --repo does not count'; Ok = ($comment.Issues.Count -eq 1); Detail = "got $($comment.Issues.Count)" },
       @{ Name = 'a splat defined in the same file with --repo counts'; Ok = ($splat.Issues.Count -eq 0); Detail = "got $($splat.Issues.Count)" },
-      @{ Name = 'gh repo clone/-q with owner/repo counts, a bare gh repo list does not'; Ok = ($repoEdge.Issues.Count -eq 1); Detail = "got $($repoEdge.Issues.Count)" }
+      @{ Name = 'gh repo clone/-q with owner/repo counts, a bare gh repo list does not'; Ok = ($repoEdge.Issues.Count -eq 1); Detail = "got $($repoEdge.Issues.Count)" },
+      @{ Name = 'a # inside a quoted argument is not a comment (--repo after it still counts)'; Ok = ($quotePound.Issues.Count -eq 0); Detail = "got $($quotePound.Issues.Count)" },
+      @{ Name = 'gh repo: a path in a comment or a --json value is not an owner/repo'; Ok = ($repoEdge2.Issues.Count -eq 2); Detail = "got $($repoEdge2.Issues.Count)" },
+      @{ Name = 'a splat without --repo (--raw) does not count'; Ok = ($splatRaw.Issues.Count -eq 1); Detail = "got $($splatRaw.Issues.Count)" },
+      @{ Name = 'a # inside a quoted --search value does not cut the --repo after it'; Ok = ($searchHash.Issues.Count -eq 0); Detail = "got $($searchHash.Issues.Count)" },
+      @{ Name = 'a pipeline target is not an owner/repo (gh repo list | Select-String x/y)'; Ok = ($pipe.Issues.Count -eq 1); Detail = "got $($pipe.Issues.Count)" }
     )
     $failed = 0
     foreach ($c in $checks) {

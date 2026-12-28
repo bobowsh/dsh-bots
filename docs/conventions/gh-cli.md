@@ -47,7 +47,8 @@ powershell -NoProfile -File scripts\check-gh-repo-flag.ps1 -SelfTest
 - 需要仓库的子命令必须出现 `--repo <owner>/<repo>`、`--repo=<owner>/<repo>`、`-R <owner>/<repo>` 或 `-R=<owner>/<repo>`（gh 2.88.1 四种都收）。
 - 免检子命令：`auth`、`config`、`help`、`version`、`completion`、`extension`、`alias`、`api`、`repo set-default`、`skills`。
 - **`gh repo …` 没有 `--repo` 参数**（`gh repo view --repo bobowsh/dsh-bots` 直接 `unknown flag: --repo`，gh 2.88.1 实测）。它认的是**位置参数**：`gh repo view bobowsh/dsh-bots`。检查器把带位置 owner/repo 的 `gh repo` 调用算合规，把裸 `gh repo view`（会回落到默认仓库）判失败。
-- **行尾注释不算数**：`gh pr list --state open  # 记得带 --repo bobowsh/dsh-bots` 仍判失败——`#` 后是注释，真实执行就是没带。判之前会先按文件类型截掉注释（`#` for ps1/sh/yml，`//` for js/mjs/cjs，`<!--` for md）。
+- **行尾注释不算数**：`gh pr list --state open  # 记得带 --repo bobowsh/dsh-bots` 仍判失败——`#` 后是注释，真实执行就是没带。判之前按文件类型截注释：**ps1/psm1/sh/yml 用 `#`、js/mjs/cjs 用 `//`、markdown 用 `<!--`**；引号里的标记不算注释（`--search "#42" --repo x` 正常通过）。注意 **markdown 里的 `#` 是标题不是注释**，所以 `.md` 里写成行尾 `# 注释` 不会被截断。
+- **注释掉一条命令不能消警**：独立成行的 `# gh pr list --state open` 仍算一次调用（要么删掉，要么加 `gh-no-repo-ok`）。这是有意的——否则「注释掉坏命令」就能让检查器闭嘴。
 - **splat 算数**：`$R = @('--repo','bobowsh/dsh-bots')` 与同一个文件里的 `gh pr list @R` 视为合规。
 - `-Path` 写错（如 `scritps`）直接 **exit 2**，不会「什么都没扫却报 OK」。
 - 确实不需要 `--repo` 的行，行尾写 `# gh-no-repo-ok: <原因>` 显式豁免（该行所有调用一起豁免，且会打印出来，好事）。
