@@ -17,7 +17,7 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | --- | --- |
 | 命令 | `node --test --test-reporter=spec test/*.test.mjs` |
 | 结果 | tests 1210 · pass 1183 · **fail 26** · skipped 1 |
-| 环境 | Windows 11 22621 · Node v24.14.1 · 系统 locale 中文（zh-CN）· 沙箱 `TEMP=E:\dsbot-work\sandbox\<任务ID>\temp` |
+| 环境 | Windows 10.0.**22631**（23H2）· Node **v24.14.1**（`D:\nodejs\node.exe`；PATH 里默认的 node 是 v24.22.3，照抄命令才对得上）· 系统 locale 中文（zh-CN）· 沙箱 `TEMP=E:\dsbot-work\sandbox\<任务ID>\temp` |
 | 复现性 | 换两个提交（`fbecda0`、`0c8f8c5`）复跑同样 26 条，与分支无关 |
 
 > 只跑单个文件时口径不同：`node --test test/client.test.mjs` = 300 条红 1 条（即下面第 E 类，已由本仓库修复）。全量的 26 条里同样包含它。
@@ -75,13 +75,15 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | a side request is one question with no tools … | `test/cli-agents.test.mjs:474` → `:480` | `false !== true` |
 | local skills: a folder is scanned and linked once … | `test/host.test.mjs:1407` → `:1427` | `'E:\\home\\me\\x' !== '/home/me/x'` |
 
-### E 类 · `legacyDone` 占位符（1 条，本仓库已修）
+### E 类 · `legacyDone` 占位符（1 条）
 
 | 用例 | 位置 | 原文 |
 | --- | --- | --- |
 | task words: every stage, report status and action … | `test/client.test.mjs:6786` → `:6812` | `AssertionError [ERR_ASSERTION]: legacyDone`（actual 含 `{tickets} tasks`） |
 
-守卫要求英文字典里任何一条都不含 `ticket`，而 `legacyDone` 文案的占位符仍叫 `{tickets}`。修法：占位符改 `{tasks}`（`client.js` 的 en/zh 词条与 `summary` 字段同名改），不动守卫。已修后单文件 300 条全绿。
+守卫要求英文字典里任何一条都不含 `ticket`，而 `legacyDone` 文案的占位符仍叫 `{tickets}`。修法：占位符改 `{tasks}`（`client.js` 的 en/zh 词条与 `summary` 字段同名改），不动守卫。
+
+**状态**：修复在 **PR #196**（`eda8753`）里，**尚未合并**。所以在 main 上跑，这一条仍然是红的；在 #196 的分支上跑，单文件 `client.test.mjs` 是 300/300，全量剩 25 条。本清单其余 25 条与它无关，别混在一起判。
 
 ### 未归类（4 条，尚不确定是平台差异还是真缺陷）
 
@@ -93,6 +95,8 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | a project task runs isolated in a git worktree … | `test/tickets-host.test.mjs:1063` → `:1099` | 期望 `task/tcr5v0hq4`，实际 `feat/38-isolated-task`（拿到的分支名不属于本例） |
 
 这 4 条都表现为「取到了另一个用例的数据」，怀疑是同一进程内的模块级状态未被用例间清理（时序/顺序敏感），**没验证**，不要当成平台差异随手关掉。
+
+> 表里的 task id、时间戳、消息原文（如 `tvso6t9ra`、`2026-12-28T15:55:41.390Z`、`欧洲那份加上英国`）**每次跑都不一样**，别拿它们去 grep；判据是「实际值看起来属于另一个用例」这个形状。
 
 ## 判断回归的方式
 
