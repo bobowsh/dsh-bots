@@ -17,10 +17,13 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | --- | --- |
 | 命令 | `node --test --test-reporter=spec test/*.test.mjs` |
 | 结果 | tests 1210 · pass 1183 · **fail 26** · skipped 1 |
-| 环境 | Windows 10.0.**22631**（23H2）· Node **v24.14.1**（`D:\nodejs\node.exe`；PATH 里默认的 node 是 v24.22.3，照抄命令才对得上）· 系统 locale 中文（zh-CN）· 沙箱 `TEMP=E:\dsbot-work\sandbox\<任务ID>\temp` |
+| 环境 | **Windows 11 23H2**（`10.0.22631`）· Node **v24.14.1**（`D:\nodejs\node.exe`；PATH 里默认的 node 是 v24.22.3，照抄命令才对得上）· 系统 locale 中文（zh-CN）· 沙箱 `TEMP=E:\dsbot-work\sandbox\<任务ID>\temp` |
+| 证据等级 | 本清单由两人在两台沙箱里独立复跑（A 级：命令与输出原文可复核）；「Linux CI 上这些是绿的」属**推断**（未在 Linux 上实跑），只作解释用 |
 | 复现性 | 换两个提交（`fbecda0`、`0c8f8c5`）复跑同样 26 条，与分支无关 |
 
 > 只跑单个文件时口径不同：`node --test test/client.test.mjs` = 300 条红 1 条（即下面第 E 类，已由本仓库修复）。全量的 26 条里同样包含它。
+
+> **表里的行号按 base commit `fbecda0` 记**。main 会继续前进（截稿时已到 `b78a205`，`test/host.test.mjs` 的同一批用例行号已经偏移，例如原来的 `:1072` 现在在 `:1102`）。核对时请**按用例名检索**，行号只当定位参考。
 
 ## 五类红 + 4 条未归类
 
