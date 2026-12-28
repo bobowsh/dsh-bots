@@ -2382,6 +2382,8 @@ export function apply(ctx, config, deps = {}) {
   function recordSupplement(t, text) {
     const said = String(text ?? '').trim();
     if (!said) return t;
+    // The person's own words count as theirs: the requester's earlier goes at this trouble start over (#68).
+    tickets.touch(t.id, { human: true });
     return tickets.addSupplement(t.id, { text: said }) ?? t;
   }
 
@@ -4616,6 +4618,7 @@ export function apply(ctx, config, deps = {}) {
       const t = tickets.get(action.ticketId);
       if (!t || t.ended) continue;
       try {
+        beginTriage(t, 'stalled');
         await stallTicket(t, now, { orphaned: true });
       } catch (error) {
         ctx.logger?.warn?.(`bots: orphan check on task ${t.id}: ${error?.message ?? error}`);
