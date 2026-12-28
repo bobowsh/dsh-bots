@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   new-sandbox.ps1  (DBOTS-138, reworked by DBOTS-147)
   Purpose : create the ONE fixed test sandbox for a task, print env settings, PROVE which
@@ -44,6 +44,8 @@ param(
   [int]$Round = 0,
   [switch]$NoBaseline,
   [switch]$NoNodeGuard,
+  [switch]$NoDeep,
+  [int]$DeepTimeBudgetSec = 300,
   [string]$GuardTools
 )
 
@@ -311,16 +313,19 @@ if (-not $NoEnvFile) {
 # ---- automatic begin baseline (DBOTS-147 #3) -----------------------------
 $guardScript = Join-Path $guardTools 'assert-no-home-writes.ps1'
 $baselineCode = $null
+$deepArgs = if (-not $NoDeep) { @('-Deep', '-DeepTimeBudgetSec', "$DeepTimeBudgetSec") } else { @() }
 if (-not $NoBaseline) {
   if (Test-Path -LiteralPath $guardScript -PathType Leaf) {
     Write-Host ''
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $guardScript -Mode begin -TaskId $id | Out-Null
+    $baseOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $guardScript -Mode begin -TaskId $id @deepArgs 2>&1
     $baselineCode = $LASTEXITCODE
     if ($baselineCode -eq 0) {
       Write-Host "[base ] begin baseline saved for '$id' (exit 0)" -ForegroundColor Green
     }
     else {
       Write-Host "[base ] begin baseline FAILED (exit $baselineCode) - -Mode end will have nothing to compare" -ForegroundColor Yellow
+      Write-Host ("        captured {0} line(s) from the guard" -f @($baseOut).Count) -ForegroundColor Yellow
+      foreach ($line in @($baseOut | Select-Object -Last 6)) { Write-Host "        $line" -ForegroundColor Yellow }
     }
   }
   else {
@@ -368,12 +373,13 @@ switch ($Format) {
 }
 
 Write-Host ''
+$deepSwitch = if (-not $NoDeep) { " -Deep -DeepTimeBudgetSec $DeepTimeBudgetSec" } else { '' }
 if ($baselineCode -eq 0) {
-  Write-Host "[end ] run:  powershell -NoProfile -File '$guardScript' -Mode end -TaskId $id"
+  Write-Host "[end ] run:  powershell -NoProfile -File '$guardScript' -Mode end -TaskId $id$deepSwitch"
 }
 else {
-  Write-Host "[end ] run:  powershell -NoProfile -File '$guardScript' -Mode begin -TaskId $id   (baseline missing)"
-  Write-Host "[end ] then: powershell -NoProfile -File '$guardScript' -Mode end   -TaskId $id"
+  Write-Host "[end ] run:  powershell -NoProfile -File '$guardScript' -Mode begin -TaskId $id$deepSwitch   (baseline missing)"
+  Write-Host "[end ] then: powershell -NoProfile -File '$guardScript' -Mode end   -TaskId $id$deepSwitch"
 }
 Write-Host "[clean] then: powershell -NoProfile -File '$guardTools\cleanup-sandbox.ps1' -TaskId $id"
 exit 0

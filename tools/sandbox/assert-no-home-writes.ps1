@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   assert-no-home-writes.ps1  (DBOTS-138; -Deep + coverage report by issue #204 / DBOTS-147)
   Purpose : prove a test run did NOT write into the real user home.
@@ -55,7 +55,12 @@ $ErrorActionPreference = 'Stop'
 # replaces it completely, -DeepInclude forces a name or relative path back in.
 $DEFAULT_DEEP_EXCLUDE = @(
   '.cache', '.rustup', '.dsh', 'AppData', 'cache', 'npm-cache', '.npm', 'node_modules',
-  'NTUSER.DAT', 'NTUSER.DAT*', 'ntuser.ini'
+  'NTUSER.DAT', 'NTUSER.DAT*', 'ntuser.ini',
+  # measured on D:\Users\bobowsh (DBOTS-147): without these the walk of the real home
+  # cannot finish in 300 s, it only reached .nuget before the budget ran out
+  '.nuget', '.cargo', '.bun', '.unsloth', '.lmstudio', '.pnpm', '.pnpm-cache', '.vscode', '.git',
+  '.codebase-cli', '.pi', '.pi-lens', '.codegraph', '.qoder', '.qoderwork', '.qoderworkcn',
+  '.dsh*'
 )
 
 $DEEP_EXCLUDE_REASONS = [ordered]@{
@@ -70,6 +75,23 @@ $DEEP_EXCLUDE_REASONS = [ordered]@{
   'NTUSER.DAT'   = 'Windows registry hive of the loaded profile: continuously flushed by the OS'
   'NTUSER.DAT*'  = 'Windows registry hive of the loaded profile: continuously flushed by the OS'
   'ntuser.ini'   = 'written by Windows at logon/logoff, not by tests'
+  '.nuget'       = 'NuGet package cache (~7,300 files, 457 MB): restored by builds, not by tests'
+  '.cargo'       = 'cargo registry / build cache: high churn during any rust build'
+  '.bun'         = 'bun package + install cache (26,212 files measured): rewritten by installs'
+  '.unsloth'     = 'python/torch model cache (21,313 files measured): never written by a test'
+  '.lmstudio'    = 'LM Studio model cache (1.5 GB): read-only for tests'
+  '.pnpm'        = 'pnpm store metadata: high churn'
+  '.pnpm-cache'  = 'pnpm package cache: high churn'
+  '.vscode'      = 'editor extension + workspace storage: written by the editor, not by tests'
+  '.git'         = 'repository metadata (matched at any depth): index refreshes on every git call'
+  '.codebase-cli' = 'code index cache of the editor agents (58,680 files measured): rebuilt on demand'
+  '.pi'          = 'agent session / index cache (50,510 files measured): high churn'
+  '.pi-lens'     = 'agent lens cache (11,107 files measured): high churn'
+  '.codegraph'   = 'code graph cache: rebuilt on demand'
+  '.qoder'       = 'Qoder editor cache (8,195 files measured): high churn'
+  '.qoderwork'   = 'Qoder workspace cache: high churn'
+  '.qoderworkcn' = 'Qoder workspace cache: high churn'
+  '.dsh*'        = 'every DSH home copy (.dsh-editor / .dsh.bak / .dsh222 ...), written by their own instances'
 }
 
 $MAX_DIFF_LINES = 200      # print at most this many difference lines (total is always counted)

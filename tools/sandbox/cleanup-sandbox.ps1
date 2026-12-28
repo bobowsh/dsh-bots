@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   cleanup-sandbox.ps1  (DBOTS-147 #5)
   Purpose : delete a test sandbox reliably. A plain Remove-Item -Recurse -Force leaves files
@@ -141,8 +141,11 @@ if ($DryRun) {
 if (Remove-Tree $target) {
   Write-Host '[OK] removed on the first attempt (no process had to be stopped)' -ForegroundColor Green
   if (-not $KeepBaseline -and $TaskId) {
-    $bl = Join-Path $rootN "_guard\$TaskId.home-baseline.json"
-    if (Test-Path -LiteralPath $bl) { Remove-Item -LiteralPath $bl -Force -ErrorAction SilentlyContinue; Write-Host "[OK] baseline removed: $bl" -ForegroundColor Green }
+    # -Deep keeps the big entry list in a sibling <baseline>.deep.json: remove both
+    foreach ($bl in @(Get-ChildItem -LiteralPath (Join-Path $rootN '_guard') -Filter "$TaskId.home-baseline.json*" -Force -ErrorAction SilentlyContinue)) {
+      Remove-Item -LiteralPath $bl.FullName -Force -ErrorAction SilentlyContinue
+      Write-Host "[OK] baseline removed: $($bl.Name)" -ForegroundColor Green
+    }
   }
   exit 0
 }
@@ -167,12 +170,14 @@ Write-Host '--- 2. retry ---'
 for ($i = 1; $i -le $Attempts; $i++) {
   if (Remove-Tree $target) {
     Write-Host "[OK] removed on retry $i" -ForegroundColor Green
-    if (-not $KeepBaseline -and $TaskId) {
-      $bl = Join-Path $rootN "_guard\$TaskId.home-baseline.json"
-      if (Test-Path -LiteralPath $bl) { Remove-Item -LiteralPath $bl -Force -ErrorAction SilentlyContinue; Write-Host "[OK] baseline removed: $bl" -ForegroundColor Green }
+  if (-not $KeepBaseline -and $TaskId) {
+    foreach ($bl in @(Get-ChildItem -LiteralPath (Join-Path $rootN '_guard') -Filter "$TaskId.home-baseline.json*" -Force -ErrorAction SilentlyContinue)) {
+      Remove-Item -LiteralPath $bl.FullName -Force -ErrorAction SilentlyContinue
+      Write-Host "[OK] baseline removed: $($bl.Name)" -ForegroundColor Green
     }
-    exit 0
   }
+  exit 0
+}
   Write-Host ("  attempt {0}/{1} did not finish" -f $i, $Attempts) -ForegroundColor DarkYellow
   Start-Sleep -Milliseconds (400 * $i)
 }
