@@ -11,9 +11,11 @@
   * Every `gh <subcommand>` call is checked on its own: one line may hold several
     calls, and `--repo` in one of them does not cover the others. PowerShell `
     and shell/yml \ continuations are joined first.
-  * A trailing comment does not count: `gh pr list  # 记得带 --repo x` is still a
-    call without --repo (the comment is cut before the flag is looked for:
-    # for ps1/psm1/sh/yml, // for js/mjs/cjs, <!-- for markdown).
+  * Comments are cut before the calls are located, so `# gh pr list` or
+    `<!-- gh pr list -->` is not a call at all, and `gh pr list  # 记得带 --repo x`
+    is still a call without --repo (the trailing comment cannot vouch for it).
+    Comment markers: # for ps1/psm1/sh/yml, // for js/mjs/cjs, <!-- for markdown
+    (markdown has no string literals, so an apostrophe is never a quote).
   * A splat that is defined in the same file with --repo counts:
     `$R = @('--repo','x/y')` ... `gh pr list @R`.
   * `--repo <x>`, `--repo=<x>`, `-R <x>` and `-R=<x>` all count (gh 2.88.1 takes
@@ -69,11 +71,6 @@ $AllowSubcommand = Split-List $AllowSubcommand
 
 $CallRe = [regex]'(?<![\w.-])gh\s+(?<sub>[a-z][a-z-]*)(?:(?<rest>\s+[a-z][a-z-]*))?'
 $RepoRe = [regex]'(?<![-\w])(?:--repo|-R)(?:=|\s+)\S+'
-# `gh repo <sub> <owner/repo|owner>` - the positional form, since `gh repo` has
-# no --repo flag at all. A later `owner/repo` token also counts, because flags
-# may come first (`gh repo clone -q bobowsh/dsh-bots`).
-$RepoPositionalRe = [regex]'\bgh\s+repo\s+[a-z][a-z-]*\s+(?![-#])(?:[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+(?:\s|$)'
-$OwnerRepoTokenRe = [regex]'(?<![\w.-])[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*'
 $ExemptRe = [regex]'gh-no-repo-ok'
 # Opt-out must be a line of its own; prose mentioning the marker does not count.
 $SkipFileRe = [regex]'(?m)^[ \t]*(?:<!--\s*gh-repo-check:\s*off[^\r\n]*-->|#\s*gh-repo-check:\s*off[^\r\n]*)\r?$'
@@ -100,6 +97,16 @@ function Get-CodePart([string]$line, [string]$file) {
     '.cjs' { @('//') }
     '.md' { @('<!--') }
     default { @('#') }
+  }
+  # Markdown has no string literals: an apostrophe is just prose, and tracking
+  # it would swallow the `<!--` that starts a comment (fail-open).
+  if ($ext -eq '.md') {
+    $cutMd = $line.Length
+    foreach ($m in $markers) {
+      $i = $line.IndexOf($m)
+      if ($i -ge 0 -and $i -lt $cutMd) { $cutMd = $i }
+    }
+    return $line.Substring(0, $cutMd)
   }
   # Markers inside quotes are not comments: --body "see #202" keeps its '#'.
   $quote = [char]0
@@ -131,10 +138,12 @@ function Test-RepoPositional([string]$code) {
   $tokens = @($m.Groups['rest'].Value -split '\s+' | Where-Object { $_ })
   $tokenRe = '^[A-Za-z0-9_][A-Za-z0-9_.-]*(/[A-Za-z0-9_][A-Za-z0-9_.-]*)?$'
   $pendingFlag = $null
+  $sawFlag = $false
   foreach ($t in $tokens) {
     # `gh repo list | Select-String x/y` is a pipeline, not a positional argument.
     if ($t -match '^[|;]+$' -or $t -match '[|;]$') { break }
     if ($t.StartsWith('-')) {
+      $sawFlag = $true
       $pendingFlag = $t
       if ($t -match '=') { $pendingFlag = $null }
       continue
@@ -144,7 +153,11 @@ function Test-RepoPositional([string]$code) {
       # A long flag takes a value: `--json x/y` is not a repo.
       # A short boolean flag does not: `-q bobowsh/dsh-bots` is a repo.
       if ($pendingFlag -and $pendingFlag.StartsWith('--')) { $pendingFlag = $null; continue }
-      return $true
+      # owner/repo is unambiguous anywhere; a bare owner only as the first
+      # argument. Otherwise `gh repo list -L 30` would pass on the count.
+      if ($t.Contains('/') -or -not $sawFlag) { return $true }
+      $pendingFlag = $null
+      continue
     }
     $pendingFlag = $null
   }
@@ -196,11 +209,14 @@ function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
   if ($text -and $SkipFileRe.IsMatch($text)) {
     return [pscustomobject]@{ File = $file; Skipped = $true; Issues = $issues; Exempt = $exempt }
   }
-  $splatNames = @(Get-SplatWithRepo $text)
+  $splatNames = @(Get-SplatWithRepo $text $file)
   foreach ($entry in (Get-LogicalLines $file)) {
     $line = $entry.Line
     if ($null -eq $line) { continue }
-    $matches = @($CallRe.Matches($line))
+    # Comments are cut BEFORE the calls are located: a command written inside a
+    # comment is not a command (`<!-- gh pr list -->`, `# gh pr list`).
+    $codeLine = Get-CodePart $line $file
+    $matches = @($CallRe.Matches($codeLine))
     for ($i = 0; $i -lt $matches.Count; $i++) {
       $m = $matches[$i]
       $sub = $m.Groups['sub'].Value
@@ -212,10 +228,8 @@ function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
       if (-not $needsRepo) { continue }
       # Only this call's own slice may vouch for it: `gh pr list; gh issue list
       # --repo x` must not let the second call cover the first.
-      $end = if ($i + 1 -lt $matches.Count) { $matches[$i + 1].Index } else { $line.Length }
-      $slice = $line.Substring($m.Index, $end - $m.Index)
-      # A trailing comment never vouches for a call.
-      $code = Get-CodePart $slice $file
+      $end = if ($i + 1 -lt $matches.Count) { $matches[$i + 1].Index } else { $codeLine.Length }
+      $code = $codeLine.Substring($m.Index, $end - $m.Index)
       if ($RepoRe.IsMatch($code)) { continue }
       if ($sub -eq 'repo' -and (Test-RepoPositional $code)) { continue }
       $viaSplat = $false
@@ -224,10 +238,10 @@ function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
       }
       if ($viaSplat) { continue }
       if ($ExemptRe.IsMatch($line)) {
-        $exempt.Add([pscustomobject]@{ File = $file; No = $entry.No; Line = $slice.Trim() })
+        $exempt.Add([pscustomobject]@{ File = $file; No = $entry.No; Line = $code.Trim() })
         continue
       }
-      $issues.Add([pscustomobject]@{ File = $file; No = $entry.No; Sub = $sub; Line = $slice.Trim() })
+      $issues.Add([pscustomobject]@{ File = $file; No = $entry.No; Sub = $sub; Line = $code.Trim() })
     }
   }
   return [pscustomobject]@{ File = $file; Skipped = $false; Issues = $issues; Exempt = $exempt }
@@ -273,7 +287,11 @@ if ($SelfTest) {
     )
     Set-Content -LiteralPath (Join-Path $tmp 'bad.ps1') -Encoding UTF8 -Value @(
       'gh pr list --state open',
-      '# gh repo view  # also a call'
+      'gh repo view'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'commented.ps1') -Encoding UTF8 -Value @(
+      '# gh pr list --state open',
+      '# gh repo view'
     )
     Set-Content -LiteralPath (Join-Path $tmp 'continuation.ps1') -Encoding UTF8 -Value @(
       'gh pr view 196 `',
@@ -328,6 +346,10 @@ if ($SelfTest) {
       'gh repo list  # 见 docs/conventions/gh-cli.md',
       'gh repo view --json x/y'
     )
+    Set-Content -LiteralPath (Join-Path $tmp 'repocount.ps1') -Encoding UTF8 -Value @(
+      'gh repo list -L 30',
+      'gh repo view bobowsh'
+    )
     Set-Content -LiteralPath (Join-Path $tmp 'splatraw.ps1') -Encoding UTF8 -Value @(
       "`$R = @('--raw')",
       'gh pr list @R'
@@ -338,8 +360,27 @@ if ($SelfTest) {
     Set-Content -LiteralPath (Join-Path $tmp 'pipe.ps1') -Encoding UTF8 -Value @(
       'gh repo list | Select-String bobowsh/dsh-bots'
     )
+    # markdown: an apostrophe is prose, not a string delimiter
+    Set-Content -LiteralPath (Join-Path $tmp 'mdapos.md') -Encoding UTF8 -Value @(
+      'Run `gh pr list` when it''s safe <!-- the usual flag is --repo bobowsh/dsh-bots -->'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'mdapos2.md') -Encoding UTF8 -Value @(
+      'Use --repo when it''s unclear <!-- gh pr list --state open -->'
+    )
+    # a splat defined in a .js file strips // comments before reading the body
+    Set-Content -LiteralPath (Join-Path $tmp 'splatjs.js') -Encoding UTF8 -Value @(
+      "`$R = @('--repo','bobowsh/dsh-bots') // trailing note",
+      'gh pr list @R'
+    )
+    # the last assignment wins
+    Set-Content -LiteralPath (Join-Path $tmp 'splatre.ps1') -Encoding UTF8 -Value @(
+      "`$R = @('--repo','bobowsh/dsh-bots')",
+      "`$R = @('-q')",
+      'gh pr list @R'
+    )
     $prose = (Test-File (Join-Path $tmp 'prose.md') $allow $known)
     $bad = (Test-File (Join-Path $tmp 'bad.ps1') $allow $known)
+    $commented = (Test-File (Join-Path $tmp 'commented.ps1') $allow $known)
     $good = (Test-File (Join-Path $tmp 'good.ps1') $allow $known)
     $cont = (Test-File (Join-Path $tmp 'continuation.ps1') $allow $known)
     $two = (Test-File (Join-Path $tmp 'twocalls.ps1') $allow $known)
@@ -353,11 +394,17 @@ if ($SelfTest) {
     $repoEdge = (Test-File (Join-Path $tmp 'repoedge.ps1') $allow $known)
     $quotePound = (Test-File (Join-Path $tmp 'quotepound.ps1') $allow $known)
     $repoEdge2 = (Test-File (Join-Path $tmp 'repoedge2.ps1') $allow $known)
+    $repoCount = (Test-File (Join-Path $tmp 'repocount.ps1') $allow $known)
     $splatRaw = (Test-File (Join-Path $tmp 'splatraw.ps1') $allow $known)
     $searchHash = (Test-File (Join-Path $tmp 'searchhash.ps1') $allow $known)
     $pipe = (Test-File (Join-Path $tmp 'pipe.ps1') $allow $known)
+    $mdApos = (Test-File (Join-Path $tmp 'mdapos.md') $allow $known)
+    $mdApos2 = (Test-File (Join-Path $tmp 'mdapos2.md') $allow $known)
+    $splatJs = (Test-File (Join-Path $tmp 'splatjs.js') $allow $known)
+    $splatRe = (Test-File (Join-Path $tmp 'splatre.ps1') $allow $known)
     $checks = @(
-      @{ Name = 'a call without --repo is caught (2 hits)'; Ok = ($bad.Issues.Count -eq 2); Detail = "got $($bad.Issues.Count)" },
+      @{ Name = 'calls without --repo are caught (2 hits)'; Ok = ($bad.Issues.Count -eq 2); Detail = "got $($bad.Issues.Count)" },
+      @{ Name = 'a command written inside a comment is not a call'; Ok = ($commented.Issues.Count -eq 0); Detail = "got $($commented.Issues.Count)" },
       @{ Name = '--repo / -R / --repo= / -R= all count'; Ok = ($good.Issues.Count -eq 0); Detail = "got $($good.Issues.Count)" },
       @{ Name = 'a PowerShell continuation line is joined and caught'; Ok = ($cont.Issues.Count -eq 1); Detail = "got $($cont.Issues.Count)" },
       @{ Name = 'one call does not vouch for its neighbour on the same line'; Ok = ($two.Issues.Count -eq 2); Detail = "got $($two.Issues.Count)" },
@@ -374,9 +421,14 @@ if ($SelfTest) {
       @{ Name = 'gh repo clone/-q with owner/repo counts, a bare gh repo list does not'; Ok = ($repoEdge.Issues.Count -eq 1); Detail = "got $($repoEdge.Issues.Count)" },
       @{ Name = 'a # inside a quoted argument is not a comment (--repo after it still counts)'; Ok = ($quotePound.Issues.Count -eq 0); Detail = "got $($quotePound.Issues.Count)" },
       @{ Name = 'gh repo: a path in a comment or a --json value is not an owner/repo'; Ok = ($repoEdge2.Issues.Count -eq 2); Detail = "got $($repoEdge2.Issues.Count)" },
+      @{ Name = 'gh repo: a flag value (`-L 30`) is not an owner, a bare owner first is'; Ok = ($repoCount.Issues.Count -eq 1); Detail = "got $($repoCount.Issues.Count)" },
       @{ Name = 'a splat without --repo (--raw) does not count'; Ok = ($splatRaw.Issues.Count -eq 1); Detail = "got $($splatRaw.Issues.Count)" },
       @{ Name = 'a # inside a quoted --search value does not cut the --repo after it'; Ok = ($searchHash.Issues.Count -eq 0); Detail = "got $($searchHash.Issues.Count)" },
-      @{ Name = 'a pipeline target is not an owner/repo (gh repo list | Select-String x/y)'; Ok = ($pipe.Issues.Count -eq 1); Detail = "got $($pipe.Issues.Count)" }
+      @{ Name = 'a pipeline target is not an owner/repo (gh repo list | Select-String x/y)'; Ok = ($pipe.Issues.Count -eq 1); Detail = "got $($pipe.Issues.Count)" },
+      @{ Name = 'markdown: an apostrophe does not swallow the comment (fail-closed)'; Ok = ($mdApos.Issues.Count -eq 1); Detail = "got $($mdApos.Issues.Count)" },
+      @{ Name = 'markdown: a call inside <!-- --> is a comment, not a call'; Ok = ($mdApos2.Issues.Count -eq 0); Detail = "got $($mdApos2.Issues.Count)" },
+      @{ Name = 'a .js splat definition strips // before reading --repo'; Ok = ($splatJs.Issues.Count -eq 0); Detail = "got $($splatJs.Issues.Count)" },
+      @{ Name = 'a splat reassigned without --repo fails (last assignment wins)'; Ok = ($splatRe.Issues.Count -eq 1); Detail = "got $($splatRe.Issues.Count)" }
     )
     $failed = 0
     foreach ($c in $checks) {
