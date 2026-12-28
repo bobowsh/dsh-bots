@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   cleanup-sandbox.ps1  (DBOTS-147 #5)
   Purpose : delete a test sandbox reliably. A plain Remove-Item -Recurse -Force leaves files

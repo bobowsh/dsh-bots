@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   new-sandbox.ps1  (DBOTS-138, reworked by DBOTS-147)
   Purpose : create the ONE fixed test sandbox for a task, print env settings, PROVE which

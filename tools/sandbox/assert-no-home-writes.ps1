@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   assert-no-home-writes.ps1  (DBOTS-138; -Deep + coverage report by issue #204 / DBOTS-147)
   Purpose : prove a test run did NOT write into the real user home.
