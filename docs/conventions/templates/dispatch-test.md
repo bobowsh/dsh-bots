@@ -38,4 +38,4 @@ powershell -NoProfile -File E:\dsbot-work\tools\new-sandbox.ps1 <任务ID> -Clea
 ## 纪律
 
 - **不自行合并、不部署、不重启宿主**；要合并等用户/@atlas 拍板。
-- 临时目录只用沙箱与 `E:\dsbot-work\tmp-verify\<任务ID>`，不要往 `E:\` 根或仓库里丢垃圾。
+- 临时目录只用沙箱与 `E:\tmp-verify\<任务ID>`（早期任务用的 `E:\dsbot-work\tmp-verify\<任务ID>` 仍在用；以派单里写的那条为准），不要往 `E:\` 根或仓库里丢垃圾。

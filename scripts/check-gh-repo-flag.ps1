@@ -3,20 +3,24 @@
   check-gh-repo-flag.ps1  (DBOTS-147④)
   Purpose : catch every `gh` call in this repo that forgot `--repo <owner>/<repo>`.
             On this machine an unqualified gh call resolves to the UPSTREAM repo
-            (kadaliao/dsh-bots) without any error, so a "PR 列表为空" reads like
-            "都合并了" - see docs/conventions/gh-cli.md.
+            (kadaliao/dsh-bots) without any error, so an empty PR list reads like
+            "everything is merged" - see docs/conventions/gh-cli.md.
 
   Rules
   -----
-  * A line that calls `gh <subcommand>` is checked (PowerShell ` and sh \ line
-    continuations are joined first).
-  * Subcommands that never need a repo are allowed: auth, config, help, version,
+  * Every `gh <subcommand>` call is checked on its own: one line may hold several
+    calls, and `--repo` in one of them does not cover the others. PowerShell `
+    and (outside markdown) sh \ continuations are joined first.
+  * `--repo <x>`, `--repo=<x>`, `-R <x>` and `-R=<x>` all count (gh 2.88.1 takes
+    every one of them).
+  * Subcommands that never need a repo pass: auth, config, help, version,
     completion, extension, alias, api, skills, and `gh repo set-default`.
-  * Everything else needs `--repo <owner>/<repo>` or `-R <owner>/<repo>`.
-  * A line that ends with a `# gh-no-repo-ok: <why>` comment is allowed (and
-    reported as an exemption, so it stays visible).
-  * A file carrying `gh-repo-check: off` anywhere is skipped as a whole (used by
-    docs/conventions/gh-cli.md, which quotes the wrong commands on purpose).
+  * A line may opt out with a `# gh-no-repo-ok: <why>` comment; every call on
+    that line is exempt (each one is reported, so the exemption stays visible).
+  * A file may opt out as a whole only with a LINE of its own that is exactly
+    `<!-- gh-repo-check: off -->` or `# gh-repo-check: off` (markdown code that
+    quotes the wrong commands, such as docs/conventions/gh-cli.md). Prose that
+    merely mentions the marker does not switch the check off.
 
   Exit : 0 nothing to fix | 1 at least one call without --repo | 2 usage problem
 
@@ -28,8 +32,9 @@
 #>
 [CmdletBinding()]
 param(
-  [string[]]$Path = @('docs', 'scripts', '.github'),
+  [string[]]$Path = @('.'),
   [string[]]$Include = @('*.md', '*.ps1', '*.psm1', '*.mjs', '*.js', '*.sh', '*.yml', '*.yaml', '*.txt'),
+  [string[]]$ExcludeDir = @('.git', 'node_modules', '.worktrees', 'tmp', '.tmp', 'dist', 'obj'),
   [string[]]$AllowSubcommand = @('auth', 'config', 'help', 'version', 'completion', 'extension', 'alias', 'api', 'skills'),
   [switch]$SelfTest,
   [switch]$Quiet
@@ -50,12 +55,18 @@ function Split-List([string[]]$values) {
 }
 $Path = Split-List $Path
 $Include = Split-List $Include
+$ExcludeDir = Split-List $ExcludeDir
 $AllowSubcommand = Split-List $AllowSubcommand
 
 $CallRe = [regex]'(?<![\w.-])gh\s+(?<sub>[a-z][a-z-]*)(?:(?<rest>\s+[a-z][a-z-]*))?'
-$RepoRe = [regex]'(?:--repo|-R)\s+\S+'
+$RepoRe = [regex]'(?<![-\w])(?:--repo|-R)(?:=|\s+)\S+'
 $ExemptRe = [regex]'gh-no-repo-ok'
-$SkipFileRe = [regex]'gh-repo-check:\s*off'
+# Opt-out must be a line of its own; prose mentioning the marker does not count.
+$SkipFileRe = [regex]'(?m)^[ \t]*(?:<!--\s*gh-repo-check:\s*off[^\r\n]*-->|#\s*gh-repo-check:\s*off[^\r\n]*)\r?$'
+
+# The self-test below builds fixture text that is unformatted on purpose, so
+# this one file never scans itself. Narrow and printed - not a marker.
+$SelfPath = $PSCommandPath
 
 # Only these words after `gh` are subcommands. Without this, prose such as
 # "otherwise the gh CLI login ..." or "gh is missing" would be flagged.
@@ -69,6 +80,7 @@ $KnownSubcommand = @(
 
 function Get-LogicalLines([string]$file) {
   $raw = @(Get-Content -LiteralPath $file -Encoding UTF8 -ErrorAction Stop)
+  $isMd = $file -like '*.md'
   $out = New-Object System.Collections.Generic.List[object]
   $buf = ''
   $start = 0
@@ -76,7 +88,8 @@ function Get-LogicalLines([string]$file) {
     $line = $raw[$i]
     if (-not $buf) { $start = $i + 1 }
     $trimmed = $line.TrimEnd()
-    $cont = $trimmed.EndsWith('`') -or $trimmed.EndsWith('\')
+    $cont = $trimmed.EndsWith('`')
+    if (-not $cont -and -not $isMd) { $cont = $trimmed.EndsWith('\') }
     if ($cont) {
       $buf += $trimmed.Substring(0, $trimmed.Length - 1)
       continue
@@ -88,7 +101,7 @@ function Get-LogicalLines([string]$file) {
   return $out
 }
 
-function Test-File([string]$file, [string[]]$allow) {
+function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
   $issues = New-Object System.Collections.Generic.List[object]
   $exempt = New-Object System.Collections.Generic.List[object]
   $text = Get-Content -LiteralPath $file -Raw -Encoding UTF8 -ErrorAction Stop
@@ -98,27 +111,32 @@ function Test-File([string]$file, [string[]]$allow) {
   foreach ($entry in (Get-LogicalLines $file)) {
     $line = $entry.Line
     if ($null -eq $line) { continue }
-    foreach ($m in $CallRe.Matches($line)) {
-      if (-not $m.Success) { continue }
+    $matches = @($CallRe.Matches($line))
+    for ($i = 0; $i -lt $matches.Count; $i++) {
+      $m = $matches[$i]
       $sub = $m.Groups['sub'].Value
       $rest = if ($m.Groups['rest'].Success) { $m.Groups['rest'].Value.Trim() } else { '' }
-      if ($KnownSubcommand -notcontains $sub) { continue }
+      if ($known -notcontains $sub) { continue }
       $needsRepo = $true
       if ($allow -contains $sub) { $needsRepo = $false }
       if ($sub -eq 'repo' -and $rest -eq 'set-default') { $needsRepo = $false }
       if (-not $needsRepo) { continue }
-      if ($RepoRe.IsMatch($line)) { continue }
+      # Only this call's own slice may vouch for it: `gh pr list; gh issue list
+      # --repo x` must not let the second call cover the first.
+      $end = if ($i + 1 -lt $matches.Count) { $matches[$i + 1].Index } else { $line.Length }
+      $slice = $line.Substring($m.Index, $end - $m.Index)
+      if ($RepoRe.IsMatch($slice)) { continue }
       if ($ExemptRe.IsMatch($line)) {
-        $exempt.Add([pscustomobject]@{ File = $file; No = $entry.No; Line = $line.Trim() })
+        $exempt.Add([pscustomobject]@{ File = $file; No = $entry.No; Line = $slice.Trim() })
         continue
       }
-      $issues.Add([pscustomobject]@{ File = $file; No = $entry.No; Sub = $sub; Line = $line.Trim() })
+      $issues.Add([pscustomobject]@{ File = $file; No = $entry.No; Sub = $sub; Line = $slice.Trim() })
     }
   }
   return [pscustomobject]@{ File = $file; Skipped = $false; Issues = $issues; Exempt = $exempt }
 }
 
-function Expand-Targets([string[]]$paths, [string[]]$include) {
+function Expand-Targets([string[]]$paths, [string[]]$include, [string[]]$excludeDir) {
   $files = New-Object System.Collections.Generic.List[string]
   foreach ($p in $paths) {
     if (-not (Test-Path -LiteralPath $p)) {
@@ -127,10 +145,14 @@ function Expand-Targets([string[]]$paths, [string[]]$include) {
     }
     $item = Get-Item -LiteralPath $p -Force
     if ($item.PSIsContainer) {
-      foreach ($f in (Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue)) {
-        $hit = $false
-        foreach ($pat in $include) { if ($f.Name -like $pat) { $hit = $true; break } }
-        if ($hit) { $files.Add($f.FullName) }
+      $all = @(Get-ChildItem -LiteralPath $item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue)
+      foreach ($f in $all) {
+        $skipIt = $false
+        foreach ($part in ($f.FullName.Substring($item.FullName.Length).TrimStart('\') -split '[\\/]')) {
+          if ($excludeDir -contains $part) { $skipIt = $true; break }
+        }
+        if ($skipIt) { continue }
+        foreach ($pat in $include) { if ($f.Name -like $pat) { $files.Add($f.FullName); break } }
       }
     }
     else { $files.Add($item.FullName) }
@@ -140,12 +162,16 @@ function Expand-Targets([string[]]$paths, [string[]]$include) {
 
 # ---- self test -----------------------------------------------------------
 if ($SelfTest) {
+  $known = $KnownSubcommand
+  $allow = @('auth', 'config', 'help', 'version', 'completion', 'extension', 'alias', 'api', 'skills')
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("gh-repo-flag-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
   New-Item -ItemType Directory -Path $tmp | Out-Null
   try {
     Set-Content -LiteralPath (Join-Path $tmp 'good.ps1') -Encoding UTF8 -Value @(
       'gh pr list --repo bobowsh/dsh-bots --state open',
-      'gh issue view 1 -R bobowsh/dsh-bots'
+      'gh issue view 1 -R bobowsh/dsh-bots',
+      'gh pr list --repo=bobowsh/dsh-bots',
+      'gh pr list -R=bobowsh/dsh-bots'
     )
     Set-Content -LiteralPath (Join-Path $tmp 'bad.ps1') -Encoding UTF8 -Value @(
       'gh pr list --state open',
@@ -155,7 +181,11 @@ if ($SelfTest) {
       'gh pr view 196 `',
       '  --json number'
     )
-    Set-Content -LiteralPath (join-path $tmp 'exempt.md') -Encoding UTF8 -Value @(
+    Set-Content -LiteralPath (Join-Path $tmp 'twocalls.ps1') -Encoding UTF8 -Value @(
+      'gh pr list; gh issue list --repo bobowsh/dsh-bots',
+      'gh pr list --repo bobowsh/dsh-bots; gh issue list'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'exempt.md') -Encoding UTF8 -Value @(
       'gh auth status',
       'gh repo set-default bobowsh/dsh-bots',
       'gh pr view 1 # gh-no-repo-ok: demo'
@@ -166,23 +196,33 @@ if ($SelfTest) {
     )
     Set-Content -LiteralPath (Join-Path $tmp 'prose.md') -Encoding UTF8 -Value @(
       'first, otherwise the `gh` CLI login on this machine (`gh auth login`) is used.',
-      'when nobody is logged in, gh is missing or the token is too narrow.'
+      'when nobody is logged in, gh is missing or the token is too narrow.',
+      'A file may opt out with a line saying gh-repo-check: off in it.'
     )
-    $allow = @('auth', 'config', 'help', 'version', 'completion', 'extension', 'alias', 'api', 'skills')
-    $prose = (Test-File (Join-Path $tmp 'prose.md') $allow).Issues.Count
-    $bad = (Test-File (Join-Path $tmp 'bad.ps1') $allow).Issues.Count
-    $good = (Test-File (Join-Path $tmp 'good.ps1') $allow).Issues.Count
-    $cont = (Test-File (Join-Path $tmp 'continuation.ps1') $allow).Issues.Count
-    $ex = (Test-File (Join-Path $tmp 'exempt.md') $allow)
-    $skip = (Test-File (Join-Path $tmp 'skipped.md') $allow)
+    Set-Content -LiteralPath (Join-Path $tmp 'sub.md') -Encoding UTF8 -Value @(
+      'Use `gh pr list --repo bobowsh/dsh-bots` in scripts.',
+      'A path line that ends with a backslash does not continue here C:\foo\',
+      'gh pr view 1'
+    )
+    $prose = (Test-File (Join-Path $tmp 'prose.md') $allow $known)
+    $bad = (Test-File (Join-Path $tmp 'bad.ps1') $allow $known)
+    $good = (Test-File (Join-Path $tmp 'good.ps1') $allow $known)
+    $cont = (Test-File (Join-Path $tmp 'continuation.ps1') $allow $known)
+    $two = (Test-File (Join-Path $tmp 'twocalls.ps1') $allow $known)
+    $ex = (Test-File (Join-Path $tmp 'exempt.md') $allow $known)
+    $skip = (Test-File (Join-Path $tmp 'skipped.md') $allow $known)
+    $sub = (Test-File (Join-Path $tmp 'sub.md') $allow $known)
     $checks = @(
-      @{ Name = 'a call without --repo is caught (2 hits)'; Ok = ($bad -eq 2); Detail = "got $bad" },
-      @{ Name = '--repo / -R makes it clean'; Ok = ($good -eq 0); Detail = "got $good" },
-      @{ Name = 'a PowerShell continuation line is joined and caught'; Ok = ($cont -eq 1); Detail = "got $cont" },
+      @{ Name = 'a call without --repo is caught (2 hits)'; Ok = ($bad.Issues.Count -eq 2); Detail = "got $($bad.Issues.Count)" },
+      @{ Name = '--repo / -R / --repo= / -R= all count'; Ok = ($good.Issues.Count -eq 0); Detail = "got $($good.Issues.Count)" },
+      @{ Name = 'a PowerShell continuation line is joined and caught'; Ok = ($cont.Issues.Count -eq 1); Detail = "got $($cont.Issues.Count)" },
+      @{ Name = 'one call does not vouch for its neighbour on the same line'; Ok = ($two.Issues.Count -eq 2); Detail = "got $($two.Issues.Count)" },
       @{ Name = 'exempt subcommands pass'; Ok = ($ex.Issues.Count -eq 0); Detail = "got $($ex.Issues.Count)" },
-      @{ Name = 'the explicit gh-no-repo-ok marker is reported, not failed'; Ok = ($ex.Exempt.Count -eq 1); Detail = "got $($ex.Exempt.Count)" },
-      @{ Name = 'a file with gh-repo-check: off is skipped'; Ok = ($skip.Skipped -and $skip.Issues.Count -eq 0); Detail = '' },
-      @{ Name = 'prose that merely mentions gh is not flagged'; Ok = ($prose -eq 0); Detail = "got $prose" }
+      @{ Name = 'the gh-no-repo-ok marker exempts the line, and is reported'; Ok = ($ex.Exempt.Count -eq 1); Detail = "got $($ex.Exempt.Count)" },
+      @{ Name = 'a file with its own gh-repo-check: off line is skipped'; Ok = ($skip.Skipped -and $skip.Issues.Count -eq 0); Detail = '' },
+      @{ Name = 'prose mentioning gh is not flagged'; Ok = ($prose.Issues.Count -eq 0); Detail = "got $($prose.Issues.Count)" },
+      @{ Name = 'prose mentioning the marker does not switch the file off'; Ok = (-not $prose.Skipped); Detail = '' },
+      @{ Name = 'markdown: a trailing backslash is not a continuation'; Ok = ($sub.Issues.Count -eq 1 -and -not $sub.Skipped); Detail = "got $($sub.Issues.Count)" }
     )
     $failed = 0
     foreach ($c in $checks) {
@@ -199,7 +239,7 @@ if ($SelfTest) {
 }
 
 # ---- scan ---------------------------------------------------------------
-$files = Expand-Targets $Path $Include
+$files = Expand-Targets $Path $Include $ExcludeDir
 if ($files.Count -eq 0) {
   Write-Host "[FAIL] nothing to scan under: $($Path -join ', ')" -ForegroundColor Red
   exit 2
@@ -209,7 +249,8 @@ $allIssues = New-Object System.Collections.Generic.List[object]
 $allExempt = New-Object System.Collections.Generic.List[object]
 $skipped = New-Object System.Collections.Generic.List[string]
 foreach ($f in $files) {
-  $r = Test-File $f $AllowSubcommand
+  if ($SelfPath -and ($f -ieq $SelfPath)) { continue }
+  $r = Test-File $f $AllowSubcommand $KnownSubcommand
   if ($r.Skipped) { $skipped.Add($f) }
   foreach ($i in $r.Issues) { $allIssues.Add($i) }
   foreach ($e in $r.Exempt) { $allExempt.Add($e) }
@@ -219,6 +260,7 @@ if (-not $Quiet) {
   Write-Host "scanned files: $($files.Count) ($($skipped.Count) skipped by marker)"
 }
 foreach ($s in $skipped) { if (-not $Quiet) { Write-Host "  [skip] $s" -ForegroundColor DarkGray } }
+if (-not $Quiet -and $SelfPath) { Write-Host "  [skip-self] $SelfPath (its self-test builds unformatted fixtures on purpose)" -ForegroundColor DarkGray }
 foreach ($e in $allExempt) {
   if (-not $Quiet) { Write-Host "  [ok-by-marker] $($e.File):$($e.No)  $($e.Line)" -ForegroundColor DarkGray }
 }
@@ -234,7 +276,7 @@ foreach ($i in $allIssues) {
   Write-Host ("      $($i.Line)")
 }
 Write-Host ''
-Write-Host 'fix: add `--repo bobowsh/<repo>` (or `-R bobowsh/<repo>`), or set the fallback once:' -ForegroundColor Yellow
+Write-Host 'fix: add `--repo bobowsh/<repo>` (or `-R bobowsh/<repo>`) to that call, or set the fallback once:' -ForegroundColor Yellow
 Write-Host '     gh repo set-default bobowsh/<repo>' -ForegroundColor Yellow
 Write-Host 'why: see docs/conventions/gh-cli.md' -ForegroundColor Yellow
 exit 1

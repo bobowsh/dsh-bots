@@ -1,7 +1,8 @@
 # gh 命令约定：本仓库一律带 `--repo`（DBOTS-147④）
 
-<!-- gh-repo-check: off — 本文件是规范正文，正文里要引用「不带 --repo 的错误写法」作为反例，
-     所以 scripts/check-gh-repo-flag.ps1 跳过本文件。 -->
+<!-- gh-repo-check: off -->
+
+> 本文件是规范正文，正文里要引用「不带 `--repo` 的错误写法」作为反例，所以 `scripts/check-gh-repo-flag.ps1` 整份跳过它（标记必须单独一行，见 §2 规则）。
 
 > 一句话：**在这台机器上跑 `gh`，每条涉及仓库的命令都必须显式带 `--repo bobowsh/<repo>`**（或用 `-R bobowsh/<repo>`）。不加 `--repo` 时 gh 会去解析「默认仓库」，而本仓库有 3 个 remote，解析结果是**上游** `kadaliao/dsh-bots` —— 查到的 PR / issue 全是上游的，而且**不报错**。
 
@@ -10,9 +11,9 @@
 `E:\dsbot-work\dsh-bots` 的 remote：
 
 ```
-origin    https://github.com/bobowsh/dsh-bots.git      (fork)
-github    https://github.com/bobowsh/dsh-bots.git
-upstream  https://github.com/kadaliao/dsh-bots.git     (上游)
+origin    ssh://git@ssh.github.com:443/bobowsh/dsh-bots.git      (fork，走 SSH 443)
+github    ssh://git@ssh.github.com:443/bobowsh/dsh-bots.git
+upstream  ssh://git@ssh.github.com:443/kadaliao/dsh-bots.git     (上游)
 ```
 
 在一个只有 3 个 remote、**没有设过默认仓库**的临时仓库里实测（2026-12-28）：
@@ -32,27 +33,31 @@ $ gh pr list --state open --limit 3 --json number
 ### A. 机器检查（推荐先跑）
 
 ```powershell
-# 扫仓库里的文档/脚本/模板，发现没有 --repo 的 gh 调用就 exit 1
+# 扫整个仓库（默认就是只报不改），发现没有 --repo 的 gh 调用就 exit 1
+powershell -NoProfile -File scripts\check-gh-repo-flag.ps1
+# 只扫一部分（逗号分隔会被自动拆开；这是最常用的窄口径）：
 powershell -NoProfile -File scripts\check-gh-repo-flag.ps1 -Path docs,scripts,.github
-# 只报不改：加 -List（默认就是只报）
 # 自检（在临时目录里造正例/反例）：
 powershell -NoProfile -File scripts\check-gh-repo-flag.ps1 -SelfTest
 ```
 
 规则：
 
-- 认 `gh <子命令>` 开头的行（含 PowerShell 反引号续行）。
-- 需要仓库的子命令必须出现 `--repo <owner>/<repo>` 或 `-R <owner>/<repo>`。
+- 逐个调用判：一行里有两个 `gh` 调用时，`--repo` 只给它所在的那一个作证。
+- 需要仓库的子命令必须出现 `--repo <owner>/<repo>`、`--repo=<owner>/<repo>`、`-R <owner>/<repo>` 或 `-R=<owner>/<repo>`（gh 2.88.1 四种都收）。
 - 免检子命令：`auth`、`config`、`help`、`version`、`completion`、`extension`、`alias`、`api`、`repo set-default`、`skills`。
-- 确实不需要 `--repo` 的行，行尾写 `# gh-no-repo-ok: <原因>` 显式豁免（会打印出来，好事）。
+- 确实不需要 `--repo` 的行，行尾写 `# gh-no-repo-ok: <原因>` 显式豁免（该行所有调用一起豁免，且会打印出来，好事）。
+- 整份文件要跳过（例如本文件要引用错误写法当反例），必须**单独一行**写 `<!-- gh-repo-check: off -->` 或 `# gh-repo-check: off`；正文里提到这个标记不会关闭检查。
+- 检查器**不扫自己**（它的自检要用不带 `--repo` 的字符串当反例），运行时打印 `[skip-self]` 标明。
 
 ### B. 设默认仓库（让「忘了带」也落到 fork）
 
-在本仓库工作副本里执行一次（写进 `.git/config` 的 `[remote "origin"] gh-resolved = base`，同一仓库的所有 worktree 共享）：
+在本仓库工作副本里执行一次（写进 `.git/config` 的 `[remote "<gh 选中的那个 remote>"] gh-resolved = base`；同一仓库的所有 worktree 共享同一份 `.git/config`，设一次就够）：
 
 ```powershell
 gh repo set-default bobowsh/dsh-bots
 gh repo set-default --view          # 确认：bobowsh/dsh-bots
+git config --get-regexp 'gh-resolved'   # 本机实际落在 remote.github.gh-resolved = base
 ```
 
 实测（同一临时仓库，设完立刻复查）：
@@ -67,20 +72,23 @@ $ gh pr list --state open --limit 3 --json number
 190                                            ← 我们自己的 PR
 ```
 
-注意：`gh repo set-default` 只影响**没有** `--repo` 的调用，是兜底，不是替代。换机器 / 换 worktree 要重设一次；设不了的时候（裁剪过的仓库、只读副本）就只剩 A。
+注意：`gh repo set-default` 只影响**没有** `--repo` 的调用，是兜底，不是替代。**换机器**（或 `.git/config` 被重建 / 仓库重新 clone）要重设一次，同一台机器的 worktree 不用重设；设不了的时候（裁剪过的仓库、只读副本）就只剩 A。
 
 ## 3. 可复制的命令示例
 
 ```powershell
-$R = '--repo bobowsh/dsh-bots'
-
-gh pr list   $R --state open --limit 20 --json number,title,headRefName
-gh pr view   196 $R --json number,headRefOid,mergeable,reviews
-gh pr diff   196 $R
-gh pr checks 196 $R
-gh issue list $R --state open --limit 20 --json number,title
-gh issue view 195 $R
+# 写全最稳，照抄即可
+gh pr list --repo bobowsh/dsh-bots --state open --limit 20 --json number,title,headRefName
+gh pr view 196 --repo bobowsh/dsh-bots --json number,headRefOid,mergeable,reviews
+gh pr diff 196 --repo bobowsh/dsh-bots
+gh pr checks 196 --repo bobowsh/dsh-bots
+gh issue list --repo bobowsh/dsh-bots --state open --limit 20 --json number,title
+gh issue view 195 --repo bobowsh/dsh-bots
 gh api repos/bobowsh/dsh-bots/pulls/196 --jq '.head.sha'
+
+# 要复用的话用数组 splat（注意：不是字符串变量，见下方第 1 条）
+$R = @('--repo','bobowsh/dsh-bots')
+gh pr list @R --state open --limit 20 --json number,title
 ```
 
 PowerShell 注意（清单里另外两条 + 本次实测的一个新坑）：
@@ -97,3 +105,8 @@ PowerShell 注意（清单里另外两条 + 本次实测的一个新坑）：
 | `docs/conventions/templates/dispatch-test.md` | 派单模板（已内置 `--repo` 与沙箱原话） |
 | `scripts/check-gh-repo-flag.ps1` | 机器检查 + 自检 |
 | 团队记忆（squad） | 「gh 一律带 `--repo bobowsh/<repo>`」已写入，所有 bot 的任务都会读到 |
+
+## 5. 还没做的（别以为合了就自动被守住）
+
+- **没接 CI**：本仓的 Actions 目前对本 fork 的 PR 不触发（`gh pr checks` 一直是空），所以检查器靠人跑 + 派单模板里带一句。哪天 CI 恢复，加一行 `pwsh -NoProfile -File scripts/check-gh-repo-flag.ps1` 即可。
+- 检查器只管「写下来的命令」，不管「人脑里想的命令」；交互式敲的命令仍需自觉带 `--repo`。
