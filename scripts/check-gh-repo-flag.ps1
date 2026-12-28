@@ -14,7 +14,11 @@
   * `--repo <x>`, `--repo=<x>`, `-R <x>` and `-R=<x>` all count (gh 2.88.1 takes
     every one of them).
   * Subcommands that never need a repo pass: auth, config, help, version,
-    completion, extension, alias, api, skills, and `gh repo set-default`.
+    completion, extension, alias, api, skills.
+  * `gh repo ...` has NO --repo flag (gh 2.88.1: `gh repo view --repo x` ->
+    "unknown flag: --repo"). Its compliant form is a positional owner/repo
+    (`gh repo view bobowsh/dsh-bots`), which is accepted; a bare `gh repo view`
+    that would fall back to the default repo is flagged.
   * A line may opt out with a `# gh-no-repo-ok: <why>` comment; every call on
     that line is exempt (each one is reported, so the exemption stays visible).
   * A file may opt out as a whole only with a LINE of its own that is exactly
@@ -60,6 +64,9 @@ $AllowSubcommand = Split-List $AllowSubcommand
 
 $CallRe = [regex]'(?<![\w.-])gh\s+(?<sub>[a-z][a-z-]*)(?:(?<rest>\s+[a-z][a-z-]*))?'
 $RepoRe = [regex]'(?<![-\w])(?:--repo|-R)(?:=|\s+)\S+'
+# `gh repo <sub> <owner/repo|owner>` - the positional form, since `gh repo` has
+# no --repo flag at all.
+$RepoPositionalRe = [regex]'\bgh\s+repo\s+[a-z][a-z-]*\s+(?![-#])(?:[A-Za-z0-9_.-]+/)?[A-Za-z0-9_.-]+(?:\s|$)'
 $ExemptRe = [regex]'gh-no-repo-ok'
 # Opt-out must be a line of its own; prose mentioning the marker does not count.
 $SkipFileRe = [regex]'(?m)^[ \t]*(?:<!--\s*gh-repo-check:\s*off[^\r\n]*-->|#\s*gh-repo-check:\s*off[^\r\n]*)\r?$'
@@ -126,6 +133,7 @@ function Test-File([string]$file, [string[]]$allow, [string[]]$known) {
       $end = if ($i + 1 -lt $matches.Count) { $matches[$i + 1].Index } else { $line.Length }
       $slice = $line.Substring($m.Index, $end - $m.Index)
       if ($RepoRe.IsMatch($slice)) { continue }
+      if ($sub -eq 'repo' -and $RepoPositionalRe.IsMatch($slice)) { continue }
       if ($ExemptRe.IsMatch($line)) {
         $exempt.Add([pscustomobject]@{ File = $file; No = $entry.No; Line = $slice.Trim() })
         continue
@@ -204,6 +212,14 @@ if ($SelfTest) {
       'A path line that ends with a backslash does not continue here C:\foo\',
       'gh pr view 1'
     )
+    Set-Content -LiteralPath (Join-Path $tmp 'repo.ps1') -Encoding UTF8 -Value @(
+      'gh repo view bobowsh/dsh-bots --json nameWithOwner',
+      'gh repo list bobowsh --limit 5'
+    )
+    Set-Content -LiteralPath (Join-Path $tmp 'repobad.ps1') -Encoding UTF8 -Value @(
+      'gh repo view',
+      'gh repo view --json nameWithOwner'
+    )
     $prose = (Test-File (Join-Path $tmp 'prose.md') $allow $known)
     $bad = (Test-File (Join-Path $tmp 'bad.ps1') $allow $known)
     $good = (Test-File (Join-Path $tmp 'good.ps1') $allow $known)
@@ -212,6 +228,8 @@ if ($SelfTest) {
     $ex = (Test-File (Join-Path $tmp 'exempt.md') $allow $known)
     $skip = (Test-File (Join-Path $tmp 'skipped.md') $allow $known)
     $sub = (Test-File (Join-Path $tmp 'sub.md') $allow $known)
+    $repoOk = (Test-File (Join-Path $tmp 'repo.ps1') $allow $known)
+    $repoBad = (Test-File (Join-Path $tmp 'repobad.ps1') $allow $known)
     $checks = @(
       @{ Name = 'a call without --repo is caught (2 hits)'; Ok = ($bad.Issues.Count -eq 2); Detail = "got $($bad.Issues.Count)" },
       @{ Name = '--repo / -R / --repo= / -R= all count'; Ok = ($good.Issues.Count -eq 0); Detail = "got $($good.Issues.Count)" },
@@ -222,7 +240,9 @@ if ($SelfTest) {
       @{ Name = 'a file with its own gh-repo-check: off line is skipped'; Ok = ($skip.Skipped -and $skip.Issues.Count -eq 0); Detail = '' },
       @{ Name = 'prose mentioning gh is not flagged'; Ok = ($prose.Issues.Count -eq 0); Detail = "got $($prose.Issues.Count)" },
       @{ Name = 'prose mentioning the marker does not switch the file off'; Ok = (-not $prose.Skipped); Detail = '' },
-      @{ Name = 'markdown: a trailing backslash is not a continuation'; Ok = ($sub.Issues.Count -eq 1 -and -not $sub.Skipped); Detail = "got $($sub.Issues.Count)" }
+      @{ Name = 'markdown: a trailing backslash is not a continuation'; Ok = ($sub.Issues.Count -eq 1 -and -not $sub.Skipped); Detail = "got $($sub.Issues.Count)" },
+      @{ Name = 'gh repo with a positional owner/repo is accepted (no --repo flag exists)'; Ok = ($repoOk.Issues.Count -eq 0); Detail = "got $($repoOk.Issues.Count)" },
+      @{ Name = 'a bare `gh repo view` that falls back to the default is caught'; Ok = ($repoBad.Issues.Count -eq 2); Detail = "got $($repoBad.Issues.Count)" }
     )
     $failed = 0
     foreach ($c in $checks) {
@@ -277,6 +297,7 @@ foreach ($i in $allIssues) {
 }
 Write-Host ''
 Write-Host 'fix: add `--repo bobowsh/<repo>` (or `-R bobowsh/<repo>`) to that call, or set the fallback once:' -ForegroundColor Yellow
+Write-Host '      `gh repo ...` has no --repo flag: write the repo positionally, e.g. `gh repo view bobowsh/dsh-bots`.' -ForegroundColor Yellow
 Write-Host '     gh repo set-default bobowsh/<repo>' -ForegroundColor Yellow
 Write-Host 'why: see docs/conventions/gh-cli.md' -ForegroundColor Yellow
 exit 1
