@@ -285,6 +285,9 @@ test('the panel is told the Harness kernel this process runs on, not a version w
   const state = await fresh.routes.state.get();
   assert.equal(typeof state.hostVersion, 'string', 'the state always says which kernel it runs on');
   assert.equal(state.hostVersion, expected, 'the kernel is the runtime\'s own version');
+  // Read here (the runtime is reachable from this test tree or it is not) it is a version or nothing, never a guess.
+  assert.doesNotMatch(state.hostVersion, /\s/, 'the kernel version carries no whitespace');
+  assert.ok(state.hostVersion === '' || /^\d+\.\d+\.\d+/.test(state.hostVersion), 'a kernel version is a version');
   // The two versions stay apart: the Bots version is still the one in this package.
   assert.equal(state.botsVersion, JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version);
   assert.doesNotMatch(readFileSync(new URL('../index.js', import.meta.url), 'utf8'), /hostVersion:\s*['"][\d]/, 'no kernel version is written down in this repository');

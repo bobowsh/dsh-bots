@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'bots';
     /** The Bots this page is (package.json): the Host says which one it runs, and a stale Host is pointed out. */
     const BOTS_VERSION = '0.36.0';
-    /** The version and GitHub link at the foot of the rail, from the shared update block once apply(ctx) has run. */
+    /** The version, the Harness kernel and the link at the foot of the rail, from the shared update block once apply(ctx) has run. */
     let About = null;
     /** What the page can ask of Harness for a file card (`canPreview`, `previewFile`), once apply(ctx) has run. */
     let hostEnv = null;
@@ -8330,7 +8330,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     /** The Harness (host kernel) the panel runs on, as its state says (`hostVersion`, read from the running runtime); '' when it does not say. */
     const hostKernel = (state) => {
       const v = state?.hostVersion;
-      return typeof v === 'string' && /^\d+\.\d+\.\d+/.test(v.trim()) ? v.trim() : '';
+      return typeof v === 'string' && /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(v.trim()) ? v.trim() : '';
     };
     /** The window reloaded after an update but Harness still runs the Bots it started with: say how to finish. */
     function VersionBanner({ t, server }) {

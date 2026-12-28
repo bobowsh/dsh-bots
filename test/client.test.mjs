@@ -8131,6 +8131,14 @@ test('the rail foot shows the Bots version and the Harness kernel the Host repor
     assert.equal(collect(railFoot(older.tree)).join(' '), 'v0.36.0 · Kernel unknown');
     assert.equal(findAll(railFoot(older.tree), (n) => n.type === 'a').length, 0);
     older.hooks.runCleanups();
+
+    // A value that is not a version — a number, half a version, a word — is unknown too, and never shown as one.
+    for (const junk of [123, '0.3', 'garbage', '0.3.0.4', '0.3.0foo']) {
+      STATE.hostVersion = junk;
+      const v2 = await mountPanel();
+      assert.equal(collect(railFoot(v2.tree)).join(' '), 'v0.36.0 · Kernel unknown', JSON.stringify(junk));
+      v2.hooks.runCleanups();
+    }
   } finally {
     if (keep === undefined) delete STATE.hostVersion;
     else STATE.hostVersion = keep;
