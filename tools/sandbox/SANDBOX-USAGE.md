@@ -28,7 +28,9 @@
 同一个 helper（`tools/sandbox/sandbox-common.ps1`）。
 
 基线放在 **`<Root>\_guard\`**（默认就是 `E:\dsbot-work\sandbox\_guard\`），文件名按**规范化后的**任务 ID：
-`<id>.home-baseline.json`，所以 `<id>-rerun2` 与 `<id>` 共用同一份；`new-sandbox.ps1` 把当前 `-Root`
+`<id>.home-baseline.json`：每个实例各存一份，`<id>-rerun2` 与 `<id>` **互不共享**
+（`Get-NormalizedTaskId` 只做规范化、不剥 `-rerunN`；用 `-Round 2` 跑的那轮要按 `<id>-rerun2` 收尾）；
+`new-sandbox.ps1` 把当前 `-Root`
 用 `-BaselineDir` 传给守卫，非默认 `-Root` 也找得到、删得掉。
 
 ## 2. 一次完整流程（四个动作）
