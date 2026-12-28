@@ -20,6 +20,8 @@
                       print every difference, exit 1 when anything changed
             once   -> print a snapshot only (no file written), exit 0
   Exit    : 0 clean | 1 difference found | 2 usage / IO problem / deep scan incomplete
+             3 no baseline for this run (nothing to compare against - the evidence chain is
+               broken; the output says exactly which command takes the baseline)
   Output  : every run ends with an "UNCOVERED SCOPE" block. Copy it into the test report:
             it is the honest statement of what this run did NOT look at.
 
@@ -34,6 +36,9 @@ param(
   [ValidateSet('begin', 'end', 'once')][string]$Mode = 'once',
   [string]$TaskId,
   [string]$Baseline,
+  # where -TaskId baselines live: <sandbox root>\_guard by default; new-sandbox.ps1 passes
+  # the -Root it was given so a non-default sandbox root still finds and cleans its baselines
+  [string]$BaselineDir = 'E:\dsbot-work\sandbox\_guard',
   [string]$HomeRoot = 'D:\Users\bobowsh',
   [string[]]$SensitiveFiles = @('.env', '.credentials.yaml', '.anonymous-user-id'),
   [string[]]$IgnoreNames = @(),
@@ -46,6 +51,11 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+# ---- shared constants / helpers (DBOTS-147) -------------------------------
+# Norm, TaskId normalization and the baseline folder come from one file, so this script and
+# new-sandbox.ps1 / cleanup-sandbox.ps1 can never disagree about where a baseline lives.
+. (Join-Path $PSScriptRoot 'sandbox-common.ps1')
 
 # ---- defaults for -Deep --------------------------------------------------
 # Measured on D:\Users\bobowsh: .rustup 217,200 files / .dsh 196,549 files, and an
@@ -105,10 +115,6 @@ $DIR_MTIME_TOLERANCE_SEC = 2
 function Fail([string]$msg, [int]$code = 2) {
   Write-Host "[FAIL] $msg" -ForegroundColor Red
   exit $code
-}
-
-function Norm([string]$p) {
-  return [System.IO.Path]::GetFullPath($p).TrimEnd('\')
 }
 
 function Get-Sha8([string]$path) {
@@ -514,13 +520,72 @@ function Show-Coverage($snap) {
   Write-Host '==========================================================================' -ForegroundColor Cyan
 }
 
+# ---- no baseline: say what to run instead of a bare exit (DBOTS-147) -----
+# DBOTS-147 ③ asked for exactly this: "-Mode end 找不到基线 -> 给可操作报错，而不是裸 exit 2".
+# Exit 3 keeps it apart from a usage error (2), so a report can never mistake "the guard did
+# not run" for "the guard ran and found something wrong".
+function Show-MissingBaseline([string]$baselinePath, [string]$id, [string]$baselineDir) {
+  $newScript = Join-Path $PSScriptRoot 'new-sandbox.ps1'
+  $deepSwitch = if ($Deep) { " -Deep -DeepTimeBudgetSec $DeepTimeBudgetSec" } else { '' }
+  $endSwitch = " -Mode end -TaskId $id$deepSwitch"
+  if ($BaselineDir) { $endSwitch += " -BaselineDir '$baselineDir'" }
+  $beginSwitch = " -Mode begin -TaskId $(if ($id) { $id } else { '<任务ID>' })$deepSwitch"
+  if ($BaselineDir) { $beginSwitch += " -BaselineDir '$baselineDir'" }
+  $idArg = if ($id) { $id } else { '<任务ID>' }
+
+  Write-Host ''
+  Write-Host '============== no baseline: this run has NO evidence ==============' -ForegroundColor Red
+  Write-Host ("expected baseline : {0}" -f $baselinePath)
+  Write-Host ("task id           : {0}" -f $(if ($id) { $id } else { '(none given - the generic home-baseline.json was expected)' }))
+  Write-Host ("baseline folder   : {0}" -f $baselineDir)
+  Write-Host ''
+  Write-Host 'take the baseline first (either command, BEFORE the test), then run -Mode end again:' -ForegroundColor Yellow
+  Write-Host ("  (1) powershell -NoProfile -File '{0}' {1}   # create the sandbox + baseline" -f $newScript, $idArg)
+  Write-Host ("  (2) powershell -NoProfile -File '{0}' {1}   # baseline only (sandbox exists)" -f $PSCommandPath, $beginSwitch.TrimStart())
+
+  $existing = @()
+  if (Test-Path -LiteralPath $baselineDir -PathType Container) {
+    $existing = @(Get-ChildItem -LiteralPath $baselineDir -Filter '*.home-baseline.json*' -Force -File -ErrorAction SilentlyContinue |
+        Sort-Object -Property LastWriteTimeUtc -Descending)
+  }
+  Write-Host ''
+  if ($existing.Count -eq 0) {
+    Write-Host 'existing baselines in that folder: none (the folder is empty or does not exist)' -ForegroundColor Yellow
+  }
+  else {
+    Write-Host ("existing baselines in that folder (newest {0} of {1}):" -f ([math]::Min(5, $existing.Count)), $existing.Count)
+    foreach ($e in ($existing | Select-Object -First 5)) {
+      Write-Host ("  {0}  {1}" -f $e.LastWriteTimeUtc.ToString('yyyy-MM-dd HH:mm:ss'), $e.Name)
+    }
+    Write-Host '  (times are UTC)'
+  }
+  if ($id) {
+    $mine = @($existing | Where-Object { $_.Name -like "$id*.home-baseline.json*" })
+    if ($mine.Count -eq 0) {
+      Write-Host ("  => 任务 '{0}' 从没跑过 -Mode begin：没有以它开头的基线（<id>-rerunN 与 <id> 共用同一份）" -f $id) -ForegroundColor Yellow
+    }
+    else {
+      Write-Host ("  => a baseline for '{0}' does exist ({1}); -TaskId/BaselineDir differ from this run" -f $id, $mine[0].Name) -ForegroundColor Yellow
+    }
+  }
+  Write-Host '==================================================================' -ForegroundColor Red
+  Write-Host "report line: 守卫未生效（exit 3，无基线）-> 本次不能判为无写入" -ForegroundColor Yellow
+}
+
 # ---- baseline path -------------------------------------------------------
 $homeN = Norm $HomeRoot
+$BaselineDir = Norm $BaselineDir
+$id = $null
+if ($TaskId) {
+  $norm = Get-NormalizedTaskId $TaskId
+  if (-not $norm.id) { Fail $norm.error }
+  $id = $norm.id
+  if ($norm.changed) { Write-Host "[norm] TaskId '$TaskId' -> '$id'" -ForegroundColor Cyan }
+}
 if ($Baseline) { $Baseline = Norm $Baseline }
 else {
-  $guardDir = 'E:\dsbot-work\sandbox\_guard'
-  $name = if ($TaskId) { "$TaskId.home-baseline.json" } else { 'home-baseline.json' }
-  $Baseline = Norm (Join-Path $guardDir $name)
+  $baselineName = if ($id) { "$id.home-baseline.json" } else { 'home-baseline.json' }
+  $Baseline = Norm (Join-Path $BaselineDir $baselineName)
 }
 if ($Baseline -ieq $homeN -or $Baseline.StartsWith($homeN + '\', [StringComparison]::OrdinalIgnoreCase)) {
   Fail "refused baseline path '$Baseline': inside the home directory"
@@ -554,7 +619,8 @@ switch ($Mode) {
 
   'end' {
     if (-not (Test-Path -LiteralPath $Baseline -PathType Leaf)) {
-      Fail "baseline not found: '$Baseline' (run -Mode begin before the test)"
+      Show-MissingBaseline $Baseline $id (Split-Path -Parent $Baseline)
+      Fail 'the run has no evidence to compare against (exit 3)' 3
     }
     $before = (Get-Content -LiteralPath $Baseline -Raw -Encoding UTF8) | ConvertFrom-Json
 
@@ -562,7 +628,7 @@ switch ($Mode) {
     $beforeSchema = [string]$before.schema
     if ($beforeSchema -ne 'dsh-sandbox-home-guard/2') {
       if ($Deep) {
-        Fail ("baseline schema '{0}' is too old for a deep comparison: 基线版本过旧，请重拍 -> powershell -NoProfile -File assert-no-home-writes.ps1 -Mode begin -TaskId {1} -Deep" -f $beforeSchema, $TaskId)
+        Fail ("baseline schema '{0}' is too old for a deep comparison: 基线版本过旧，请重拍 -> powershell -NoProfile -File assert-no-home-writes.ps1 -Mode begin -TaskId {1} -Deep -BaselineDir '{2}'" -f $beforeSchema, $id, $BaselineDir)
       }
       Write-Host ("[WARN] baseline schema '{0}' is the old top-level-only format; comparing top-level + sensitive files only" -f $beforeSchema) -ForegroundColor Yellow
     }
@@ -570,7 +636,7 @@ switch ($Mode) {
     if ($Deep) {
       $bd = $before.deep
       if (-not $bd -or -not $bd.enabled) {
-        Fail ("the baseline has no deep scan: 基线版本过旧，请重拍 -> -Mode begin -TaskId {0} -Deep (existing baseline: {1})" -f $TaskId, $Baseline)
+        Fail ("the baseline has no deep scan: 基线版本过旧，请重拍 -> -Mode begin -TaskId {0} -Deep -BaselineDir '{1}' (existing baseline: {2})" -f $id, $BaselineDir, $Baseline)
       }
       $beforeEx = @($bd.stats.exclude | Sort-Object)
       $afterEx = @($script:_deepExclude | Sort-Object)

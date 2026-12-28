@@ -12,15 +12,23 @@
 #>
 [CmdletBinding()]
 param(
-  [string]$Source = (Split-Path -Parent $MyInvocation.MyCommand.Path),
+  # resolved below from $PSScriptRoot: in a param default $MyInvocation.MyCommand.Path is null
+  # when the script is started with -File, which made the default fail before it could run
+  [string]$Source,
   [string]$Dest = 'E:\dsbot-work\tools',
   [switch]$Apply
 )
 
 $ErrorActionPreference = 'Stop'
 
-$files = @('new-sandbox.ps1', 'assert-no-home-writes.ps1', 'cleanup-sandbox.ps1', 'sandbox-home-guard.cjs',
+if (-not $Source) { $Source = $PSScriptRoot }
+if (-not $Source) { Write-Host '[FAIL] cannot determine the source folder: pass -Source <dir of tools\sandbox>' -ForegroundColor Red; exit 2 }
+
+$files = @('new-sandbox.ps1', 'assert-no-home-writes.ps1', 'cleanup-sandbox.ps1', 'sandbox-common.ps1', 'sandbox-home-guard.cjs',
   'selftest-sandbox.ps1', 'selftest-home-guard.cjs', 'proto-acl-guard.ps1', 'SANDBOX-USAGE.md', 'ISOLATION.md', 'CHROMIUM109.md')
+# sandbox-common.ps1 is dot-sourced by the three scripts: copying the scripts without it makes
+# every one of them fail on a live machine ("cannot find sandbox-common.ps1"). Rollback for a
+# file that did not exist before: delete it (Copy-Item back leaves nothing to restore).
 
 function Sha([string]$p) {
   if (-not (Test-Path -LiteralPath $p)) { return '(missing)' }
@@ -36,9 +44,17 @@ Write-Host "source: $Source"
 Write-Host "dest  : $Dest"
 Write-Host ''
 $diff = @()
+$missing = @()
 foreach ($f in $files) {
   $s = Join-Path $Source $f
   $d = Join-Path $Dest $f
+  if (-not (Test-Path -LiteralPath $s)) {
+    # the docs live on their own branch: a source file that is absent here must never be
+    # copied (and must never delete the live copy) - report it and move on
+    $missing += $f
+    Write-Host ("  {0,-5} {1,-26} not in this checkout - left alone" -f 'SKIP', $f) -ForegroundColor DarkYellow
+    continue
+  }
   $hs = Sha $s
   $hd = Sha $d
   $same = ($hs -eq $hd)
@@ -48,6 +64,9 @@ foreach ($f in $files) {
 }
 
 Write-Host ''
+if ($missing.Count) {
+  Write-Host ("[warn] not present in the source checkout, live copies untouched: {0}" -f ($missing -join ', ')) -ForegroundColor DarkYellow
+}
 if ($diff.Count -eq 0) {
   Write-Host '[OK] live copies already match the repo' -ForegroundColor Green
   exit 0

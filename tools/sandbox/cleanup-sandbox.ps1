@@ -13,6 +13,11 @@
             4. report what is left and, through the Restart Manager, WHICH process still locks
                it - a foreign app (e.g. the installed LinkBots) is only named, never killed
   Exit    : 0 removed / nothing to remove | 1 residue left | 2 usage or unsafe path
+            -Root may only point at E:\dsbot-work\sandbox or a directory below it, so cleanup
+            can never be aimed at E:\, D:\Users\bobowsh, D:\LinkBots or a repository folder.
+  Order   : the baseline is deleted ONLY after the sandbox tree is confirmed gone. Deleting it
+            first would turn a failed cleanup into "this task never ran a guard at all": the
+            evidence must outlive the directory (DBOTS-147 review finding).
 
   Examples:
     powershell -NoProfile -File cleanup-sandbox.ps1 -TaskId tgu524g5c
@@ -31,17 +36,29 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
+# ---- shared constants / helpers (DBOTS-147) -------------------------------
+. (Join-Path $PSScriptRoot 'sandbox-common.ps1')
+
 function Fail([string]$msg, [int]$code = 2) {
   Write-Host "[FAIL] $msg" -ForegroundColor Red
   exit $code
 }
 
-function Norm([string]$p) { return [System.IO.Path]::GetFullPath($p).TrimEnd('\') }
+$FORBIDDEN = Get-SandboxForbiddenRoots
 
-$FORBIDDEN = @('D:\Users\bobowsh', 'C:\Users', 'D:\LinkBots', 'D:\LinkBot')
-
+$rootReason = $null
+if (-not (Test-SandboxRoot $Root ([ref]$rootReason))) { Fail $rootReason 2 }
 $rootN = Norm $Root
-$target = if ($Path) { Norm $Path } elseif ($TaskId) { Norm (Join-Path $rootN $TaskId) } else { Fail 'usage: -TaskId <id> or -Path <dir>' }
+
+$id = $null
+if ($TaskId) {
+  $norm = Get-NormalizedTaskId $TaskId
+  if (-not $norm.id) { Fail $norm.error 2 }
+  $id = $norm.id
+  if ($norm.changed) { Write-Host "[norm] TaskId '$TaskId' -> '$id'" -ForegroundColor Cyan }
+}
+
+$target = if ($Path) { Norm $Path } elseif ($id) { Norm (Join-Path $rootN $id) } else { Fail 'usage: -TaskId <id> or -Path <dir>' }
 
 foreach ($f in $FORBIDDEN) {
   $fn = Norm $f
@@ -77,6 +94,21 @@ function Remove-Tree([string]$p) {
   }
   catch { }
   return (-not (Test-Path -LiteralPath $p))
+}
+
+# Only ever called AFTER the sandbox tree is confirmed gone (see the order note in the header):
+# a failed cleanup must keep the baseline, otherwise the next -Mode end reports exit 3
+# ("no baseline") and the run looks like it never measured anything.
+function Remove-Baseline {
+  if ($KeepBaseline) { Write-Host '[KEEP] baseline kept (-KeepBaseline)' -ForegroundColor Cyan; return }
+  if (-not $id) { return }
+  $guardDir = Get-GuardBaselineDir $rootN
+  if (-not (Test-Path -LiteralPath $guardDir -PathType Container)) { return }
+  # -Deep keeps the big entry list in a sibling <baseline>.deep.json: remove both
+  foreach ($bl in @(Get-ChildItem -LiteralPath $guardDir -Filter "$id.home-baseline.json*" -Force -File -ErrorAction SilentlyContinue)) {
+    Remove-Item -LiteralPath $bl.FullName -Force -ErrorAction SilentlyContinue
+    Write-Host "[OK] baseline removed: $($bl.Name)" -ForegroundColor Green
+  }
 }
 
 function Get-SandboxOwnedProcesses([string]$t) {
@@ -140,13 +172,7 @@ if ($DryRun) {
 
 if (Remove-Tree $target) {
   Write-Host '[OK] removed on the first attempt (no process had to be stopped)' -ForegroundColor Green
-  if (-not $KeepBaseline -and $TaskId) {
-    # -Deep keeps the big entry list in a sibling <baseline>.deep.json: remove both
-    foreach ($bl in @(Get-ChildItem -LiteralPath (Join-Path $rootN '_guard') -Filter "$TaskId.home-baseline.json*" -Force -ErrorAction SilentlyContinue)) {
-      Remove-Item -LiteralPath $bl.FullName -Force -ErrorAction SilentlyContinue
-      Write-Host "[OK] baseline removed: $($bl.Name)" -ForegroundColor Green
-    }
-  }
+  Remove-Baseline
   exit 0
 }
 
@@ -170,14 +196,9 @@ Write-Host '--- 2. retry ---'
 for ($i = 1; $i -le $Attempts; $i++) {
   if (Remove-Tree $target) {
     Write-Host "[OK] removed on retry $i" -ForegroundColor Green
-  if (-not $KeepBaseline -and $TaskId) {
-    foreach ($bl in @(Get-ChildItem -LiteralPath (Join-Path $rootN '_guard') -Filter "$TaskId.home-baseline.json*" -Force -ErrorAction SilentlyContinue)) {
-      Remove-Item -LiteralPath $bl.FullName -Force -ErrorAction SilentlyContinue
-      Write-Host "[OK] baseline removed: $($bl.Name)" -ForegroundColor Green
-    }
+    Remove-Baseline
+    exit 0
   }
-  exit 0
-}
   Write-Host ("  attempt {0}/{1} did not finish" -f $i, $Attempts) -ForegroundColor DarkYellow
   Start-Sleep -Milliseconds (400 * $i)
 }
@@ -226,5 +247,15 @@ Write-Host '  1. close the app named above (a browser window opened by the test,
 Write-Host '     LinkBots, an Electron helper), then run this script again;' -ForegroundColor Yellow
 Write-Host '  2. if nothing is named, delete the deepest reported folder by hand and re-run;' -ForegroundColor Yellow
 Write-Host "  3. keep the sandbox and say so in the report - never claim a clean ending while it is there." -ForegroundColor Yellow
-Write-Host "command: powershell -NoProfile -File '$PSCommandPath' -TaskId '$TaskId'" -ForegroundColor Yellow
+if ($id -and -not $KeepBaseline) {
+  $keptBaseline = Get-GuardBaselinePath $rootN $id
+  if (Test-Path -LiteralPath $keptBaseline -PathType Leaf) {
+    Write-Host "[KEEP] baseline NOT removed: '$keptBaseline'" -ForegroundColor Yellow
+    Write-Host '       (the evidence must outlive the directory; it is deleted only once the tree is gone)' -ForegroundColor Yellow
+  }
+  else {
+    Write-Host "[info] no baseline existed for '$id' (nothing of the run could be kept)" -ForegroundColor DarkYellow
+  }
+}
+Write-Host "command: powershell -NoProfile -File '$PSCommandPath' -TaskId '$id' -Root '$rootN'" -ForegroundColor Yellow
 exit 1
