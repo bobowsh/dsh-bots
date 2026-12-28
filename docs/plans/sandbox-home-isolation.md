@@ -50,7 +50,7 @@ SHGetFolderPath(CSIDL_PROFILE): d:\Users\bobowsh
 
 - **A** 放进 `env.ps1` 与 `new-sandbox.ps1` 的输出末尾：固定打印一段「本沙箱**不**能改变 Known Folder，脚本里只能用 `env.ps1` 给的绝对路径」并读回判定；等于把记忆里的规矩变成每次可见的提示。（以下「报警一多就被无视」是**推断**，不是实测；实测过的只有：A 类只报警、不阻止写入。）
 - **C** 新增 `check-no-home-paths.ps1`：扫描指定的 `.ps1/.mjs/.cmd`，命中 `$home`、`$HOME`、`~` 拼接、`GetFolderPath`、`SHGetFolderPath` 就 exit 1。`selftest-sandbox.ps1` 里加正例/反例（反例就用 DBOTS-138 事故原形 `$target = "$home\profile-copy"`）。
-- **B 窄版**：**不要再自造一套口径**，直接按 #211 已落地的三档覆盖面用：默认（三个敏感文件的 size + mtime + sha256 前 8）、`-HashTopLevel`（主目录顶层文件哈希）、`-Deep` / `-DeepInclude`（全树，按名排除 `.cache`/`.rustup`/`.dsh`/`AppData`/`node_modules` 等）。注意真机全树约 8.3 万目录 / 52 万文件、约 65 s，默认 60 s 预算会一直 exit 2，要传 `-DeepTimeBudgetSec 120` 左右。
+- **B 窄版**：**不要再自造一套口径**，直接按 #211 已落地的三档覆盖面用：默认（三个敏感文件的 size + mtime + sha256 前 8）、`-HashTopLevel`（主目录顶层文件哈希）、`-Deep` / `-DeepInclude` / `-DeepExclude`（全树，按名排除 `.cache`/`.rustup`/`.dsh`/`AppData`/`node_modules` 等）。实测口径（2026-12-29，用 #211 的脚本 `-Mode once` 只读跑）：`-Deep` 覆盖约 **6.5 万目录 / 37 万文件**，一次 **45–50 s**（随主目录增长会变）；默认 60 s 预算余量不大，建议显式传 `-DeepTimeBudgetSec 120`。规模不够时脚本会以 exit 2 报「deep 未完成」，不要当成「干净」。
 - **D** 作为中期目标：先在隔离副本上验证 DSH + Electron 能否在 Low IL 下跑起来，能跑再谈。
 
 ## 5. 需要用户拍板的三点
@@ -65,4 +65,4 @@ SHGetFolderPath(CSIDL_PROFILE): d:\Users\bobowsh
   - **B 已经实现**：`tools/sandbox/assert-no-home-writes.ps1` 就是本文的 B（同一套基线快照 + 收尾比对，默认三敏感文件 size+mtime+sha256 前 8、`-HashTopLevel` 顶层哈希、`-Deep` 全树、exit 0/1/2/3 与「覆盖不到的范围要说明」）。要补 B 请先看它，不要从零再写一套。
   - **第六种机制（A–E 之外，且是强制型）**：`tools/sandbox/sandbox-home-guard.cjs` 用 `NODE_OPTIONS=--require` 在 node 进程内拦写入（命中即抛），`proto-acl-guard.ps1` 是 ACL「拒绝写」的小原型。这两样**超出了用户对 ② 「先出方案」的授权**，要不要保留/拆出等 ② 拍板。
   - **C 仍未实现**：仓库 main 与 #211/#216 的文件清单里都没有 `check-no-home-paths.ps1`，别因为别的 PR 合了就当 C 已经有。
-- 沙箱脚本**以仓库 `tools/sandbox/` 为准**，本机执行副本 `E:\dsbot-work\tools\` 靠 `sync-deployed.ps1` 覆盖（当前执行副本落后于 #211：只有 5 个文件，`assert` 还是无 `-Deep` 的旧版）。
+- 沙箱脚本**以 #211 分支的 `tools/sandbox/` 为准**（该 PR 合入后即仓库路径；main 上目前还没有这个目录），本机执行副本 `E:\dsbot-work\tools\` 靠 `sync-deployed.ps1` 覆盖（当前执行副本落后于 #211：只有 5 个文件，`assert` 只到 `-HashTopLevel`、无 `-Deep` 系列，还是旧版）。
