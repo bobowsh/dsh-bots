@@ -1,0 +1,4 @@
+# PowerShell writes its module analysis cache into the current directory when it is started
+# with cwd = this folder (seen while running the sandbox self-test). Build artifact, never tracked.
+Microsoft/
+*.log

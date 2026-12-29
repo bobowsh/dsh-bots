@@ -11,6 +11,7 @@
 //   node scripts/worktree-audit.mjs --json out.json # machine-readable
 //   node scripts/worktree-audit.mjs --markdown out.md
 //   node scripts/worktree-audit.mjs --min-mb 10     # hide tiny ones from the table
+//   node scripts/worktree-audit.mjs --tickets none --recent-hours 0  # switch the two `safe` gates off
 //
 // Verdicts:
 //   safe        HEAD is already contained in the main branch and the tree is clean -> removing it
@@ -20,8 +21,8 @@
 //               (it may be the only copy of that commit)
 //   keep        dirty (uncommitted work), locked, or the main worktree -> do not remove
 import { spawnSync } from 'node:child_process'
-import { readdirSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve, sep } from 'node:path'
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join, relative, resolve, sep } from 'node:path'
 
 // The audit always describes the clone you run it in: `git worktree list` is shared by every
 // worktree, and its first entry is the main worktree, which is where .worktrees/ lives.
@@ -32,6 +33,68 @@ const opt = (name, fallback = null) => {
   return at >= 0 && argv[at + 1] ? argv[at + 1] : fallback
 }
 const minMb = Number(opt('--min-mb', '0'))
+
+// Two extra gates in front of `safe`, both learned the hard way (DBOTS-152 / DBOTS-155): a worktree
+// whose HEAD is already merged can still be a live task's isolated copy, and deleting it takes the
+// other task's working directory with it. So `safe` now also requires that no unfinished task owns
+// the directory and that nothing inside it changed recently.
+//   --tickets <path>      the bots board (tickets.json); `--tickets none` switches the gate off
+//   --recent-hours <n>    how long "recently touched" means; the literal 0 switches the gate off
+//
+// Fail-closed (DBOTS-155 review): "the board could not be read" is NOT "no task owns it". When the
+// board is unreadable the gate did not run, so no directory may be called `safe` in that run - the
+// verdict is capped at `review` and the reason says so. Only an explicit `--tickets none` (and the
+// literal `--recent-hours 0`) may switch a gate off.
+const ticketsPath = (() => {
+  const given = opt('--tickets', process.env.DSH_BOARD_TICKETS || 'D:/LinkBots/data/cache/bots/tickets.json')
+  return given === 'none' ? null : given
+})()
+
+const recentHoursArg = String(opt('--recent-hours', '12')).trim()
+let recentHours = 12
+let recentMs = 12 * 3600 * 1000
+if (recentHoursArg === '0') {
+  recentHours = 0
+  recentMs = 0 // explicit switch-off
+} else {
+  const n = Number(recentHoursArg)
+  if (!Number.isFinite(n) || n <= 0) {
+    console.error(`[FAIL] --recent-hours '${recentHoursArg}' 不是正数；要关掉这道闸请写 0（数字零），要指定时长请写小时数，例如 12`)
+    process.exit(2)
+  }
+  recentHours = n
+  recentMs = n * 3600 * 1000
+}
+
+const openTaskIds = (() => {
+  if (!ticketsPath) return { ids: null, ran: false, note: '已用 --tickets none 关掉「未结束任务」这道闸（显式关闸）' }
+  try {
+    const board = JSON.parse(readFileSync(ticketsPath, 'utf8'))
+    const tickets = Array.isArray(board) ? board : board.tickets
+    // a readable board WITHOUT a tickets array does not mean "no task owns anything": fail closed
+    // (review observation 2)
+    if (!Array.isArray(tickets)) {
+      return {
+        ids: null,
+        ran: false,
+        unreadable: true,
+        note: `**看板 ${ticketsPath} 里没有 tickets 数组（结构不认识），这道闸未执行 → 本次不判 safe（最高 review）**`,
+      }
+    }
+    const ids = new Set(tickets.filter((t) => !t.ended && !t.archivedAt && t.id).map((t) => t.id))
+    return { ids, ran: true, note: `读看板 ${ticketsPath}：未结束任务 ${ids.size} 个` }
+  } catch (err) {
+    return {
+      ids: null,
+      ran: false,
+      unreadable: true,
+      note: `**未找到看板 ${ticketsPath}（${err.code || err.message}），这道闸未执行 → 本次不判 safe（最高 review）**`,
+    }
+  }
+})()
+
+// the board gate did not run and it was not switched off on purpose: nothing may be `safe`
+const gatesIncomplete = openTaskIds.unreadable === true
 
 const git = (args, cwd = root) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
@@ -46,6 +109,7 @@ const mainBranch = (() => {
 const sizeOf = (dir) => {
   let bytes = 0
   let files = 0
+  let latest = 0
   const walk = (current, depth) => {
     if (depth > 40) return // a worktree nested in a worktree: stop, it is counted elsewhere
     let entries
@@ -62,7 +126,9 @@ const sizeOf = (dir) => {
         walk(full, depth + 1)
       } else if (entry.isFile()) {
         try {
-          bytes += statSync(full).size
+          const st = statSync(full)
+          bytes += st.size
+          if (st.mtimeMs > latest) latest = st.mtimeMs
           files++
         } catch {
           /* vanished mid-walk */
@@ -71,7 +137,7 @@ const sizeOf = (dir) => {
     }
   }
   walk(dir, 0)
-  return { bytes, files }
+  return { bytes, files, latest }
 }
 
 // `git worktree list --porcelain` blocks per worktree, separated by a blank line
@@ -119,19 +185,32 @@ const audit = worktrees.map((entry, index) => {
     verdict = 'prunable'
     reason = entry.prunable ? 'git 已标记 prunable' : '目录已不存在'
   } else if (!isMain) {
+    const sizeNow = exists ? sizeOf(entry.path) : { bytes: 0, files: 0, latest: 0 }
     const status = git(['status', '--porcelain'], entry.path)
     dirty = status.out.length > 0
+    const name = basename(entry.path)
+    const ownedByOpenTask =
+      openTaskIds.ids && [...openTaskIds.ids].some((id) => name === id || name.startsWith(id + '-'))
+    const touchedAt = sizeNow.latest || 0
+    const recentlyTouched = recentMs > 0 && touchedAt > 0 && Date.now() - touchedAt < recentMs
+    entry.size = sizeNow
     if (dirty) {
       verdict = 'keep'
       reason = `有未提交改动（${status.out.split(/\r?\n/).length} 项）`
+    } else if (ownedByOpenTask) {
+      verdict = 'keep'
+      reason = `看板上挂着未结束的任务（${name}），可能正在用`
+    } else if (recentlyTouched) {
+      verdict = 'keep'
+      reason = `最近 ${recentHours} 小时内还有文件改动（${new Date(touchedAt).toISOString()}），可能正在用`
     } else if (entry.head && git(['merge-base', '--is-ancestor', entry.head, mainBranch]).code === 0) {
-      verdict = 'safe'
-      reason = `HEAD 已在 ${mainBranch} 里`
+      verdict = gatesIncomplete ? 'review' : 'safe'
+      reason = `HEAD 已在 ${mainBranch} 里${gatesIncomplete ? '，但看板这道闸未执行 → 最高只判 review' : ''}`
     } else {
       const holders = remotes.filter(([sha]) => sha === entry.head).map(([, ref]) => ref)
       if (holders.length > 0) {
-        verdict = 'safe'
-        reason = `HEAD 在远端分支里（${holders.slice(0, 2).join(', ')}）`
+        verdict = gatesIncomplete ? 'review' : 'safe'
+        reason = `HEAD 在远端分支里（${holders.slice(0, 2).join(', ')}）${gatesIncomplete ? '，但看板这道闸未执行 → 最高只判 review' : ''}`
       } else {
         verdict = 'review'
         reason = 'HEAD 不在 origin/main，也没有远端分支指向它——可能是唯一副本'
@@ -144,7 +223,7 @@ const audit = worktrees.map((entry, index) => {
     const r = git(['log', '-1', '--format=%cs', entry.head])
     lastCommit = r.code === 0 ? r.out : ''
   }
-  const size = exists ? sizeOf(entry.path) : { bytes: 0, files: 0 }
+  const size = entry.size || (exists ? sizeOf(entry.path) : { bytes: 0, files: 0, latest: 0 })
   return {
     path: entry.path,
     relative: relative(root, entry.path).split(sep).join('/'),
@@ -199,6 +278,13 @@ const out = {
   root,
   mainBranch,
   mainHead: git(['rev-parse', '--short', mainBranch]).out,
+  gates: {
+    openTasks: openTaskIds.note,
+    openTasksRan: openTaskIds.ran === true,
+    openTasksUnreadable: openTaskIds.unreadable === true,
+    recentHours: recentMs > 0 ? recentHours : 0,
+    recentGateOff: recentMs === 0,
+  },
   count: all.length,
   totalMb: Math.round(total),
   taskWorktrees: {
@@ -234,6 +320,9 @@ const markdown = [
       .join(' · ')}。`,
   `含主工作树与 \`tmp/\` 下的注册项一共 ${out.count} 个、约 ${out.totalMb} MB。`,
   '',
+  `safe 的两道前置闸：${openTaskIds.note}；最近 ${recentMs > 0 ? recentHours + ' 小时' : '（闸已关）'}内有改动的算「可能正在用」，不判 safe。`,
+  ...(gatesIncomplete ? ['', '> **看板这道闸没有执行：本次没有任何工作树被判 `safe`（最高 `review`）。**'] : []),
+  '',
   ...table,
 ].join('\n')
 
@@ -244,6 +333,10 @@ for (const line of table) console.log(line)
 console.log(
   `\n.worktrees/: ${out.taskWorktrees.count} worktrees · ~${out.taskWorktrees.totalMb} MB · ` +
     Object.entries(out.taskWorktrees.byVerdict).map(([k, v]) => `${k} ${v}`).join(' · ')
+)
+console.log(
+  `gates: ${openTaskIds.note}; recent ${recentMs > 0 ? recentHours + 'h' : 'off（显式关闸）'}` +
+    (gatesIncomplete ? '\n**这道看板闸没有执行，本次没有任何工作树被判 safe（最高 review）**' : '')
 )
 console.log(`all registered: ${out.count} · ~${out.totalMb} MB · ${Object.entries(byVerdict).map(([k, v]) => `${k} ${v}`).join(' · ')}`)
 console.log('read-only: nothing was removed')
