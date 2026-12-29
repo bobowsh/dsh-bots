@@ -11,6 +11,7 @@
 //   node scripts/worktree-audit.mjs --json out.json # machine-readable
 //   node scripts/worktree-audit.mjs --markdown out.md
 //   node scripts/worktree-audit.mjs --min-mb 10     # hide tiny ones from the table
+//   node scripts/worktree-audit.mjs --tickets none --recent-hours 0  # switch the two `safe` gates off
 //
 // Verdicts:
 //   safe        HEAD is already contained in the main branch and the tree is clean -> removing it
@@ -20,8 +21,8 @@
 //               (it may be the only copy of that commit)
 //   keep        dirty (uncommitted work), locked, or the main worktree -> do not remove
 import { spawnSync } from 'node:child_process'
-import { readdirSync, statSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve, sep } from 'node:path'
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join, relative, resolve, sep } from 'node:path'
 
 // The audit always describes the clone you run it in: `git worktree list` is shared by every
 // worktree, and its first entry is the main worktree, which is where .worktrees/ lives.
@@ -32,6 +33,31 @@ const opt = (name, fallback = null) => {
   return at >= 0 && argv[at + 1] ? argv[at + 1] : fallback
 }
 const minMb = Number(opt('--min-mb', '0'))
+
+// Two extra gates in front of `safe`, both learned the hard way (DBOTS-152 / DBOTS-155): a worktree
+// whose HEAD is already merged can still be a live task's isolated copy, and deleting it takes the
+// other task's working directory with it. So `safe` now also requires that no unfinished task owns
+// the directory and that nothing inside it changed recently.
+//   --tickets <path>      the bots board (tickets.json); `--tickets none` switches the gate off
+//   --recent-hours <n>    how long "recently touched" means; 0 switches the gate off
+const ticketsPath = (() => {
+  const given = opt('--tickets', process.env.DSH_BOARD_TICKETS || 'D:/LinkBots/data/cache/bots/tickets.json')
+  return given === 'none' ? null : given
+})()
+const recentHours = Number(opt('--recent-hours', '12'))
+const recentMs = Number.isFinite(recentHours) && recentHours > 0 ? recentHours * 3600 * 1000 : 0
+
+const openTaskIds = (() => {
+  if (!ticketsPath) return { ids: null, note: '已用 --tickets none 关掉「未结束任务」这道闸' }
+  try {
+    const board = JSON.parse(readFileSync(ticketsPath, 'utf8'))
+    const tickets = Array.isArray(board) ? board : board.tickets || []
+    const ids = new Set(tickets.filter((t) => !t.ended && !t.archivedAt && t.id).map((t) => t.id))
+    return { ids, note: `读看板 ${ticketsPath}：未结束任务 ${ids.size} 个` }
+  } catch (err) {
+    return { ids: null, note: `**未找到看板 ${ticketsPath}（${err.code || err.message}），这道闸未执行**` }
+  }
+})()
 
 const git = (args, cwd = root) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
@@ -46,6 +72,7 @@ const mainBranch = (() => {
 const sizeOf = (dir) => {
   let bytes = 0
   let files = 0
+  let latest = 0
   const walk = (current, depth) => {
     if (depth > 40) return // a worktree nested in a worktree: stop, it is counted elsewhere
     let entries
@@ -62,7 +89,9 @@ const sizeOf = (dir) => {
         walk(full, depth + 1)
       } else if (entry.isFile()) {
         try {
-          bytes += statSync(full).size
+          const st = statSync(full)
+          bytes += st.size
+          if (st.mtimeMs > latest) latest = st.mtimeMs
           files++
         } catch {
           /* vanished mid-walk */
@@ -71,7 +100,7 @@ const sizeOf = (dir) => {
     }
   }
   walk(dir, 0)
-  return { bytes, files }
+  return { bytes, files, latest }
 }
 
 // `git worktree list --porcelain` blocks per worktree, separated by a blank line
@@ -119,11 +148,24 @@ const audit = worktrees.map((entry, index) => {
     verdict = 'prunable'
     reason = entry.prunable ? 'git 已标记 prunable' : '目录已不存在'
   } else if (!isMain) {
+    const sizeNow = exists ? sizeOf(entry.path) : { bytes: 0, files: 0, latest: 0 }
     const status = git(['status', '--porcelain'], entry.path)
     dirty = status.out.length > 0
+    const name = basename(entry.path)
+    const ownedByOpenTask =
+      openTaskIds.ids && [...openTaskIds.ids].some((id) => name === id || name.startsWith(id + '-'))
+    const touchedAt = sizeNow.latest || 0
+    const recentlyTouched = recentMs > 0 && touchedAt > 0 && Date.now() - touchedAt < recentMs
+    entry.size = sizeNow
     if (dirty) {
       verdict = 'keep'
       reason = `有未提交改动（${status.out.split(/\r?\n/).length} 项）`
+    } else if (ownedByOpenTask) {
+      verdict = 'keep'
+      reason = `看板上挂着未结束的任务（${name}），可能正在用`
+    } else if (recentlyTouched) {
+      verdict = 'keep'
+      reason = `最近 ${recentHours} 小时内还有文件改动（${new Date(touchedAt).toISOString()}），可能正在用`
     } else if (entry.head && git(['merge-base', '--is-ancestor', entry.head, mainBranch]).code === 0) {
       verdict = 'safe'
       reason = `HEAD 已在 ${mainBranch} 里`
@@ -144,7 +186,7 @@ const audit = worktrees.map((entry, index) => {
     const r = git(['log', '-1', '--format=%cs', entry.head])
     lastCommit = r.code === 0 ? r.out : ''
   }
-  const size = exists ? sizeOf(entry.path) : { bytes: 0, files: 0 }
+  const size = entry.size || (exists ? sizeOf(entry.path) : { bytes: 0, files: 0, latest: 0 })
   return {
     path: entry.path,
     relative: relative(root, entry.path).split(sep).join('/'),
@@ -199,6 +241,10 @@ const out = {
   root,
   mainBranch,
   mainHead: git(['rev-parse', '--short', mainBranch]).out,
+  gates: {
+    openTasks: openTaskIds.note,
+    recentHours: recentMs > 0 ? recentHours : 0,
+  },
   count: all.length,
   totalMb: Math.round(total),
   taskWorktrees: {
@@ -234,6 +280,8 @@ const markdown = [
       .join(' · ')}。`,
   `含主工作树与 \`tmp/\` 下的注册项一共 ${out.count} 个、约 ${out.totalMb} MB。`,
   '',
+  `safe 的两道前置闸：${openTaskIds.note}；最近 ${recentMs > 0 ? recentHours + ' 小时' : '（闸已关）'}内有改动的算「可能正在用」，不判 safe。`,
+  '',
   ...table,
 ].join('\n')
 
@@ -245,5 +293,6 @@ console.log(
   `\n.worktrees/: ${out.taskWorktrees.count} worktrees · ~${out.taskWorktrees.totalMb} MB · ` +
     Object.entries(out.taskWorktrees.byVerdict).map(([k, v]) => `${k} ${v}`).join(' · ')
 )
+console.log(`gates: ${openTaskIds.note}; recent ${recentMs > 0 ? recentHours + 'h' : 'off'}`)
 console.log(`all registered: ${out.count} · ~${out.totalMb} MB · ${Object.entries(byVerdict).map(([k, v]) => `${k} ${v}`).join(' · ')}`)
 console.log('read-only: nothing was removed')
