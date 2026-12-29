@@ -201,7 +201,6 @@ if ($exeFull -notmatch '[\\/]') {
   if ($resolved -and $resolved.Source) { $exeFull = $resolved.Source }
 }
 $exeName = [System.IO.Path]::GetFileName($exeFull)
-$portToken = [string]$Port
 # The one signal a stranger cannot fake by accident: we know the EXACT argument string we launched,
 # and the host's command line is that string verbatim. Comparing it (whitespace-normalised) rejects
 # any other process that merely happens to listen on the port (review finding A).
