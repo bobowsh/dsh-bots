@@ -54,7 +54,10 @@ powershell -NoProfile -File scripts\proc-health.ps1 -Apply -DryRun
 powershell -NoProfile -File scripts\proc-health.ps1 -Apply
 ```
 
-退出码：`0` 全部阈值内 / `1` 有超限 / `2` 用法错误 / `4` 采集失败（结论不完整，不许当 0 用）。
+退出码：`0` 全部阈值内 / `1` 有超限 / `2` 用法错误 / `4` **采集失败（结论不完整）**。
+任一采集器（进程表、TCP 表、页面文件、宿主登记表）失败都会 `exit 4`，且 4 优先于 1：
+「我没看成」绝不能被定时报警读成「健康」。自测可用 `-Fixture <json> -InjectCollectorError <名字>` 复现 4
+（该开关只在带 `-Fixture` 时有效，否则 `exit 2`）。
 
 ### 1.3 `-Apply` 只做一件事；MCP 链永不由脚本杀
 
@@ -195,10 +198,12 @@ Wait-Job $job -Timeout 60 | Out-Null; Receive-Job $job; Remove-Job $job -Force
 
 不许出现「起了个 powershell 在后台转，人先走了」——巡检脚本里「卡死的一次性 shell」这一项专门抓这种。
 
-**一条实测的坑**：子进程会继承调用方的 stdout 句柄，所以「起了宿主就返回」的调用方会一直等管道 EOF。
-本次自测里 `start-sandbox-host.ps1` 起的假宿主让调用 shell 的管道挂到假宿主被回收才返回。后台起宿主时
-要把子进程输出重定向（`start-sandbox-host.ps1` 已经写到 `<sandbox>\work\host-<port>.{out,err}.log`），
-或者用 `Start-Process -WindowStyle Hidden` 起一个自己会退出的包装脚本——不要让长活进程继承你的输出管道。
+**一条实测的坑（已修）**：子进程会继承调用方的 stdout 句柄，所以「起了宿主就返回」的调用方会一直等管道 EOF。
+实测：`powershell -File start-sandbox-host.ps1 *> log` 在旧实现下 20 秒都不返回、日志还是空的——因为宿主
+把调用方那个重定向句柄一起继承了。现在的做法：宿主由 ShellExecute（`WScript.Shell.Run`）创建、句柄一点都
+不继承；日志由 `cmd` 自己 `>>` 打开；`start /b` 让 cmd 立刻退出，宿主的父进程随即消失（正好符合 TTL 的
+「父进程已消失」），pid 从监听端口反查。`tools\sandbox\selftest-hygiene.ps1` 有一条用例专门守这个：
+启动脚本退出后日志必须在 6 秒后仍然变大、进程仍然活着。
 
 ---
 
@@ -211,9 +216,10 @@ powershell -NoProfile -File scripts\proc-health.ps1 -Md -OutFile E:\dsbot-work\t
 powershell -NoProfile -File scripts\reap-sandbox-hosts.ps1 -Apply                                   # 只清孤儿宿主
 ```
 
-- `proc-health` 报 `exit 1` 时，先看 `-Apply -DryRun` 的清单再决定，不要直接 `-Apply`（尤其在有活会话时）；
-- 定时任务只允许做两件自动清理：判定卡死的一次性 shell（`-Apply`）与孤儿沙箱宿主（`reap-sandbox-hosts.ps1 -Apply`）；
-  **不许杀 MCP 链**，也不重启任何宿主；
+- `proc-health` 报 `exit 1` 时，先看输出里哪一项超限；`exit 4` 时先修采集（这时任何结论都不作数）；
+- 定时任务只做**报告**与**孤儿宿主回收**（`reap-sandbox-hosts.ps1 -Apply`），**不在定时任务里跑 `proc-health -Apply`**：
+  它的判据里有「累计 CPU + 时长」，长时间前台编译会被误判成卡死，必须有人看一眼再动（见 §7）；
+- **不许杀 MCP 链**，也不重启任何宿主；
 - 报告留在 `E:\dsbot-work\tmp\health-<ts>.md`，需要时按时间点回溯。
 
 ---

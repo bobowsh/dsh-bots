@@ -136,7 +136,9 @@ else {
   $argString = ($argList | ForEach-Object { Quote-Arg $_ }) -join ' '
 }
 
-# sandbox env for the child, taken from the generated env.ps1 (one source of truth)
+# sandbox env for the child, taken from the generated env.ps1 (one source of truth).
+# It is applied to THIS process so the child inherits it: Start-Process (below) has no
+# -Environment in Windows PowerShell 5.1, and inheriting is exactly what we want here.
 $childEnv = @{}
 foreach ($line in Get-Content -LiteralPath $envFile -Encoding UTF8) {
   if ($line -match "^\`$env:([A-Za-z_][A-Za-z0-9_]*) = '(.*)'$") {
@@ -147,46 +149,53 @@ if (-not $childEnv.ContainsKey('DSH_HOME')) { Fail "env.ps1 has no DSH_HOME - re
 if (-not $childEnv['DSH_HOME'].StartsWith($base + '\', [StringComparison]::OrdinalIgnoreCase)) {
   Fail "refused: env.ps1 DSH_HOME '$($childEnv['DSH_HOME'])' is not inside '$base'"
 }
+foreach ($k in $childEnv.Keys) { Set-Item -Path "env:$k" -Value ([string]$childEnv[$k]) }
 
 $logDir = Join-Path $base 'work'
 if (-not (Test-Path -LiteralPath $logDir)) { New-Item -ItemType Directory -Path $logDir -Force | Out-Null }
 $stdoutLog = Join-Path $logDir "host-$Port.out.log"
 $stderrLog = Join-Path $logDir "host-$Port.err.log"
 
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = $exe
-$psi.Arguments = $argString
-$psi.UseShellExecute = $false
-$psi.RedirectStandardOutput = $true
-$psi.RedirectStandardError = $true
-$psi.CreateNoWindow = $true
-$psi.WorkingDirectory = $logDir
-foreach ($k in $childEnv.Keys) { $psi.EnvironmentVariables[$k] = [string]$childEnv[$k] }
+# ---- start the host so that NOTHING of this process is inherited ----------
+# DBOTS-155 review finding #1, second attempt: writing the log to a file is not enough. With
+# Start-Process -RedirectStandardOutput the host still inherited THIS script's stdout handle, so a
+# caller that ran `powershell -File start-sandbox-host.ps1 *> log` never got its redirect closed and
+# waited for the host to die (measured: no return after 20 s, empty log). So:
+#   * ShellExecute (WScript.Shell.Run) creates the process and inherits nothing from us;
+#   * cmd opens the log files and `start /b` makes cmd exit at once - the host's parent is gone
+#     (exactly what the TTL rule "parent gone" expects) and the log keeps growing in the host itself;
+#   * the host pid is resolved from the listening port, not from a wrapper we no longer own.
+if (Test-Path -LiteralPath $stdoutLog) { Remove-Item -LiteralPath $stdoutLog -Force -ErrorAction SilentlyContinue }
+if (Test-Path -LiteralPath $stderrLog) { Remove-Item -LiteralPath $stderrLog -Force -ErrorAction SilentlyContinue }
+$inner = 'cmd.exe /d /c start "dsh-sandbox-host" /b ' + (Quote-Arg $exe) + ' ' + $argString +
+  ' >> ' + (Quote-Arg $stdoutLog) + ' 2>> ' + (Quote-Arg $stderrLog)
+$shell = New-Object -ComObject WScript.Shell
+try { $null = $shell.Run($inner, 0, $false) }
+catch { Fail "could not start the host: $($_.Exception.Message)" }
+finally { [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
 
-$proc = New-Object System.Diagnostics.Process
-$proc.StartInfo = $psi
-$outLines = New-Object System.Collections.ArrayList
-$errLines = New-Object System.Collections.ArrayList
-# async log writers keep the host from blocking on a full pipe; handlers must be attached
-# BEFORE the async reads start, otherwise the first lines are lost
-$evtOut = { param($s, $e) if ($e.Data) { [void]$outLines.Add($e.Data); Add-Content -LiteralPath $stdoutLog -Value $e.Data -Encoding UTF8 } }
-$evtErr = { param($s, $e) if ($e.Data) { [void]$errLines.Add($e.Data); Add-Content -LiteralPath $stderrLog -Value $e.Data -Encoding UTF8 } }
-$proc.add_OutputDataReceived($evtOut)
-$proc.add_ErrorDataReceived($evtErr)
-$null = $proc.Start()
-$proc.BeginOutputReadLine()
-$proc.BeginErrorReadLine()
-
-$childPid = $proc.Id
-Write-Host "[start] pid $childPid : $exe $argString" -ForegroundColor Cyan
+Write-Host "[start] $exe $argString  (log: $stdoutLog)" -ForegroundColor Cyan
 
 # ---- wait for the port, prove the owner ---------------------------------
 $deadline = (Get-Date).AddSeconds($WaitSec)
 $up = $false
+$childPid = 0
 while ((Get-Date) -lt $deadline) {
-  if ($proc.HasExited) { break }
   $ps = Get-PortState $Port
-  if ($ps.listening -and (@($ps.listenPids) -contains $childPid)) { $up = $true; break }
+  if ($ps.listening -and @($ps.listenPids).Count -gt 0) {
+    $candidate = [int]@($ps.listenPids)[0]
+    # the owner must be the process we just launched (a node/exe with our command line), never a
+    # stranger that happened to grab the port first
+    $procTable = @(Get-ProcessSnapshot | Where-Object { $_.pid -eq $candidate })
+    if ($procTable.Count -gt 0) {
+      $blob = "$($procTable[0].exe) $($procTable[0].cmd)"
+      if ($blob -like "*$([System.IO.Path]::GetFileName($exe))*") {
+        $childPid = $candidate
+        $up = $true
+        break
+      }
+    }
+  }
   Start-Sleep -Milliseconds 500
 }
 
@@ -194,14 +203,22 @@ if (-not $up) {
   $tail = @()
   if (Test-Path -LiteralPath $stdoutLog) { $tail += @(Get-Content -LiteralPath $stdoutLog -ErrorAction SilentlyContinue | Select-Object -Last 8) }
   if (Test-Path -LiteralPath $stderrLog) { $tail += @(Get-Content -LiteralPath $stderrLog -ErrorAction SilentlyContinue | Select-Object -Last 8) }
-  Write-Host "[FAIL] the host did not listen on port $Port within $WaitSec s (exited=$($proc.HasExited))" -ForegroundColor Red
+  Write-Host "[FAIL] no host of ours listened on port $Port within $WaitSec s" -ForegroundColor Red
   foreach ($t in $tail) { Write-Host "   $t" -ForegroundColor DarkGray }
-  try { $null = Stop-SandboxHostTree -ProcessId $childPid } catch { }
+  # whatever holds the port and matches our command line is ours to stop
+  $ps = Get-PortState $Port
+  if ($ps.listening) {
+    foreach ($cand in @($ps.listenPids)) {
+      $row = @(Get-ProcessSnapshot | Where-Object { $_.pid -eq [int]$cand })
+      if ($row.Count -gt 0 -and "$($row[0].cmd)" -like "*$([System.IO.Path]::GetFileName($exe))*") {
+        try { $null = Stop-SandboxHostTree -ProcessId ([int]$cand) } catch { }
+      }
+    }
+  }
   exit 1
 }
 
-Write-Host "[up  ] pid $childPid listens on $Port (read back)" -ForegroundColor Green
-
+Write-Host "[up  ] pid $childPid listens on $Port (read back from the socket)" -ForegroundColor Green
 # ---- register ------------------------------------------------------------
 if (-not $NoRegister) {
   $regPath = Register-SandboxHost -TaskId $id -ProcessId $childPid -Port $Port -SandboxPath $base -Root $Root -Command ("$exe $argString")

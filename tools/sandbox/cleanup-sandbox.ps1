@@ -186,6 +186,16 @@ function Test-SandboxHostsEnded([string]$TaskId) {
   return $true
 }
 
+# Read back the hosts BEFORE touching the directory (DBOTS-155 review finding): deleting first
+# removes the very evidence a failed cleanup would need, and reports a live host afterwards
+# against a tree that is already gone.
+if ($id) {
+  if (-not (Test-SandboxHostsEnded $id)) {
+    Write-Host '[FAIL] a host of this sandbox is still running - nothing was deleted (stop it first)' -ForegroundColor Red
+    exit 1
+  }
+}
+
 # ---- 1. delete first -----------------------------------------------------
 Write-Host ''
 Write-Host '--- 1. delete ---'

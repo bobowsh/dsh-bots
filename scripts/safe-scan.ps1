@@ -65,7 +65,8 @@ $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $dirCount = 0
 $fileCount = 0
 $denied = New-Object System.Collections.ArrayList
-$files = New-Object System.Collections.ArrayList
+$totalBytes = 0
+$top = New-Object System.Collections.ArrayList
 $truncated = $false
 $truncationReason = ''
 $queue = New-Object System.Collections.Queue
@@ -90,10 +91,20 @@ while ($queue.Count -gt 0) {
   catch { if (-not @($denied).Contains($dir)) { [void]$denied.Add($dir) } }
 
   foreach ($f in $subFiles) {
+    # bounded top-50 only: a 200k-entry walk must not build a 200k-object list in memory
+    # (DBOTS-155 review finding - the whole tree used to be materialised)
     if ($fileCount -ge $MaxItems) { $truncated = $true; $truncationReason = 'max-items'; break }
     $len = -1
     try { $len = (New-Object System.IO.FileInfo($f)).Length } catch { }
-    [void]$files.Add([pscustomobject]@{ path = $f; length = $len })
+    if ($len -gt 0) { $totalBytes += $len }
+    if ($top.Count -lt 50) {
+      [void]$top.Add([pscustomobject]@{ path = $f; length = $len })
+    }
+    else {
+      $minIdx = 0
+      for ($i = 1; $i -lt $top.Count; $i++) { if ($top[$i].length -lt $top[$minIdx].length) { $minIdx = $i } }
+      if ($len -gt $top[$minIdx].length) { $top[$minIdx] = [pscustomobject]@{ path = $f; length = $len } }
+    }
     $fileCount++
   }
   if ($truncated) { break }
@@ -104,8 +115,6 @@ while ($queue.Count -gt 0) {
 }
 
 $sw.Stop()
-$totalBytes = 0
-foreach ($f in $files) { if ($f.length -gt 0) { $totalBytes += $f.length } }
 
 $result = [ordered]@{
   scope            = $full
@@ -124,8 +133,11 @@ $result = [ordered]@{
   exitCode         = if ($truncated) { 3 } else { 0 }
 }
 
+# `topFiles` is a SAMPLE (50 largest); the real totals stay in dirs/files/totalBytes - do not
+# overwrite `files` with it, or a reader would take 50 for the whole tree (DBOTS-155 review finding)
 if ($Format -eq 'json') {
-  $result.files = @($files | Sort-Object -Property length -Descending | Select-Object -First 50 | ForEach-Object { [ordered]@{ path = $_.path; length = $_.length } })
+  $result.topFiles = @($top | Sort-Object -Property length -Descending | ForEach-Object { [ordered]@{ path = $_.path; length = $_.length } })
+  $result.topFilesNote = '50 largest files only; dirs/files/totalBytes are the full result'
   $text = $result | ConvertTo-Json -Depth 5
   if ($OutFile) { [System.IO.File]::WriteAllText($OutFile, $text, (New-Object System.Text.UTF8Encoding($false))) }
   Write-Output $text
@@ -139,7 +151,7 @@ if (@($denied).Count -gt 0) {
   Write-Host ("  denied (not counted as empty): {0} dir(s), first: {1}" -f @($denied).Count, @($denied)[0]) -ForegroundColor DarkYellow
 }
 Write-Host ''
-$largest = @($files | Where-Object { $_.length -gt 0 } | Sort-Object -Property length -Descending | Select-Object -First 10)
+  $largest = @($top | Where-Object { $_.length -gt 0 } | Sort-Object -Property length -Descending | Select-Object -First 10)
 if ($largest.Count -gt 0) {
   Write-Host '  largest files' -ForegroundColor Cyan
   foreach ($f in $largest) { Write-Host ("   {0,12:N0}  {1}" -f $f.length, $f.path) }

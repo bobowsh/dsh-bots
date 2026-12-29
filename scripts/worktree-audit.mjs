@@ -39,25 +39,52 @@ const minMb = Number(opt('--min-mb', '0'))
 // other task's working directory with it. So `safe` now also requires that no unfinished task owns
 // the directory and that nothing inside it changed recently.
 //   --tickets <path>      the bots board (tickets.json); `--tickets none` switches the gate off
-//   --recent-hours <n>    how long "recently touched" means; 0 switches the gate off
+//   --recent-hours <n>    how long "recently touched" means; the literal 0 switches the gate off
+//
+// Fail-closed (DBOTS-155 review): "the board could not be read" is NOT "no task owns it". When the
+// board is unreadable the gate did not run, so no directory may be called `safe` in that run - the
+// verdict is capped at `review` and the reason says so. Only an explicit `--tickets none` (and the
+// literal `--recent-hours 0`) may switch a gate off.
 const ticketsPath = (() => {
   const given = opt('--tickets', process.env.DSH_BOARD_TICKETS || 'D:/LinkBots/data/cache/bots/tickets.json')
   return given === 'none' ? null : given
 })()
-const recentHours = Number(opt('--recent-hours', '12'))
-const recentMs = Number.isFinite(recentHours) && recentHours > 0 ? recentHours * 3600 * 1000 : 0
+
+const recentHoursArg = String(opt('--recent-hours', '12')).trim()
+let recentHours = 12
+let recentMs = 12 * 3600 * 1000
+if (recentHoursArg === '0') {
+  recentHours = 0
+  recentMs = 0 // explicit switch-off
+} else {
+  const n = Number(recentHoursArg)
+  if (!Number.isFinite(n) || n <= 0) {
+    console.error(`[FAIL] --recent-hours '${recentHoursArg}' 不是正数；要关掉这道闸请写 0（数字零），要指定时长请写小时数，例如 12`)
+    process.exit(2)
+  }
+  recentHours = n
+  recentMs = n * 3600 * 1000
+}
 
 const openTaskIds = (() => {
-  if (!ticketsPath) return { ids: null, note: '已用 --tickets none 关掉「未结束任务」这道闸' }
+  if (!ticketsPath) return { ids: null, ran: false, note: '已用 --tickets none 关掉「未结束任务」这道闸（显式关闸）' }
   try {
     const board = JSON.parse(readFileSync(ticketsPath, 'utf8'))
     const tickets = Array.isArray(board) ? board : board.tickets || []
     const ids = new Set(tickets.filter((t) => !t.ended && !t.archivedAt && t.id).map((t) => t.id))
-    return { ids, note: `读看板 ${ticketsPath}：未结束任务 ${ids.size} 个` }
+    return { ids, ran: true, note: `读看板 ${ticketsPath}：未结束任务 ${ids.size} 个` }
   } catch (err) {
-    return { ids: null, note: `**未找到看板 ${ticketsPath}（${err.code || err.message}），这道闸未执行**` }
+    return {
+      ids: null,
+      ran: false,
+      unreadable: true,
+      note: `**未找到看板 ${ticketsPath}（${err.code || err.message}），这道闸未执行 → 本次不判 safe（最高 review）**`,
+    }
   }
 })()
+
+// the board gate did not run and it was not switched off on purpose: nothing may be `safe`
+const gatesIncomplete = openTaskIds.unreadable === true
 
 const git = (args, cwd = root) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
@@ -167,13 +194,13 @@ const audit = worktrees.map((entry, index) => {
       verdict = 'keep'
       reason = `最近 ${recentHours} 小时内还有文件改动（${new Date(touchedAt).toISOString()}），可能正在用`
     } else if (entry.head && git(['merge-base', '--is-ancestor', entry.head, mainBranch]).code === 0) {
-      verdict = 'safe'
-      reason = `HEAD 已在 ${mainBranch} 里`
+      verdict = gatesIncomplete ? 'review' : 'safe'
+      reason = `HEAD 已在 ${mainBranch} 里${gatesIncomplete ? '，但看板这道闸未执行 → 最高只判 review' : ''}`
     } else {
       const holders = remotes.filter(([sha]) => sha === entry.head).map(([, ref]) => ref)
       if (holders.length > 0) {
-        verdict = 'safe'
-        reason = `HEAD 在远端分支里（${holders.slice(0, 2).join(', ')}）`
+        verdict = gatesIncomplete ? 'review' : 'safe'
+        reason = `HEAD 在远端分支里（${holders.slice(0, 2).join(', ')}）${gatesIncomplete ? '，但看板这道闸未执行 → 最高只判 review' : ''}`
       } else {
         verdict = 'review'
         reason = 'HEAD 不在 origin/main，也没有远端分支指向它——可能是唯一副本'
@@ -243,7 +270,10 @@ const out = {
   mainHead: git(['rev-parse', '--short', mainBranch]).out,
   gates: {
     openTasks: openTaskIds.note,
+    openTasksRan: openTaskIds.ran === true,
+    openTasksUnreadable: openTaskIds.unreadable === true,
     recentHours: recentMs > 0 ? recentHours : 0,
+    recentGateOff: recentMs === 0,
   },
   count: all.length,
   totalMb: Math.round(total),
@@ -281,6 +311,7 @@ const markdown = [
   `含主工作树与 \`tmp/\` 下的注册项一共 ${out.count} 个、约 ${out.totalMb} MB。`,
   '',
   `safe 的两道前置闸：${openTaskIds.note}；最近 ${recentMs > 0 ? recentHours + ' 小时' : '（闸已关）'}内有改动的算「可能正在用」，不判 safe。`,
+  ...(gatesIncomplete ? ['', '> **看板这道闸没有执行：本次没有任何工作树被判 `safe`（最高 `review`）。**'] : []),
   '',
   ...table,
 ].join('\n')
@@ -293,6 +324,9 @@ console.log(
   `\n.worktrees/: ${out.taskWorktrees.count} worktrees · ~${out.taskWorktrees.totalMb} MB · ` +
     Object.entries(out.taskWorktrees.byVerdict).map(([k, v]) => `${k} ${v}`).join(' · ')
 )
-console.log(`gates: ${openTaskIds.note}; recent ${recentMs > 0 ? recentHours + 'h' : 'off'}`)
+console.log(
+  `gates: ${openTaskIds.note}; recent ${recentMs > 0 ? recentHours + 'h' : 'off（显式关闸）'}` +
+    (gatesIncomplete ? '\n**这道看板闸没有执行，本次没有任何工作树被判 safe（最高 review）**' : '')
+)
 console.log(`all registered: ${out.count} · ~${out.totalMb} MB · ${Object.entries(byVerdict).map(([k, v]) => `${k} ${v}`).join(' · ')}`)
 console.log('read-only: nothing was removed')

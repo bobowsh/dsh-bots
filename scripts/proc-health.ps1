@@ -55,6 +55,9 @@ param(
   [switch]$Apply,
   [switch]$DryRun,
   [string]$Fixture,
+  # self-test hook: pretend one collector failed, to prove a blind run exits 4 instead of 0
+  # (only valid together with -Fixture)
+  [string]$InjectCollectorError,
   [int]$McpMemoryMax = 60,
   [int]$McpPlaywrightMax = 20,
   [int]$NodeTotalMax = 200,
@@ -75,10 +78,15 @@ if ($Md) { $Format = 'md' }
 
 $collectErrors = New-Object System.Collections.ArrayList
 $watchList = @($WatchPorts -split '[,\s]+' | Where-Object { $_ -ne '' } | ForEach-Object { [int]$_ })
+if ($InjectCollectorError -and -not $Fixture) {
+  Write-Host '[FAIL] -InjectCollectorError is a self-test hook and only valid together with -Fixture' -ForegroundColor Red
+  exit 2
+}
 function Note-Error([string]$where, [string]$msg) {
   [void]$collectErrors.Add("${where}: $msg")
   Write-Host "[warn] collector '$where' failed: $msg" -ForegroundColor DarkYellow
 }
+if ($InjectCollectorError) { Note-Error $InjectCollectorError 'injected by -InjectCollectorError (self-test)' }
 
 # ---- process table -------------------------------------------------------
 function Convert-Row($r) {
@@ -361,6 +369,10 @@ Add-Check 'page file used' $pageFileGB $PageFileMaxGB ' GB' 'gt'
 # ---- apply ---------------------------------------------------------------
 $applied = New-Object System.Collections.ArrayList
 $applySkipped = New-Object System.Collections.ArrayList
+# -OutFile only means something for -Json / -Md; say so instead of printing a path nothing went to
+if ($OutFile -and $Format -eq 'table') {
+  Write-Host "[warn] -OutFile is ignored for the table format; use -Json or -Md (nothing was written to '$OutFile')" -ForegroundColor DarkYellow
+}
 if ($Apply) {
   if ($Fixture) {
     Write-Host '[FAIL] -Apply together with -Fixture is refused: a fixture is a judgement test, it must never kill anything' -ForegroundColor Red
@@ -416,7 +428,10 @@ if ($Apply) {
 
 $breaches = @($checks | Where-Object { $_.breach })
 $exitCode = 0
-if ($collectErrors.Count -gt 0 -and $table.Count -eq 0) { $exitCode = 4 }
+# A failed collector means the judgement is blind in that area - a scheduled alarm must not read
+# "I could not look" as "healthy". exit 4 wins over exit 1 so the caller sees "incomplete" first
+# (DBOTS-155 review finding: the tcp table / page file / registry failures only printed a warning).
+if ($collectErrors.Count -gt 0) { $exitCode = 4 }
 elseif ($breaches.Count -gt 0) { $exitCode = 1 }
 
 # ---- output --------------------------------------------------------------
@@ -540,7 +555,12 @@ if ($Format -eq 'md') {
     }
     [void]$sb.Add('')
   }
-  [void]$sb.Add("**结论**: $(if ($breaches.Count -gt 0) { "超限 $($breaches.Count) 项 — $(($breaches | ForEach-Object { $_.name }) -join ', ')" } else { '全部阈值内' })  (exit $exitCode)")
+  $conclusion = if ($collectErrors.Count -gt 0) {
+    "**采集不完整，结论不可信**（$(($collectErrors) -join '; ')）"
+  }
+  elseif ($breaches.Count -gt 0) { "超限 $($breaches.Count) 项 — $(($breaches | ForEach-Object { $_.name }) -join ', ')" }
+  else { '全部阈值内' }
+  [void]$sb.Add("**结论**: $conclusion  (exit $exitCode)")
   $text = $sb -join "`n"
   if ($OutFile) {
     $enc = New-Object System.Text.UTF8Encoding($false)
@@ -607,6 +627,10 @@ if (@($collectErrors).Count -gt 0) {
   foreach ($e in $collectErrors) { Write-Host "   $e" -ForegroundColor Red }
 }
 Write-Host ''
-$verdict = if ($breaches.Count -gt 0) { "BREACHED: $(($breaches | ForEach-Object { $_.name }) -join ', ')" } else { 'OK - every threshold holds' }
+$verdict = if ($collectErrors.Count -gt 0) {
+  "INCOMPLETE - a collector failed, this judgement is NOT trustworthy: $(($collectErrors) -join '; ')"
+}
+elseif ($breaches.Count -gt 0) { "BREACHED: $(($breaches | ForEach-Object { $_.name }) -join ', ')" }
+else { 'OK - every threshold holds' }
 Write-Host "  $verdict   (exit $exitCode)" -ForegroundColor $(if ($breaches.Count -gt 0) { 'Red' } else { 'Green' })
 exit $exitCode

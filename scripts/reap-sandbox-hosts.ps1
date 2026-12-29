@@ -131,6 +131,7 @@ foreach ($r in $records) {
   $verdict = if ($v.reapable) { 'reap' } else { 'keep' }
   $reason = $v.reason
   if (-not $v.alive) { $verdict = 'stale' }
+  elseif ($v.reuseSuspect) { $verdict = 'stale' }
   elseif ($MinAgeMinutes -gt 0 -and $ageMin -ge 0 -and $ageMin -lt $MinAgeMinutes) {
     $verdict = 'keep'
     $reason = "younger than -MinAgeMinutes $MinAgeMinutes (age ${ageMin}m)"

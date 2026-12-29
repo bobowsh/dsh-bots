@@ -125,12 +125,18 @@ function Get-PortState([int]$Port) {
     established = 0
     bound       = 0
     other       = 0
+    unknown     = $false
   }
   try {
     $conns = @(Get-NetTCPConnection -LocalPort $Port -ErrorAction Stop)
   }
   catch {
-    # no connection on that port at all (Get-NetTCPConnection throws when nothing matches)
+    # Get-NetTCPConnection throws when nothing matches ("No matching MSFT_NetTCPConnection objects
+    # found"). Any OTHER failure means we could not look - that must not read as "port is free",
+    # otherwise a reaper would treat an unknown port as abandoned (DBOTS-155 review finding).
+    if ($_.Exception.Message -notmatch 'No matching|找不到|not found') {
+      $state.unknown = $true
+    }
     return [pscustomobject]$state
   }
   $pids = New-Object System.Collections.ArrayList
@@ -335,18 +341,21 @@ function Get-SandboxHostVerdict {
   $pid_ = [int]$Record.pid
   $port = [int]$Record.port
   $v = [ordered]@{
-    pid         = $pid_
-    port        = $port
-    taskId      = [string]$Record.taskId
-    sandbox     = [string]$Record.sandbox
-    alive       = $false
-    parentPid   = [int]$Record.parentPid
-    parentAlive = $false
-    listening   = $false
-    established = 0
-    reapable    = $false
-    reason      = ''
-    proc        = $null
+    pid          = $pid_
+    port         = $port
+    taskId       = [string]$Record.taskId
+    sandbox      = [string]$Record.sandbox
+    alive        = $false
+    parentPid    = [int]$Record.parentPid
+    parentAlive  = $false
+    listening    = $false
+    established  = 0
+    reuseSuspect = $false
+    portsProbed  = @()
+    portUnknown  = $false
+    reapable     = $false
+    reason       = ''
+    proc         = $null
   }
   $proc = Get-ProcessById $Snapshot $pid_
   $v.proc = $proc
@@ -354,16 +363,49 @@ function Get-SandboxHostVerdict {
     $v.alive = $true
     if ($v.parentPid -le 0) { $v.parentPid = [int]$proc.ppid }
     $v.parentAlive = Test-PidAlive $v.parentPid
-    $ps = Get-PortState $port
-    $v.listening = $ps.listening
-    $v.established = $ps.established
+    # PID REUSE: the registry stores startedAt, so compare it with the process creation time. A
+    # different process that inherited this pid must never be killed just because "the port looks
+    # idle"; with a 2-hourly cron that would eventually hit an unrelated tree (DBOTS-155 review).
+    if ($Record.startedAt -and $proc.created) {
+      try {
+        $drift = [math]::Abs((([datetime]$proc.created) - ([datetime]$Record.startedAt)).TotalSeconds)
+        if ($drift -gt 2) {
+          $v.reuseSuspect = $true
+          $v.reason = ("pid {0} now belongs to a DIFFERENT process (created {1}, registered {2}) - treating the entry as stale, never as a host to kill" -f
+            $pid_, ([datetime]$proc.created).ToString('s'), ([datetime]$Record.startedAt).ToString('s'))
+          return [pscustomobject]$v
+        }
+      }
+      catch { }
+    }
+    # every port it listens on counts, not only the registered one
+    $probe = New-Object System.Collections.ArrayList
+    $registered = Get-PortState $port
+    [void]$probe.Add($registered)
+    $others = @()
+    try { $others = @(Get-NetTCPConnection -OwningProcess $pid_ -State Listen -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique) }
+    catch { }
+    foreach ($op in $others) {
+      if ($op -eq $port) { continue }
+      [void]$probe.Add((Get-PortState $op))
+    }
+    $v.portsProbed = @($probe | ForEach-Object { $_.port })
+    $v.listening = (@($probe | Where-Object { $_.listening }).Count -gt 0)
+    foreach ($p in $probe) {
+      if ($p.established) { $v.established += [int]$p.established }
+      if ($p.unknown) { $v.portUnknown = $true }
+    }
+    if ($v.portUnknown) {
+      $v.reason = 'could not inspect at least one of its ports (lookup failed) - refusing to guess, keeping it'
+      return [pscustomobject]$v
+    }
   }
   if (-not $v.alive) {
     $v.reason = 'host is already gone (stale registry entry)'
     return [pscustomobject]$v
   }
   if ($v.established -gt 0) {
-    $v.reason = "port $port has $($v.established) ESTABLISHED connection(s) - a live client is talking to it"
+    $v.reason = ("port(s) {0} carry {1} ESTABLISHED connection(s) - a live client is talking to it" -f (@($v.portsProbed) -join '/'), $v.established)
     return [pscustomobject]$v
   }
   if ($v.parentAlive) {
@@ -371,8 +413,10 @@ function Get-SandboxHostVerdict {
     return [pscustomobject]$v
   }
   $v.reapable = $true
-  $v.reason = if ($v.listening) { "parent gone and port $port has no ESTABLISHED connection" }
-  else { 'parent gone and the port is not listening' }
+  $v.reason = if ($v.listening) {
+    ("parent gone and port(s) {0} have no ESTABLISHED connection" -f (@($v.portsProbed) -join '/'))
+  }
+  else { 'parent gone and the registered port is not listening' }
   return [pscustomobject]$v
 }
 

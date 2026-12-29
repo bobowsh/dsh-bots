@@ -22,7 +22,7 @@ node scripts/worktree-audit.mjs --tickets none --recent-hours 0   # 关掉两道
 
 | 结论 | 判据 | 能不能删 |
 | --- | --- | --- |
-| `safe` | 工作树干净、**不属于看板上未结束的任务**、**最近 12 小时内没有文件改动**，且 HEAD 已在 `origin/main` 里，或 HEAD 在某个远端分支上 | 可以，删掉不丢提交（分支还在仓库里） |
+| `safe` | 工作树干净、**不属于看板上未结束的任务**、**最近 12 小时内没有文件改动**，且 HEAD 已在 `origin/main` 里，或 HEAD 在某个远端分支上。**看板读不到时一律不判 safe**（降为 `review`） | 可以，删掉不丢提交（分支还在仓库里） |
 | `prunable` | git 已经把它标成 prunable（目录不存在/被删） | `git worktree prune` 清注册项 |
 | `review` | 干净，但 HEAD 不在 `origin/main` 也没有远端分支指向它；或目录在但 git 不认 | 先人看一眼，可能是唯一副本 |
 | `keep` | 有未提交改动、被 lock、挂在未结束的任务上、最近有改动、或就是主工作树 | 不要删 |
@@ -31,8 +31,9 @@ node scripts/worktree-audit.mjs --tickets none --recent-hours 0   # 关掉两道
 
 关于 `safe` 的两道前置闸（DBOTS-152 清理时用事故换来的）：HEAD 已经合进 `origin/main` **不等于**这棵树没人用——2026-12-29 那次清理里，「可删」档中有 6 棵仍挂在看板未结束的任务上、另有 12 棵 12 小时内还在写盘，删掉就是删别人的工作目录。所以：
 
-- **未结束的任务不算 safe**：脚本默认读 `D:/LinkBots/data/cache/bots/tickets.json`，凡是没有 `ended`/`archivedAt` 的任务，其 id 及其 `<id>-<后缀>` 形式的工作树一律判 `keep`。看板不在（别的机器、别的 profile）时会打印 `未找到看板 … 这道闸未执行`，**不要把此时的结果当成已过闸**；可用 `--tickets <path>` 指定，或 `--tickets none` 显式关掉。
-- **12 小时内有改动不算 safe**：`--recent-hours <n>` 改窗口，`0` 关掉。
+- **未结束的任务不算 safe**：脚本默认读 `D:/LinkBots/data/cache/bots/tickets.json`，凡是没有 `ended`/`archivedAt` 的任务，其 id 及其 `<id>-<后缀>` 形式的工作树一律判 `keep`。
+  看板读不到（别的机器、别的 profile）时**这一轮不许判 safe**（fail-closed）：打印 `未找到看板 … 这道闸未执行`，并把所有本该 safe 的降为 `review`，本次 `safe` 数一定为 0；可用 `--tickets <path>` 指定，或 `--tickets none` 显式关掉。
+- **12 小时内有改动不算 safe**：`--recent-hours <n>` 改窗口；**要关掉只能写数字 `0`**，写成 `0h` / `12h` / `-5` 这类会直接 `exit 2` 报错（避免「以为关了/以为开着」的静默）。
 
 两道闸只影响 `safe`，`prunable` / `review` / `keep` 的判定不变。
 
