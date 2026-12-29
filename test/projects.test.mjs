@@ -40,6 +40,8 @@ test('a folder is a full path to a folder that exists; ~ is the home folder', ()
     // `~\` is the same home folder as `~/`, and a disk root is the whole disk however it is written.
     assert.equal(cleanDir('~\\code\\app', home), join(home, 'code', 'app'));
     assert.throws(() => cleanDir(parse(home).root, home), /cannot be the whole disk/);
+    // A share root is the whole of what it names, and a folder under it keeps its root (#249).
+    assert.throws(() => cleanDir('\\\\server\\share\\', home), /cannot be the whole disk/);
   }
 });
 
