@@ -1178,6 +1178,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 @keyframes dshb-pulse{0%{box-shadow:0 0 0 0 rgba(34,197,94,.6)}70%{box-shadow:0 0 0 5px rgba(34,197,94,0)}100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}}
 @keyframes dshb-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .dshb-composer[data-drop=true]{border-color:${C.label};box-shadow:0 0 0 3px ${tint(C.label, 18)}}
+[data-voice-activity=recording][data-dshb-voice-hint]::after{content:attr(data-dshb-voice-hint);margin-left:6px;color:${C.label};font-size:${TINY};font-weight:600;white-space:nowrap}
 .dshb-attach{display:flex;flex-wrap:wrap;gap:6px;padding:2px 2px 0}
 .dshb-attach-item{position:relative;width:56px;height:56px;border-radius:9px;overflow:hidden;background:${C.layer2};border:1px solid ${C.border1};flex:none}
 .dshb-attach-item[data-status=error]{border-color:${C.error}}
@@ -4220,6 +4221,181 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
 
     /** The native composer's voice slot key (`@deepseek-ai/dsh-experimental-client-ui-voice-input` registers here). */
     const VOICE_SLOT = 'conversation.input.activity';
+    /**
+     * Where the panel's microphone gives up and stops by itself (DBOTS-146). The numbers come from the
+     * measured prototype in issue #194: a −45 dBFS speech threshold keeps ≥7 dB of room on both sides of
+     * real speech and of steady room noise, and only 2.5 s of silence leaves a 2.4 s thinking pause alone.
+     */
+    const VOICE_ENDPOINT = Object.freeze({ thresholdDb: -45, silenceMs: 2500, minSpeechMs: 400, maxMs: 60000, hintMs: 1500 });
+
+    /** One measured RMS level as dBFS, floored so digital silence stays a finite number. */
+    function voiceLevelDb(level) {
+      const rms = Number.isFinite(level) ? Math.abs(level) : 0;
+      return 20 * Math.log10(Math.max(rms, 1e-8));
+    }
+
+    /**
+     * Decide when the person has finished talking (DBOTS-146). The caller owns sampling: one `push` per
+     * level read, each carrying the reading's time, and no timer lives in here. Returns 'hint' one second
+     * before the end, 'resume' when speech starts again after that hint, and then once: 'fire' when there
+     * are words worth sending, or 'stop' when the duration cap ended a recording that never held speech —
+     * the host still stops the recording itself, and only 'fire' makes its transcript a message.
+     */
+    function createVoiceEndpointer(options = {}) {
+      const cfg = { ...VOICE_ENDPOINT, ...options };
+      let reading = null;
+      let started = null;
+      let speech = 0;
+      let silence = 0;
+      let hinted = false;
+      let fired = false;
+      return {
+        push(level, now) {
+          const stamp = Number(now);
+          if (!Number.isFinite(stamp)) return '';
+          if (reading === null) { reading = stamp; started = stamp; return ''; }
+          const step = stamp - reading;
+          if (!(step > 0)) return '';
+          reading = stamp;
+          if (voiceLevelDb(level) > cfg.thresholdDb) {
+            speech += step;
+            silence = 0;
+            if (hinted) { hinted = false; return 'resume'; }
+          } else if (speech > 0) {
+            silence += step;
+          }
+          if (fired) return '';
+          // A recording that never became speech still ends at the cap, well inside the host's own 120 s —
+          // but it ends quietly: nobody said anything, so nothing there is worth sending.
+          if (stamp - started >= cfg.maxMs) {
+            fired = true;
+            return speech >= cfg.minSpeechMs ? 'fire' : 'stop';
+          }
+          if (speech >= cfg.minSpeechMs && silence >= cfg.silenceMs) { fired = true; return 'fire'; }
+          if (!hinted && speech >= cfg.minSpeechMs && silence >= cfg.hintMs) {
+            hinted = true;
+            return 'hint';
+          }
+          return '';
+        },
+      };
+    }
+
+    /**
+     * Wrap one host `Recording` so the panel can end it by itself (DBOTS-146): every level read also feeds
+     * the endpointer above, and at the endpoint the host's own stop button is clicked — so transcription,
+     * failure feedback, retry and the duration cap all stay the host's own. A capture row or stop button
+     * that cannot be found leaves today's manual behaviour in place instead of throwing.
+     */
+    function watchVoiceRecording(recording, scope, options = {}) {
+      const endpoint = createVoiceEndpointer(options.tuning);
+      const selector = '[data-voice-activity="recording"]';
+      const warn = (text) => { try { console.warn(`[dsh-bots] voice: ${text}`); } catch {} };
+      let armed = false; // our own stop click landed; the transcript that follows is the one to send
+      let live = true;
+      // The setup dialog's own meter reads this recording before anything is recorded: only a started
+      // capture is judged, so a preview can never end itself.
+      let capturing = false;
+      let first = true;
+      const row = () => {
+        const element = scope && typeof scope === 'object' ? scope.current : null;
+        try {
+          return element && typeof element.querySelector === 'function' ? element.querySelector(selector) : null;
+        } catch { return null; }
+      };
+      const hint = (on) => {
+        const element = row();
+        if (!element || typeof element.setAttribute !== 'function') return;
+        try {
+          if (on) element.setAttribute('data-dshb-voice-hint', String(options.hint ?? ''));
+          else element.removeAttribute('data-dshb-voice-hint');
+        } catch {
+          // A row that refuses the attribute only loses the hint, not the recording.
+        }
+      };
+      const stopButton = () => {
+        const element = row();
+        if (!element || typeof element.querySelectorAll !== 'function') return null;
+        let buttons = [];
+        try { buttons = Array.from(element.querySelectorAll('button')); } catch { buttons = []; }
+        // While recording the row holds cancel and stop: the stop button is the last one.
+        return buttons.length >= 2 ? buttons[buttons.length - 1] : null;
+      };
+      // Clicking the host's stop button ends the recording; `arm` says whether the words in it are ours to
+      // send. A recording that only ever heard noise ends by itself without claiming anything to send.
+      const end = (arm) => {
+        hint(false);
+        const button = stopButton();
+        if (!button) {
+          warn('the stop button was not found, so the recording waits for a click as it does today');
+          return;
+        }
+        if (arm) armed = true;
+        try { button.click(); } catch {
+          if (arm) armed = false;
+          warn('the stop button could not be clicked, so the recording waits for a click as it does today');
+        }
+      };
+      const feed = (level) => {
+        if (!live || !capturing) return;
+        // The row is the host's own element and React reuses it: a hint left by an interrupted recording
+        // would otherwise greet the next one, so the first read of this recording clears it.
+        if (first) { first = false; hint(false); }
+        const stamp = typeof Date !== 'undefined' && typeof Date.now === 'function' ? Date.now() : 0;
+        const step = endpoint.push(level, stamp);
+        if (step === 'hint') hint(true);
+        else if (step === 'resume') hint(false);
+        else if (step === 'fire') end(true);
+        else if (step === 'stop') end(false);
+      };
+      return {
+        preview: (onError) => (typeof recording.preview === 'function' ? recording.preview(onError) : undefined),
+        async start(onError) {
+          // The host disposes a recording whose capture breaks without telling this wrapper: clear the hint
+          // and stop judging, or a stale hint and a stale endpointer would outlive the microphone.
+          const interrupted = (error) => {
+            live = false;
+            capturing = false;
+            armed = false;
+            hint(false);
+            try { onError?.(error); } catch {
+              // The host's own handler is the one that has to run; it never breaks the panel.
+            }
+          };
+          const started = await (typeof recording.start === 'function' ? recording.start(interrupted) : undefined);
+          capturing = true;
+          return started;
+        },
+        amplitude() {
+          let level = 0;
+          try { level = typeof recording.amplitude === 'function' ? recording.amplitude() : 0; } catch { level = 0; }
+          feed(level);
+          return level;
+        },
+        deviceInfo: () => (typeof recording.deviceInfo === 'function' ? recording.deviceInfo() : undefined),
+        stop(maxDurationSeconds) {
+          capturing = false;
+          live = false;
+          hint(false);
+          // Only a stop we fired makes the coming transcript a message; a click on stop stays a draft.
+          if (armed) {
+            armed = false;
+            try { options.onAutoStop?.(); } catch {
+              // A composer that cannot be told still gets the transcript through the draft.
+            }
+          }
+          return recording.stop(maxDurationSeconds);
+        },
+        dispose() {
+          capturing = false;
+          live = false;
+          armed = false;
+          hint(false);
+          return typeof recording.dispose === 'function' ? recording.dispose() : Promise.resolve();
+        },
+      };
+    }
+
     /** Last-resort crash fence so a failing host voice entry never blanks the Bots composer (also releases `active`). */
     const VoiceFence = typeof React.Component === 'function'
       ? class extends React.Component {
@@ -4272,13 +4448,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * from the live `conversation.input.activity` registration so icon, capture row, permission/stt errors and
      * setup dialog are byte-for-byte the native ones. Renders nothing when the host has no such entry.
      */
-    function NativeVoiceControl({ draftKey, inputActions, locked, onActiveChange }) {
+    function NativeVoiceControl({ draftKey, inputActions, locked, onActiveChange, hintText, onAutoStop, onNewRecording }) {
       const bridge = voiceBridge;
       const slots = bridge?.slots;
       const [tick, setTick] = useState(0);
       const [localeRev, setLocaleRev] = useState(0);
       const hookCacheRef = useRef(new Map());
       const faceCacheRef = useRef({ entry: undefined, face: null });
+      // The host's capture row is ours to look up (to click its stop button, and to place the hint on it).
+      const scopeRef = useRef(null);
       useEffect(() => {
         if (!slots || typeof slots.subscribe !== 'function') return undefined;
         try {
@@ -4311,6 +4489,21 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }
       const face = faceCacheRef.current.face;
       const { rest, props: hookProps } = voiceHookProps(face, hookCacheRef.current);
+      // DBOTS-146: look at every level the host's waveform reads, and end the recording by itself when the
+      // sentence is over. The face's own `createRecording` stays the only way a recording is made.
+      let faceRest = rest;
+      if (typeof rest.createRecording === 'function') {
+        const createRecording = rest.createRecording;
+        faceRest = {
+          ...rest,
+          createRecording: () => {
+            try { onNewRecording?.(); } catch {
+              // A composer that cannot be told still records; only the auto-send arm may linger.
+            }
+            return watchVoiceRecording(createRecording(), scopeRef, { hint: hintText, onAutoStop });
+          },
+        };
+      }
       let boundT = null;
       try { boundT = typeof bridge?.locale?.bind === 'function' && entry.locale ? bridge.locale.bind(entry.locale) : null; } catch { boundT = null; }
       const tVoice = (key, params) => {
@@ -4319,7 +4512,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       };
       const Comp = entry.component;
       const inner = h(Comp, {
-        ...rest,
+        ...faceRest,
         ...hookProps,
         t: tVoice,
         sessionId: draftKey,
@@ -4327,7 +4520,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         locked: Boolean(locked),
         onActiveChange,
       });
-      return VoiceFence ? h(VoiceFence, { onFail: () => onActiveChange(false) }, inner) : inner;
+      const guarded = VoiceFence ? h(VoiceFence, { onFail: () => onActiveChange(false) }, inner) : inner;
+      // `display: contents` keeps the composer's flex row exactly as the host lays it out, while giving the
+      // panel one element of its own to search for the capture row inside.
+      return h('span', { ref: scopeRef, 'data-dsh-bots-voice-scope': draftKey, style: { display: 'contents' } }, guarded);
     }
 
     /** Keep draft updates, including IME preedit, out of the message list and task reports. */
@@ -4469,6 +4665,19 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const voiceComposingRef = useRef(false);
       const voiceWriteRef = useRef(writeText);
       voiceWriteRef.current = writeText;
+      // DBOTS-146: the endpoint ended a recording by itself, so its transcript becomes a message. The arm
+      // is one-shot: the next transcript spends it, and a new recording begins unarmed.
+      const voiceAutoRef = useRef(false);
+      const voiceSendRef = useRef(null);
+      voiceSendRef.current = (value) => {
+        const spoken = String(value ?? '').trim();
+        // Same ground rules as Enter: something to say, nothing uploading, nothing already sent.
+        if (spoken === '' || att.busy || voiceSendingRef.current) return false;
+        historyNav.current = null;
+        pushComposerHistory(draftKey, spoken);
+        onSend(spoken, att.images, att.files, clear);
+        return true;
+      };
       const voiceActionsRef = useRef(null);
       if (!voiceActionsRef.current) {
         voiceActionsRef.current = {
@@ -4482,8 +4691,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             return { start: s, end: e, rev: draftRevRef.current };
           },
           insertText(value, span) {
+            // DBOTS-146: an automatic stop sends what was said — explicitly, as Enter does, instead of
+            // writing it into a draft (reading the draft back right after writing it would send the old
+            // text). Spent here, first thing, so a transcript that is refused or kept pending is never
+            // sent by a later click.
+            const auto = voiceAutoRef.current;
+            voiceAutoRef.current = false;
             if (typeof value !== 'string' || value === '' || voiceSendingRef.current || voiceComposingRef.current) return false;
             if (!span || span.rev !== draftRevRef.current) return false;
+            if (auto && textRef.current.trim() === '' && voiceSendRef.current?.(value)) return true;
             const cur = textRef.current;
             const start = Math.max(0, Math.min(cur.length, Number(span.start) || 0));
             const end = Math.max(start, Math.min(cur.length, Number(span.end) || 0));
@@ -4627,7 +4843,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           h(
             'div',
             { 'data-dsh-bots-voice-slot': kind, style: { flex: voiceActive ? 1 : 'none', minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'flex-end' } },
-            h(NativeVoiceControl, { draftKey, inputActions: voiceActionsRef.current, locked: Boolean(sending), onActiveChange: setVoiceActive }),
+            h(NativeVoiceControl, {
+              draftKey,
+              inputActions: voiceActionsRef.current,
+              // Attachments still uploading are a reason not to start either (DBOTS-146).
+              locked: Boolean(sending) || att.busy,
+              onActiveChange: setVoiceActive,
+              hintText: t('voiceSendingHint'),
+              onAutoStop: () => { voiceAutoRef.current = true; },
+              onNewRecording: () => { voiceAutoRef.current = false; },
+            }),
           ),
           h(Btn, { kind: 'primary', icon: Icon.send(thread ? 14 : 15), title: t('send'), disabled: !canSend, onClick: send, [`${prefix}send`]: id, style: { borderRadius: thread ? 9 : 10, width: size, height: size } }),
         ),
@@ -17455,6 +17680,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskAnswerPlaceholder: 'Answer {name}…',
         taskMessageHint: '{name} reads it in the task’s own conversation · Enter to send',
         taskMessageHintCard: '{name} reads it in the task’s own conversation; it is also kept in the Product Manager’s chat · Enter to send',
+        voiceSendingHint: 'Sending soon',
         taskMessageSent: 'Sent to {name}.',
         taskBadgeTitle: 'A task of {name}: {title} — open it in Bots',
         tab_tasks: 'Tasks',
@@ -19105,6 +19331,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         taskAnswerPlaceholder: '回答 {name}…',
         taskMessageHint: '{name} 会在这个任务自己的会话里看到 · Enter 发送',
         taskMessageHintCard: '{name} 会在这个任务自己的会话里看到，产品经理的聊天里也会记一份 · Enter 发送',
+        voiceSendingHint: '即将发送',
         taskMessageSent: '已发给 {name}。',
         taskBadgeTitle: '{name} 的任务：{title}——在 Bots 中打开',
         tab_tasks: '任务',
