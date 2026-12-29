@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse, sep } from 'node:path';
 
 import { CARD_REF_RE, cleanDir, cleanKey, createProjects, PROJECT_ID_RE, suggestKey } from '../lib/projects.mjs';
 
@@ -33,6 +33,16 @@ test('a folder is a full path to a folder that exists; ~ is the home folder', ()
   assert.throws(() => cleanDir('~/nope', home), /there is no folder/);
   assert.throws(() => cleanDir('~/note.txt', home), /is a file, not a folder/);
   assert.throws(() => cleanDir('/', home), /cannot be the whole disk/);
+  // The separator Windows writes, trailing either way, is no part of the folder (#249).
+  assert.equal(cleanDir(`${join(home, 'code', 'app')}${sep}`, home), join(home, 'code', 'app'));
+  assert.equal(cleanDir(`${join(home, 'code', 'app')}/`, home), join(home, 'code', 'app'));
+  if (process.platform === 'win32') {
+    // `~\` is the same home folder as `~/`, and a disk root is the whole disk however it is written.
+    assert.equal(cleanDir('~\\code\\app', home), join(home, 'code', 'app'));
+    assert.throws(() => cleanDir(parse(home).root, home), /cannot be the whole disk/);
+    // A share root is the whole of what it names, and a folder under it keeps its root (#249).
+    assert.throws(() => cleanDir('\\\\server\\share\\', home), /cannot be the whole disk/);
+  }
 });
 
 test('projects are created with a suggested key, numbered cards, checked fields, and persist', () => {
