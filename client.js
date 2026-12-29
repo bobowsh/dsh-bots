@@ -4376,14 +4376,13 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }, [draftRef]);
       const ownInput = useRef(null);
       const field = input ?? ownInput;
-      // A draft another page wrote arrives as the `draft` prop once (a hook set up in chat, Bots 0.36):
-      // it goes into the store through writeText, so the store keeps owning unsent drafts (#124).
+      // A draft another page wrote arrives as the `draft` prop once (a hook set up in chat, Bots 0.36).
+      // It goes through writeText so the store keeps owning unsent drafts (#124): switching away and back
+      // finds it. Handed over as it is (upstream semantics): a draft already typed in this chat is replaced.
       useEffect(() => {
         if (!draft) return;
         onDraft?.();
-        // The store keeps owning unsent drafts (#124): the handed-over text lands there too, so switching
-        // away and back finds it.
-        store.drafts.set(draftKey, draft);
+        writeText(draft);
         field.current?.focus?.();
         field.current?.setSelectionRange?.(draft.length, draft.length);
       }, []);
@@ -17523,7 +17522,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setHooksHint: 'Tools and scripts on this computer give the team work: a script sends JSON to a hook’s address, and a card appears on the board. Harness must be running. Changes here take effect at once, without Save.',
         hookNew: 'New hook',
         hookNone: 'No hooks yet. Make one here, or ask the dispatcher in chat to set one up with you.',
-        hookPortOff: 'The local port is off, so scripts cannot reach the hooks. Turn on “Over SSH” under Settings → Phone.',
+        hookPortOff: 'The local port is off, so scripts cannot reach the hooks. Turn on “Over SSH” in Settings, under Phone.',
         hookPortMoved: 'Port {want} is taken, so the hooks are on {port} for now, and a script that uses {want} cannot connect. Free that port, or set another one under Settings → Phone.',
         hookState_on: 'On',
         hookState_pending: 'Not enabled yet',

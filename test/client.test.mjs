@@ -11862,6 +11862,20 @@ test('connections → set up in chat: the message is written for this bot, once,
   v.hooks.runCleanups();
 });
 
+test('connections → set up in chat: the written message stays in the chat as an unsent draft until it is sent (#85)', async () => {
+  const v = await hooksPanel([]);
+  await v.open('bot-b');
+  const box = () => v.all('data-dsh-bots-composer')[0];
+  await v.press(v.all('data-dsh-bots-hook-chat', 'bot-b')[0], 0);
+  const written = box().props.value;
+  assert.match(written, /tool or script on this computer can give @bob work\./);
+  // Not sent: it is kept as the chat's draft (#124), so leaving and coming back finds it once, not twice.
+  await v.open('bot-b');
+  await v.open('bot-b', 'chat');
+  assert.equal(box().props.value, written, 'the handed-over message is still there, once');
+  v.hooks.runCleanups();
+});
+
 test('connections and settings show the same hooks: a change in one is in the other at once, and a token only where it was made (#85)', async () => {
   const v = await hooksPanel([hookItem('hbob000001', 'CI', 'bot-b', { state: 'pending', enabledAt: undefined }), hookItem('hdesk00001', 'Cron', '')]);
   await v.open('bot-b');
