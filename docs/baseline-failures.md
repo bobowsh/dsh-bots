@@ -50,7 +50,26 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 > **表里的行号按 base commit `fbecda0` 记**。main 会继续前进（截稿时已到 `b78a205`，`test/host.test.mjs` 的同一批用例行号已经偏移，例如原来的 `:1072` 现在在 `:1102`）。核对时请**按用例名检索**，行号只当定位参考。
 
+## 2026-12-29 处置结果（DBOTS-153）
+
+用户拍板「26 条一次全做」，逐条核实后的真伪与去处如下——**下面各节保留初判原文，以本表为准**：
+
+| 类 | 原判 | 核实后 | 处置 | 跟踪 |
+| --- | --- | --- | --- | --- |
+| A · 9 条 | POSIX 权限位假设 | 成立，纯测试缺失平台守卫 | 加 `process.platform !== 'win32'` 守卫（照 `test/hooks.test.mjs:31`） | #248 |
+| B · 4 条 | 疑似产品没归一化路径 | **只有 1 条是产品缺陷**：B2（`lib/projects.mjs:96` 只剥正斜杠、`:97` 整盘守卫只认 `/`）。B1/B3/B4 都是**测试自己写错**：产品有意把 `name` 归一成 `/`（`lib/files.mjs:24` 的 `slashed`），测试却用 `join()` 拼期望值 / 用 `'/'` 切文件名 | B2 改产品（`cleanDir` 认两种分隔符 + 整盘按 `parse().root` 判）；B1/B3/B4 改测试 | #249 |
+| C · 4 条 | 中文 locale 文案 | 成立，纯测试问题 | 在该 `test()` 的 `boot(...)` 里传 `config: { language: 'en' }` 把语言钉死，不弱化成「任一语言」 | #250 |
+| D · 4 条 | POSIX 专有路径假设 | 只有 3 条是测试假设（D2/D3/D4）。**D1 是产品契约缺陷**：`findBinary()`/`envFor()` 只对「候选文件名后缀」尊重注入的 `platform`，拆 `PATH` 用的仍是宿主 `node:path` 的 `delimiter` | D1 补齐产品（`posix`/`win32` 各取 `join`、`delimiter`），D2/D3/D4 改测试 | #251 |
+| E · 1 条 | `legacyDone` 占位符 | 成立 | 修在 PR #196（占位符 `{tickets}` → `{tasks}`） | #195 |
+| 未归类 · 5 条 | 怀疑用例间共享状态 | **全部证伪**：U1–U4 都是产品有意变更后测试未跟改（`index.js:4514-4518` 父任务让位、`index.js:2326` 的 `addAsk: !page`、`index.js:2991-2992` 的 branchName）；U5 是同毫秒缓存键 flaky | U1–U4 改测试构造/断言；U5 见 #239 与 PR #240 | #252 |
+
+顺带查实、不在 26 条里的一条 Windows 真缺陷：`lib/delivered.mjs:68` 的 `f.path.endsWith('/'+name)` 在 Windows 上永不成立（bot 用「部分路径」交回本回合 `present` 过的文件会抛错，POSIX 上恰好成立所以基线没红），见 #253。
+
+> 26 条里凡是「产品有意变更、测试没跟改」的（B1/B3/B4、U1–U4），修的是**测试**，不是把产品改回旧行为——判回归时别把它们当产品回归。
+
 ## 五类红 + 5 条未归类
+
+下面各节保留 2026-12-28 的**初判原文**（含当时的行号与失败原文），真伪以上一节的处置表为准。
 
 ### A 类 · POSIX 权限位 / 错误码假设（9 条）
 
@@ -70,6 +89,8 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 438 = `0o666`，384 = `0o600`。这些断言在 Linux CI 上应当是绿的（**推断，未在 Linux 实跑**）。同一个仓库里 `test/hooks.test.mjs:31` 已经写成 `if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)`，这 9 条只是漏了同样的守卫。
 
+**处置（2026-12-29，见 #248）**：按上面这条先例补守卫，守卫带一行注释说明「Windows 上 mode 恒 `0o666`、chmod 不产生 EACCES」；`test/tickets.test.mjs` 的 `/EACCES/` 同理，**不许整条 `test()` 跳过**（守卫只包住平台不成立的那一行）。
+
 ### B 类 · Windows 路径形态（4 条）
 
 同一份数据里 `path` 用 `\`、`name` 用 `/`；路径末尾多一个分隔符；发送给聊天应用的文件名从相对名变成全路径。
@@ -81,7 +102,10 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | files: the picker starts in the folder … | `test/routing-host.test.mjs:3361` → `:3396` | 同上，`name` 的分隔符是 `/` |
 | files a bot handed over follow its words … | `test/channels.test.mjs:378` → `:411` | `name` 由 `chart.png` 变成绝对路径，并多出一个 `denied.png` |
 
-这一类和 A/D 不同：它可能是**产品**在 Windows 上没有把路径归一化（同一个文件同时以 `/` 与 `\` 两种写法出现），要修的话先判定是改产品还是改断言，别直接加平台守卫糊过去。
+**2026-12-29 核正**（见 #249）：这一类初判有一半是错的。
+
+- **B1 / B3 / B4 是测试写错**，不是产品缺陷。产品**有意**把文件 `name` 归一成 `/` 形态（`lib/files.mjs:24` 的 `slashed()`，`:84` 两个分支都过它），跨平台展示才一致；错在测试用 `join()` 拼期望值（B1 `test/files.test.mjs:38`、B3 `test/routing-host.test.mjs` 的 `secret`/`theirs`），以及 B4 的假连接器与测试 helper 用 `'/'` 切文件名（Windows 上 `'d:\…\chart.png'.split('/').pop()` 返回整条路径）。B4 里「多出一个 `denied.png`」**不是拒绝逻辑失效**：错误表按文件名做键，名字被切错就查不到；真连接器的上传拒绝来自 API 响应。
+- **只有 B2 是真产品缺陷**：`lib/projects.mjs:96` 的 `normalize(expanded).replace(/(.)\/+$/, '$1')` 只剥正斜杠，Windows 上 `~\code\app\` 把尾 `\` 留在 `project.dir`；`:97` 的整盘守卫只认 `/`，实测 `cleanDir('D:\\')` 能通过。已按产品修：先 `parse().root` 兜住盘符根/共享根，再按宿主分隔符剥尾缀。
 
 ### C 类 · 中文 locale 文案（4 条）
 
@@ -103,6 +127,10 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | a side request is one question with no tools … | `test/cli-agents.test.mjs:474` → `:480` | `false !== true` |
 | local skills: a folder is scanned and linked once … | `test/host.test.mjs:1407` → `:1427` | `'E:\\home\\me\\x' !== '/home/me/x'` |
 
+**2026-12-29 核正**（见 #251）：D2/D3/D4 确实是测试的 posix-ism（`cwd.endsWith('/work')` 一类，同一文件自己就用 `join()` 生成期望值），改测试即可，但**不要用平台守卫把断言吞掉**——它们校验的是「cwd 落在会话目录里」「技能目录被读到」，任何平台都该校验。
+
+**D1 不是测试假设，是产品契约缺陷**：`lib/cli-agents.mjs` 里注入的 `platform` 只被「候选文件名后缀」（`:123`）与「要不要扫 fnm/nvm」（`:121`）尊重，拆 `PATH` 用的却是宿主 `node:path` 的 `delimiter`（`:35`/`:117-119`），`join` 也是宿主形态（`:124`、`:132-137`、`:85-94`）。于是 `platform: 'linux'` + `PATH: '/bin:/usr/bin'` 在 Windows 上被 `split(';')` 成一个目录 → 返回 `''`。**按产品修**（`posix`/`win32` 各取 `join`/`delimiter`），不加平台守卫：守卫会让同一测试块里 fnm/nvm 那几条发现在 Windows 上永远不被验证。`envFor()` 同病（连 `platform` 形参都没有）。
+
 ### E 类 · `legacyDone` 占位符（1 条）
 
 | 用例 | 位置 | 原文 |
@@ -113,7 +141,7 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 **状态**：修复在 **PR #196**（`eda8753`）里，**尚未合并**。所以在 main 上跑，这一条仍然是红的；在 #196 的分支上跑，单文件 `client.test.mjs` 是 300/300，全量剩 25 条。本清单其余 25 条与它无关，别混在一起判。
 
-### 未归类（5 条：前 4 条尚不确定是平台差异还是真缺陷，第 5 条是已知 flaky）
+### 未归类（5 条：2026-12-29 已全部查实，见下）
 
 | 用例 | 位置 | 现象 |
 | --- | --- | --- |
@@ -123,7 +151,16 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 | a project task runs isolated in a git worktree … | `test/tickets-host.test.mjs:1063` → `:1099` | 期望 `task/tcr5v0hq4`，实际 `feat/38-isolated-task`（拿到的分支名不属于本例） |
 | squad storage round-trips alongside legacy bot … | `test/memory.test.mjs` | **已知 flaky，红率随加载/并发变**：同一毫秒内的任何改写（不必等长——`size` 被浮点吞掉）都让 `lib/memory.mjs:465` 的缓存键（`mtimeMs * 1e6 + size`）不变，读到旧值（#239，修复在 PR #240） |
 
-前 4 条都表现为「取到了另一个用例的数据」，怀疑是同一进程内的模块级状态未被用例间清理（时序/顺序敏感），**没验证**，不要当成平台差异随手关掉；第 5 条不同——它是上面说的同毫秒缓存竞态（#239，修复在 PR #240），不是「共享状态替它兜住了」。
+**2026-12-29 已全部查实**（见 #252）：结论与初判相反——**不是**共享状态、**不是**平台差异。
+
+| # | 根因（证实） | 证据 | 处置 |
+| --- | --- | --- | --- |
+| U1 | 父任务等子任务时让出 worker 名额（DB-10，`index.js:4514-4518`，`713784b`）；测试的场景构造没跟上 | 临时注掉 `index.js:4518` 该用例 1/1 绿、复原 5/5 红（单一成因） | 改构造：先让 @forge 再开一张任务占满第二个名额，断言一条不动 |
+| U2 / U3 | 任务页发言只记 supplements，不再追加 asks（`index.js:2326` 的 `addAsk: !page`，`4906a76`） | `taskPageSend`（`:2360-2374`）两分支都 `addAsk:false`；`GET /tickets/:id` 暴露 supplements（`:3027`） | 断言改读 `supplements.at(-1)` |
+| U4 | `branchName` 就是 worktree 实际分支（`index.js:2991-2992`），`d6254011`（#48）后是 `feat/38-isolated-task`，与同一用例 `:1088-1089` 的断言互斥 | 整文件跑 34 条 1 红，红在 `:1099` | 断言改读 `t.worktree.branch` |
+| U5 | 同毫秒缓存键碰撞（`lib/memory.mjs:465` 的 `mtimeMs * 1e6 + size`） | 见 #239 的确定性探针 | 修在 PR #240 |
+
+「取到了另一个用例的数据」是**误判**：U2 的 `欧洲那份加上英国`、U3 的 `Fix the login bug` 都是**同一用例内更早写下的合法值**；U1 用 `--test-name-pattern` 单跑也红，进程里根本没有别的用例。
 
 > 表里的 task id、时间戳、消息原文（如 `tvso6t9ra`、`2026-12-28T15:55:41.390Z`、`欧洲那份加上英国`）**每次跑都不一样**，别拿它们去 grep；判据是「实际值看起来属于另一个用例」这个形状。
 
