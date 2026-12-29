@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import {
   CODE_TTL_MS,
@@ -385,7 +385,7 @@ test('files a bot handed over follow its words to a chat app that takes files; o
   writeFileSync(empty, '');
   const denied = join(dir, 'denied.png');
   writeFileSync(denied, 'x');
-  const file = (path) => ({ path, name: path.split('/').pop(), sessionId: 's', seq: 1, index: 0 });
+  const file = (path) => ({ path, name: basename(path), sessionId: 's', seq: 1, index: 0 });
 
   const s = setup();
   Object.assign(s.fakes.plan, { files: true, fileLimit: 1024 * 1024, fileErrors: { 'denied.png': Object.assign(new Error('no'), { permission: 'im:resource' }) } });
