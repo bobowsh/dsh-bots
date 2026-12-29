@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { attachmentHeader, cleanDelivered, deliveredOf, deliveredRefs, deliveredView, MAX_DELIVERED, pickDelivered } from '../lib/delivered.mjs';
 
@@ -28,6 +31,13 @@ test('bot_reply names a presented file by its full path, its name or the end of 
   const list = [at('/w/docs/plan.md', 0), at('/w/old/plan.md', 1), at('/w/notes.txt', 2)];
   assert.deepEqual(pickDelivered(list, ['/w/docs/plan.md']).map((f) => f.index), [0]);
   assert.deepEqual(pickDelivered(list, ['notes.txt', 'docs/plan.md']).map((f) => f.index), [2, 0]);
+  // Windows writes `\`: the name given that way finds the file, whichever separator its path was recorded with (#253).
+  assert.deepEqual(pickDelivered(list, ['docs\\plan.md']).map((f) => f.index), [0]);
+  assert.deepEqual(pickDelivered(list, ['docs\\plan.md', 'old/plan.md']).map((f) => f.index), [0, 1]);
+  // A path the host really records: on Windows this one has `\` separators, so the tail must match as well.
+  const recorded = join(mkdtempSync(join(tmpdir(), 'bots-delivered-')), 'docs', 'plan.md');
+  assert.deepEqual(pickDelivered([at(recorded)], ['docs/plan.md']).map((f) => f.index), [0]);
+  assert.deepEqual(pickDelivered([at(recorded)], ['docs\\plan.md']).map((f) => f.index), [0]);
   assert.deepEqual(pickDelivered(list, []), []);
   assert.throws(() => pickDelivered(list, ['plan.md']), /"plan\.md" names more than one presented file: give its full path\. Files presented in this turn: \/w\/docs\/plan\.md, \/w\/old\/plan\.md, \/w\/notes\.txt\./);
   assert.throws(() => pickDelivered(list, ['x.md']), /"x\.md" is no file presented in this turn/);
