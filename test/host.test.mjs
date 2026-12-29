@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { ABILITIES } from '../lib/abilities.mjs';
 
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-home-'));
@@ -1454,7 +1454,8 @@ test('local skills: a folder is scanned and linked once, read live, and name cla
   assert.deepEqual(listing.skills.map((s) => s.name), ['alpha', 'beta']);
   assert.equal(listing.skills[0].files, 2); // SKILL.md + scripts/run.py; .git and node_modules left out
   assert.equal(listLocalSkills(join(root, 'alpha', 'SKILL.md')).skills[0].path, join(root, 'alpha'));
-  assert.equal(resolveLocalPath('~/x/', '/home/me'), '/home/me/x');
+  // `~` expands under the home it is given and a trailing separator goes, in this machine's path shape.
+  assert.equal(resolveLocalPath('~/x/', '/home/me'), resolve(join('/home/me', 'x')));
   assert.throws(() => listLocalSkills(join(root, 'nope')), /no such folder/);
   assert.equal((await api.routes['skills/local'].post({ path: join(root, 'nope') })).ok, false);
   assert.deepEqual((await api.routes['skills/local'].post({ path: root })).skills.map((s) => s.name), ['alpha', 'beta']);

@@ -179,10 +179,11 @@ test('small parsers: the model list, a failure in the CLI\'s own words, the prog
   assert.equal(at('/home/k/.nvm/versions/node/v20.0.0/bin/claude'), '/home/k/.nvm/versions/node/v20.0.0/bin/claude');
   assert.equal(findBinary('claude', { env: { PATH: '/bin', FNM_DIR: '/data/fnm' }, home: '/home/k', platform: 'linux', listDir, isFile: (p) => p === '/data/fnm/aliases/default/bin/claude' }), '/data/fnm/aliases/default/bin/claude');
   // The CLI is started with its own folder on PATH: one that is a node script finds the node beside it.
-  assert.equal(envFor('/x/bin/claude', { PATH: '/bin:/usr/bin', A: '1' }).PATH, '/x/bin:/bin:/usr/bin');
-  assert.equal(envFor('/x/bin/claude', { PATH: '/bin', A: '1' }).A, '1');
+  // A POSIX path and a POSIX PATH: the platform is said out loud, as everywhere else in this block.
+  assert.equal(envFor('/x/bin/claude', { PATH: '/bin:/usr/bin', A: '1' }, 'linux').PATH, '/x/bin:/bin:/usr/bin');
+  assert.equal(envFor('/x/bin/claude', { PATH: '/bin', A: '1' }, 'linux').A, '1');
   const same = { PATH: '/bin:/x/bin' };
-  assert.equal(envFor('/x/bin/claude', same), same);
+  assert.equal(envFor('/x/bin/claude', same, 'linux'), same);
 });
 
 test('remembered CLI sessions survive a restart, and a broken file starts empty', () => {
@@ -444,7 +445,9 @@ test('Claude Code continues its own session, starts over when the log was rewrit
     assert.deepEqual([one.model, one.effort, one.mode, one.off, one.tools], ['sonnet', 'high', 'auto', undefined, undefined]);
     assert.match(one.system, /^You are running as a bot inside DeepSeek Harness/);
     assert.match(one.system, /\n\nYou are Atlas, a careful bot\.$/);
-    assert.equal(one.cwd.endsWith('/work'), true, 'it works in the conversation\'s folder');
+    // The adapter hands over the folder it was given (`folderOf`), so compare against that same path rather
+    // than against a POSIX spelling of it: `join` writes it the way this machine writes paths.
+    assert.equal(one.cwd, join(h.dir, 'work'), 'it works in the conversation\'s folder');
     // The next turn: only the new message, into the session it already has.
     messages.push(said('m2', 'claude-code', text('ok')), user('m3', 'second'));
     const two = echo(await step(h.adapter, { ...base, messages }));
@@ -477,7 +480,7 @@ test('a side request is one question with no tools and no session; a failure is 
     const side = echo(await step(h.adapter, { provider: 'claude-code', model: 'haiku', system: 'Answer in JSON.', messages: [{ role: 'user', content: text('summarize') }], purpose: 'memory', sessionId: 'S1' }));
     assert.deepEqual([side.prompt, side.tools, side.session, side.resume, side.mode], ['summarize', '', undefined, undefined, undefined]);
     assert.equal(side.system, 'Answer in JSON.');
-    assert.equal(side.cwd.endsWith('/scratch'), true);
+    assert.equal(side.cwd, join(h.dir, 'scratch'), 'a side request works in the scratch folder');
     assert.equal(h.sessions.get('S1'), undefined);
     await assert.rejects(step(h.adapter, { provider: 'claude-code', model: 'opus', tools: TOOLS, sessionId: 'S3', messages: [SYSTEM, user('m1', 'fail-auth')] }), (e) => e.code === 'AUTH' && /Please run \/login/.test(e.message));
     assert.equal(h.cli.liveCount(), 0);
