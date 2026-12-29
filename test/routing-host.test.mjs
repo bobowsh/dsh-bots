@@ -5463,7 +5463,8 @@ test('0.25.5: a file sent in a chat app is saved in the shared workspace and ref
   const saved = join(folder, 'sales.xlsx');
   // Saved under its own name (no path of the sender's), for the owner only.
   assert.deepEqual(Buffer.from(readFileSync(saved)), Buffer.from(xlsx));
-  assert.equal(statSync(saved).mode & 0o777, 0o600);
+  // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+  if (process.platform !== 'win32') assert.equal(statSync(saved).mode & 0o777, 0o600);
   // The bot gets it as a file a panel message references: by its full path.
   assert.ok(textIn(h.agentsById.get(sid).deliveries.at(-1).message).includes(`[File referenced: ${saved}. The person points you to this file on this computer`));
   // The dispatcher hands the work out without naming the file: the task carries it, and the chat shows it on the message.

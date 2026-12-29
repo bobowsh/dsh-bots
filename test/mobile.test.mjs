@@ -98,7 +98,8 @@ test('the local port: mobile.json for the SSH side, the token on every request, 
     assert.equal(found.pid, process.pid);
     assert.match(found.token, /^[A-Za-z0-9_-]{43}$/);
     assert.equal(found.port, g.localPort);
-    assert.equal(statSync(join(dir, 'mobile.json')).mode & 0o777, 0o600);
+    // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+    if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'mobile.json')).mode & 0o777, 0o600);
     const port = found.port;
     const auth = { authorization: `Bearer ${found.token}` };
 
@@ -156,7 +157,8 @@ test('switched off, mobile.json says so (not that Harness is closed); on again, 
     const first = discovery(dir).token;
     await g.configure({ local: false });
     assert.deepEqual(discovery(dir), { v: 1, off: true, apiVersion: 1, botsVersion: '9.9.9', pid: process.pid });
-    assert.equal(statSync(join(dir, 'mobile.json')).mode & 0o777, 0o600);
+    // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+    if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'mobile.json')).mode & 0o777, 0o600);
     assert.equal(g.view().local.running, false);
     await g.configure({ local: true });
     assert.notEqual(discovery(dir).token, first);
@@ -211,7 +213,8 @@ test('Tailscale: pairing, claiming, revoking', async () => {
     assert.deepEqual((await claim({ code })).json, { ok: false, reason: 'invalid' }, 'a code is good once');
 
     const saved = JSON.parse(readFileSync(join(dir, 'devices.json'), 'utf8'));
-    assert.equal(statSync(join(dir, 'devices.json')).mode & 0o777, 0o600);
+    // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+    if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'devices.json')).mode & 0o777, 0o600);
     assert.equal(saved.devices.length, 1);
     assert.equal(saved.devices[0].name, 'Kada 的 iPhone');
     assert.equal(JSON.stringify(saved).includes(ok.token), false, 'only a hash of the token is kept');

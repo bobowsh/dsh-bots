@@ -536,7 +536,8 @@ test('a second corrupt file keeps the first one set aside; a file that cannot be
   assert.throws(() => broken.list(), /cannot read .*tickets\.json \(EISDIR\)/);
   assert.throws(() => broken.create({ text: 'x', botId: 'b' }), /cannot read/);
   assert.deepEqual(readdirSync(odd), ['tickets.json']);
-  if (process.getuid?.() !== 0) {
+  // Windows keeps mode at 0o666 and chmod never fails there, so a file can be made unreadable only on POSIX.
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
     const locked = tmp();
     writeFileSync(join(locked, 'tickets.json'), JSON.stringify({ version: 1, tickets: [{ ...base }], threads: [] }));
     chmodSync(join(locked, 'tickets.json'), 0o000);

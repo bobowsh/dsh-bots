@@ -143,8 +143,10 @@ test('the relay passes a push from Bots on to APNs, encrypted, and the phone rea
     assert.equal(push.count, 1, 'the iPhone is gone; the iPad stays');
     assert.equal((await w.call('POST', `/w/${id}`, encrypt(Buffer.from('x'), p.keys.p256dh, p.keys.auth), { authorization: vapidAuthorization(endpoint, loadVapid(join(w.tmp, 'bots', 'push-key.pem'))), 'content-encoding': 'aes128gcm', ttl: '60' })).status, 404);
     // Kept for the account only.
-    assert.equal(statSync(join(w.tmp, 'bots', 'push.json')).mode & 0o777, 0o600);
-    assert.equal(statSync(join(w.tmp, 'bots', 'push-key.pem')).mode & 0o777, 0o600);
+    // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+    if (process.platform !== 'win32') assert.equal(statSync(join(w.tmp, 'bots', 'push.json')).mode & 0o777, 0o600);
+    // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+    if (process.platform !== 'win32') assert.equal(statSync(join(w.tmp, 'bots', 'push-key.pem')).mode & 0o777, 0o600);
   } finally {
     w.close();
   }
