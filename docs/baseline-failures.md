@@ -52,24 +52,26 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 ## 2026-12-29 处置结果（DBOTS-153）
 
-用户拍板「26 条一次全做」，逐条核实后的真伪与去处如下——**下面各节保留初判原文，以本表为准**：
+用户拍板「26 条一次全做」，逐条核实后的真伪与去处如下——**以本表为准**；下面各节保留 2026-12-28 的初判原文（行号按旧提交记），偏差最大的一段（B 类）已在原位改写成核定结论。
+
+> 表里 9+4+4+4+1+5=27 而不是 26：按 `fbecda0` 那次基线，未归类的第 5 条（`test/memory.test.mjs` 的 flaky）当时是绿的，所以「26 条」只含前 4 条；它是同一份清单里的第 27 项，稳定性见 #239。
 
 | 类 | 原判 | 核实后 | 处置 | 跟踪 |
 | --- | --- | --- | --- | --- |
 | A · 9 条 | POSIX 权限位假设 | 成立，纯测试缺失平台守卫 | 加 `process.platform !== 'win32'` 守卫（照 `test/hooks.test.mjs:31`） | #248 |
 | B · 4 条 | 疑似产品没归一化路径 | **只有 1 条是产品缺陷**：B2（`lib/projects.mjs:96` 只剥正斜杠、`:97` 整盘守卫只认 `/`）。B1/B3/B4 都是**测试自己写错**：产品有意把 `name` 归一成 `/`（`lib/files.mjs:24` 的 `slashed`），测试却用 `join()` 拼期望值 / 用 `'/'` 切文件名 | B2 改产品（`cleanDir` 认两种分隔符 + 整盘按 `parse().root` 判）；B1/B3/B4 改测试 | #249 |
-| C · 4 条 | 中文 locale 文案 | 成立，纯测试问题 | 在该 `test()` 的 `boot(...)` 里传 `config: { language: 'en' }` 把语言钉死，不弱化成「任一语言」 | #250 |
+| C · 4 条 | 中文 locale 文案 | 成立，纯测试问题 | 把语言钉死成英文：`routing-host.test.mjs` 走 `boot({ config: { language: 'en' } })`，`host.test.mjs` 没有 per-test `boot`，要在模块级 `apply(h.ctx, {}, { platform: 'darwin' })`（`:114-116`）的**第二参数**上给 `{ language: 'en' }`（`index.js:558` 读 `cfg.language`）；不弱化成「任一语言」 | #250 |
 | D · 4 条 | POSIX 专有路径假设 | 只有 3 条是测试假设（D2/D3/D4）。**D1 是产品契约缺陷**：`findBinary()`/`envFor()` 只对「候选文件名后缀」尊重注入的 `platform`，拆 `PATH` 用的仍是宿主 `node:path` 的 `delimiter` | D1 补齐产品（`posix`/`win32` 各取 `join`、`delimiter`），D2/D3/D4 改测试 | #251 |
 | E · 1 条 | `legacyDone` 占位符 | 成立 | 修在 PR #196（占位符 `{tickets}` → `{tasks}`） | #195 |
 | 未归类 · 5 条 | 怀疑用例间共享状态 | **全部证伪**：U1–U4 都是产品有意变更后测试未跟改（`index.js:4514-4518` 父任务让位、`index.js:2326` 的 `addAsk: !page`、`index.js:2991-2992` 的 branchName）；U5 是同毫秒缓存键 flaky | U1–U4 改测试构造/断言；U5 见 #239 与 PR #240 | #252 |
 
 顺带查实、不在 26 条里的一条 Windows 真缺陷：`lib/delivered.mjs:68` 的 `f.path.endsWith('/'+name)` 在 Windows 上永不成立（bot 用「部分路径」交回本回合 `present` 过的文件会抛错，POSIX 上恰好成立所以基线没红），见 #253。
 
-> 26 条里凡是「产品有意变更、测试没跟改」的（B1/B3/B4、U1–U4），修的是**测试**，不是把产品改回旧行为——判回归时别把它们当产品回归。
+> 26 条里凡是「产品有意变更、测试没跟改」的（B1/B3/B4、U1–U4），修的是**测试**，不是把产品改回旧行为——判回归时别把它们当产品回归。**反过来不成立**：B2 与 D1 是产品缺陷，必须改产品，别照着这条去改断言把它们糊绿。
 
 ## 五类红 + 5 条未归类
 
-下面各节保留 2026-12-28 的**初判原文**（含当时的行号与失败原文），真伪以上一节的处置表为准。
+下面各节保留 2026-12-28 的**初判原文**（含当时的行号与失败原文），真伪以上一节的处置表为准；B 类那段例外，已原位改写。
 
 ### A 类 · POSIX 权限位 / 错误码假设（9 条）
 
@@ -104,8 +106,8 @@ D:\nodejs\node.exe --test --test-reporter=spec test/*.test.mjs
 
 **2026-12-29 核正**（见 #249）：这一类初判有一半是错的。
 
-- **B1 / B3 / B4 是测试写错**，不是产品缺陷。产品**有意**把文件 `name` 归一成 `/` 形态（`lib/files.mjs:24` 的 `slashed()`，`:84` 两个分支都过它），跨平台展示才一致；错在测试用 `join()` 拼期望值（B1 `test/files.test.mjs:38`、B3 `test/routing-host.test.mjs` 的 `secret`/`theirs`），以及 B4 的假连接器与测试 helper 用 `'/'` 切文件名（Windows 上 `'d:\…\chart.png'.split('/').pop()` 返回整条路径）。B4 里「多出一个 `denied.png`」**不是拒绝逻辑失效**：错误表按文件名做键，名字被切错就查不到；真连接器的上传拒绝来自 API 响应。
-- **只有 B2 是真产品缺陷**：`lib/projects.mjs:96` 的 `normalize(expanded).replace(/(.)\/+$/, '$1')` 只剥正斜杠，Windows 上 `~\code\app\` 把尾 `\` 留在 `project.dir`；`:97` 的整盘守卫只认 `/`，实测 `cleanDir('D:\\')` 能通过。已按产品修：先 `parse().root` 兜住盘符根/共享根，再按宿主分隔符剥尾缀。
+- **B1 / B3 / B4 是测试写错**，不是产品缺陷。产品**有意**把文件 `name` 归一成 `/` 形态（`lib/files.mjs:24` 的 `slashed()`，`:84` 两个分支都过它），跨平台展示才一致；错在测试用 `join()` 拼期望值（B1 `test/files.test.mjs:38`、B3 `test/routing-host.test.mjs:3437-3438` 的 `secret`/`theirs`），以及 B4 的假连接器与测试 helper 用 `'/'` 切文件名（Windows 上 `'d:\…\chart.png'.split('/').pop()` 返回整条路径）。B4 里「多出一个 `denied.png`」**不是拒绝逻辑失效**：错误表按文件名做键，名字被切错就查不到；真连接器的上传拒绝来自 API 响应。
+- **只有 B2 是真产品缺陷**：`lib/projects.mjs:96` 的 `normalize(expanded).replace(/(.)\/+$/, '$1')` 只剥正斜杠，所以 `cleanDir('~/code/app/', home)` 在 Windows 上返回 `…\code\app\`（`path.win32.join(home, 'code/app/')` 先得到尾 `\`），尾 `\` 留在 `project.dir`；`:97` 的整盘守卫只认 `/`，实测 `cleanDir('D:\\')` 能通过。已按产品修：先 `parse().root` 兜住盘符根/共享根，再按宿主分隔符剥尾缀。（`~\code\app` 走不到这两行：`/:94/` 只展开 `~/`，`isAbsolute` 直接把它判成「不是全路径」并在 `:95` 抛错。）
 
 ### C 类 · 中文 locale 文案（4 条）
 
