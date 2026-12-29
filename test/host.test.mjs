@@ -1034,13 +1034,17 @@ function fakeChannelModule() {
   };
 }
 
-/** A second Harness with its own home, so the channel tests start from a clean roster. */
-function channelHarness(loadConnector) {
+/**
+ * A second Harness with its own home, so the channel tests start from a clean roster. `config` is the
+ * plugin's config (the first argument of `apply`): a test that asserts words the plugin writes passes
+ * `{ language: 'en' }`, so the seeded dispatcher's language is not this machine's locale.
+ */
+function channelHarness(loadConnector, config = {}) {
   const before = process.env.DSH_HOME;
   process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-channel-home-'));
   try {
     const hh = fakeHarness();
-    return { hh, api: apply(hh.ctx, {}, { loadConnector, typingEveryMs: 5 }) };
+    return { hh, api: apply(hh.ctx, config, { loadConnector, typingEveryMs: 5 }) };
   } finally {
     process.env.DSH_HOME = before;
   }
@@ -1057,7 +1061,9 @@ const says = (hh, bot, text, calls = []) =>
 
 test('chat channels: a Telegram app connects, pairs, routes messages and sends replies back', async () => {
   const fake = fakeChannelModule();
-  const { hh, api: capi } = channelHarness(fake.load);
+  // The words this test asserts (the pairing pick, the ask, the report) come from the bot's own language:
+  // pin it, so the test says the same thing on a Chinese-locale machine as on an English one.
+  const { hh, api: capi } = channelHarness(fake.load, { language: 'en' });
   const atlas = capi.store.find('atlas');
   // Not an MCP server: no mcp-client row, no MCP issue; a missing token is the issue.
   assert.equal(mcpConfigOf({ template: 'telegram', serverName: 'telegram', values: { token: 'x' } }), null);

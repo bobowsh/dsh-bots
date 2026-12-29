@@ -956,7 +956,8 @@ test('a model that answers with nothing (EMPTY_RESPONSE after Harness\'s retries
 
 test('a turn that fails after Harness\'s retries says so in the panel and the turn\'s chat; an empty answer or a stop stays quiet (0.16.1)', async () => {
   const clock = { t: Date.now() };
-  const env = boot({ now: () => clock.t });
+  // The notice is written in the bot's language, which follows this machine's locale unless told otherwise.
+  const env = boot({ now: () => clock.t, config: { language: 'en' } });
   const { h, api, call } = env;
   const tg = await withTelegram(env);
   const atlas = api.store.find('atlas');
@@ -2690,7 +2691,8 @@ test('a task waiting on its question needs you (attention and its row), and the 
 });
 
 test('a question in a turn that came from a chat is posted to that chat once, as plain text; a task\'s goes to the chat it came from', async () => {
-  const s = await twoChats();
+  // Asked in the bot's language: pinned, so a Chinese-locale machine reads the same words.
+  const s = await twoChats({}, boot({ config: { language: 'en' } }));
   const { h, api, tg, sid, ta } = s;
   tg.c.sent.length = 0;
   let pending;
@@ -2810,7 +2812,7 @@ test('several questions of one call are asked in the chat one after another; a m
 });
 
 test('two questions waiting in one chat: a number alone does not say which, an option\'s words or a reply to one does', async () => {
-  const s = await askedInChat();
+  const s = await askedInChat(boot({ config: { language: 'en' } }));
   const one = await s.ask(s.ta, TONE);
   await s.say('@atlas Compare databases');
   const [r] = await s.h.step(s.sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Compare databases.' } }] });
