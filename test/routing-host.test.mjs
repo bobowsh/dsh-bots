@@ -2642,6 +2642,9 @@ test('bot_recall: a task waits for its sub-tasks while one works or is queued; a
   await h.step(p.sessionId, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Which cookie flags does Safari need?' } }] });
   const c = api.tickets.list().find((t) => t.parentId === p.id);
   await h.step(c.sessionId, { answer: 'Reading the WebKit notes.' });
+  // A parent gives its worker slot back while it waits on its sub-tasks (DB-10, index.js ticketIdle), so a
+  // second task of the same bot holds the other slot here: only then is the next one really queued.
+  await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@forge', text: 'Sort the backlog.' } }] });
   const [q] = await h.step(sid, { calls: [{ name: 'bot_send_message', args: { to: '@scout', text: 'Check the billing.' } }] });
   const card = async (id) => (await call('bot_recall', { ref: `ticket/${id}` }, sid)).card;
   assert.equal((await card(p.id)).run_state, 'waiting_subtasks');
@@ -3018,7 +3021,8 @@ test('needs: the router names a request once for its parallel tasks; follow-ups 
   assert.deepEqual(done.bots.sort(), [api.store.find('forge').id, api.store.find('scout').id].sort());
   // The person writes to a task directly (its box in the panel, or a chat follow-up): their words join the need too.
   await api.request('POST', `/tickets/${a.ticket.id}/message`, { text: 'Add a column for annual plans' });
-  assert.equal((await api.request('GET', `/needs/${a.need.id}`)).asks.at(-1).text, 'Add a column for annual plans');
+  // A task page's own box records the person's words as supplements on the task, not as asks on the card (#19/#23).
+  assert.equal((await api.request('GET', `/tickets/${a.ticket.id}`)).supplements.at(-1).text, 'Add a column for annual plans');
   assert.equal((await api.request('GET', `/needs/${a.need.id}`)).status, 'working', 'the task took it up again');
   // A new task for that need by its id (a change after delivery) counts toward it, and reopens it.
   await api.userSend(atlas, '再加一页总结');
@@ -4470,7 +4474,8 @@ test('task page: a message to a task for a request is kept in the dispatcher\'s 
   assert.equal(note.mode, 'inject');
   assert.match(textOfMsg(note.message), new RegExp(`^\\[follow_up\\] The user .*wrote about task ${ta.id}`));
   assert.equal(router.inbox.nextStep.length, 0, 'the dispatcher takes no turn for it');
-  assert.equal((await api.request('GET', `/needs/${need.id}`)).asks.at(-1).text, 'Check Safari too');
+  // A task page's own box records the person's words as supplements on the task, not as asks on the card (#19/#23).
+  assert.equal((await api.request('GET', `/tickets/${ta.id}`)).supplements.at(-1).text, 'Check Safari too');
   // Its answers still go to the chat it came from.
   assert.equal(api.tickets.get(ta.id).showIn, shownIn);
   await call('bot_send_message', { status: 'done', text: 'Safari works too.' }, ta.sessionId);
