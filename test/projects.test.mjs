@@ -61,7 +61,8 @@ test('projects are created with a suggested key, numbered cards, checked fields,
   const again = createProjects(dir, { home });
   assert.equal(again.get('WEB').last, 2);
   assert.equal(again.take('WEB'), 3);
-  assert.equal(statSync(join(dir, 'projects.json')).mode & 0o777, 0o600);
+  // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'projects.json')).mode & 0o777, 0o600);
   assert.equal(again.remove('RD').id, second.id);
   assert.equal(again.get('RD'), undefined);
 });

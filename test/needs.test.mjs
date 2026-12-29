@@ -63,7 +63,8 @@ test('needs are created, take tasks and the person\'s words, and persist', () =>
   const again = createNeeds(dir);
   assert.equal(again.get(n.id).title, n.title);
   assert.equal(again.byTicket('t2').id, n.id);
-  assert.equal(statSync(join(dir, 'needs.json')).mode & 0o777, 0o600);
+  // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+  if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'needs.json')).mode & 0o777, 0o600);
   // Titles are one line, clipped.
   assert.equal([...clampNeedTitle('x'.repeat(200))].length, 80);
   assert.throws(() => needs.create({ title: '   ' }), /title/);

@@ -40,7 +40,8 @@ test('the team app store: added once, server names unique, kept for this user on
   assert.throws(() => apps.save({ id: 'app-nope', name: 'x' }));
   assert.equal(apps.save({ id: gh.id, values: { GITHUB_TOKEN: 't3' } }).values.GITHUB_TOKEN, 't3');
   assert.equal(apps.exists(), true);
-  assert.equal(statSync(apps.file).mode & 0o777, 0o600);
+  // Windows keeps mode at 0o666 and chmod never fails there, so the mode bits are a POSIX-only check.
+  if (process.platform !== 'win32') assert.equal(statSync(apps.file).mode & 0o777, 0o600);
   // Another process sees the change.
   const other = createAppStore(dir);
   assert.deepEqual(other.list().map((a) => a.serverName), ['github', 'github-2']);
