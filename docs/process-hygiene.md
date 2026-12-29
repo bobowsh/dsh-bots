@@ -117,12 +117,18 @@ powershell -NoProfile -File tools\sandbox\selftest-hygiene.ps1
 
 ### 2.2 回收判据（唯一口径）
 
-一个宿主**只有同时满足**下面两条才会被回收：
+一个宿主**只有同时满足**下面三条才会被回收：
 
 1. 父进程已经消失（没人再拥有它）；
-2. 它的端口上**没有 ESTABLISHED 连接**（没人在跟它说话）。
+2. 它**所有**监听端口上都没有 ESTABLISHED 连接（没人在跟它说话）；
+3. 年龄 ≥ `-MinAgeMinutes`（**默认 120 分钟**）。
+
+第 3 条是 2026-12-29 复审补的：宿主由 `start /b` 拉起，父进程第一秒就消失，所以「父进程还在」根本挡不住
+「刚起 3 分钟、页面在重连、此刻恰好 0 个 ESTABLISHED」的活宿主。**定时清扫必须用默认 `-MinAgeMinutes 120`**；
+要清刚起的宿主就人工带上 `-MinAgeMinutes 0` 并先看报告。
 
 不满足的一律**保留并列出理由**。杀掉还有客户端的宿主 = 打断别人正在跑的会话，TTL 清扫不做这种判断。
+另外：`pid` 被别的进程复用（`startedAt` 与 CreationDate 差 > 2 秒）时判 `stale(reused)`，既不回收也不从账本里抹掉。
 
 ```powershell
 powershell -NoProfile -File scripts\reap-sandbox-hosts.ps1            # 只报告
@@ -131,8 +137,9 @@ powershell -NoProfile -File scripts\reap-sandbox-hosts.ps1 -TaskId <id> -Apply -
 ```
 
 除了登记表，它还会**按路径发现**宿主（可执行文件/命令行在沙箱根下的 node 进程且确实在监听），
-所以登记表之前就漏下的宿主也在覆盖范围内。回收后要**回读**：pid 没了且端口不再 LISTEN 才算完；
-没回读成功就 `exit 1`。
+所以登记表之前就漏下的、用沙箱内 node 起的宿主也在覆盖范围内。**已知局限**：用 `D:\LinkBots` 自带的 node
+起的真 DSH 宿主，命令行里没有沙箱路径（沙箱只体现在 `DSH_HOME`），发现式扫描看不到它——这种只能靠登记表，
+这也是「起宿主必须登记」的原因。回收后要**回读**：pid 没了且端口不再 LISTEN 才算完；没回读成功就 `exit 1`。
 
 ### 2.3 结束必须证明：`new-sandbox.ps1 -Mode end`
 
@@ -213,11 +220,12 @@ Wait-Job $job -Timeout 60 | Out-Null; Receive-Job $job; Remove-Job $job -Force
 
 ```powershell
 powershell -NoProfile -File scripts\proc-health.ps1 -Md -OutFile E:\dsbot-work\tmp\health-<ts>.md   # exit 0/1/4
-powershell -NoProfile -File scripts\reap-sandbox-hosts.ps1 -Apply                                   # 只清孤儿宿主
+powershell -NoProfile -File scripts\reap-sandbox-hosts.ps1 -Apply -MinAgeMinutes 120                  # 只清「孤儿 + 无连接 + 超过 2 小时」的宿主
 ```
 
 - `proc-health` 报 `exit 1` 时，先看输出里哪一项超限；`exit 4` 时先修采集（这时任何结论都不作数）；
-- 定时任务只做**报告**与**孤儿宿主回收**（`reap-sandbox-hosts.ps1 -Apply`），**不在定时任务里跑 `proc-health -Apply`**：
+- 定时任务只做**报告**与**孤儿宿主回收**（`reap-sandbox-hosts.ps1 -Apply`，并且**必须带 `-MinAgeMinutes 120`**，默认值就是 120），
+  **不在定时任务里跑 `proc-health -Apply`**：
   它的判据里有「累计 CPU + 时长」，长时间前台编译会被误判成卡死，必须有人看一眼再动（见 §7）；
 - **不许杀 MCP 链**，也不重启任何宿主；
 - 报告留在 `E:\dsbot-work\tmp\health-<ts>.md`，需要时按时间点回溯。
@@ -255,7 +263,7 @@ processes 1152   node.exe 532   cmd.exe 335
 - 页面文件占用在 17–27 GB 之间波动（同一小时内实测两次差异很大），阈值 20 GB 是**会来回跳**的项，
   报警时应结合 node.exe 总数一起看。
 - 「卡死的一次性 shell」判据是 CPU+时长，不看它在算什么；开工时间很长的编译类前台命令会被误报——
-  所以 `-Apply` 只在前台有人显式输入时才用，定时任务里跑这一项前先 `-DryRun` 看一眼。
+  所以 `proc-health -Apply` **只在有人看着的时候用**（先 `-DryRun` 看清单），定时任务里不跑它（见 §4）。
 - 定时巡检尚未挂上（等放行），本文写的是接入方式。
 
 ---

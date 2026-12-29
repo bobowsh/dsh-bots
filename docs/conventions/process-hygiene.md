@@ -26,12 +26,15 @@
 
 - 不许留下后台 powershell 空转；要么前台等，要么带 `-TimeoutSeconds` 自己退。
 - 起后台任务必须当场收掉（`Wait-Job -Timeout` → `Receive-Job` → `Remove-Job`）。
-- 子进程会继承 stdout 句柄：起长活进程（宿主）要么重定向输出，要么用会自己退出的包装脚本，否则调用方管道会一直等。
+- 子进程会继承 stdout 句柄：起宿主必须走 `tools\sandbox\start-sandbox-host.ps1`（ShellExecute 创建、不继承任何句柄），
+  别自己拼 `Start-Process`/管道，否则调用方的输出重定向会被宿主拖住不返回。
 
 ## 5. 巡检与报警口径
 
 - 巡检：`powershell -NoProfile -File scripts\proc-health.ps1`，`exit 1` 就是**超限**，`exit 4` 是**采集失败**（不许当 0）。
 - **禁止把「杀 MCP 链」作为清理动作**（2026-12-29 实测：杀 147 条旧链后宿主 3 分钟重起 130+35 份，
   工作集 2.3 GB → 34 GB、可用内存 18159 MB → 1142 MB）。MCP 份数超阈值只报，回收靠重启宿主或按需连接。
-- 自动清理只允许两类：判定卡死的一次性 shell（累计 CPU > 300s 且创建 > 30 分钟）、
-  父进程已消失且端口无 ESTABLISHED 的沙箱宿主（`reap-sandbox-hosts.ps1 -Apply`）。
+- **自动**（定时任务里）只允许清一类：沙箱宿主——父进程已消失 **且** 端口无 ESTABLISHED **且** 年龄 ≥
+  `-MinAgeMinutes`（默认 120 分钟）才回收（`reap-sandbox-hosts.ps1 -Apply`）。
+- 「判定卡死的一次性 shell（累计 CPU > 300s 且创建 > 30 分钟）」只在**有人看着**时清（`proc-health -Apply`，先 `-DryRun`）：
+  长时间前台编译会被误判，定时任务里不跑它。

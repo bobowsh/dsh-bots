@@ -29,7 +29,7 @@ param(
   [string]$Root = 'E:\dsbot-work\sandbox',
   [switch]$Apply,
   [string]$TaskId,
-  [int]$MinAgeMinutes = 0,
+  [int]$MinAgeMinutes = 120,
   [switch]$NoDiscovery,
   [switch]$IncludeEnded,
   [ValidateSet('table', 'json', 'md')][string]$Format = 'table'
@@ -130,11 +130,18 @@ foreach ($r in $records) {
   }
   $verdict = if ($v.reapable) { 'reap' } else { 'keep' }
   $reason = $v.reason
-  if (-not $v.alive) { $verdict = 'stale' }
-  elseif ($v.reuseSuspect) { $verdict = 'stale' }
+  $storeStatus = $null
+  if (-not $v.alive) { $verdict = 'stale'; $storeStatus = 'gone' }
+  elseif ($v.reuseSuspect) {
+    # a live host whose pid was reused is NOT gone - it is still running under somebody else's pid.
+    # Writing 'gone' would hide a live host from later sweeps (review observation 1).
+    $verdict = 'stale'
+    $storeStatus = 'reused'
+  }
   elseif ($MinAgeMinutes -gt 0 -and $ageMin -ge 0 -and $ageMin -lt $MinAgeMinutes) {
     $verdict = 'keep'
-    $reason = "younger than -MinAgeMinutes $MinAgeMinutes (age ${ageMin}m)"
+    $reason = "younger than -MinAgeMinutes $MinAgeMinutes (age ${ageMin}m) - an automated sweep never reaps a host this fresh"
+    $storeStatus = 'kept'
   }
   [void]$rows.Add([pscustomobject]@{
       taskId      = $r.taskId
@@ -150,6 +157,7 @@ foreach ($r in $records) {
       startedAt   = $r.startedAt
       verdict     = $verdict
       reason      = $reason
+      storeStatus = $storeStatus
       name        = if ($v.proc) { $v.proc.name } else { '' }
     })
 }
@@ -175,8 +183,8 @@ if ($Apply) {
     $reapResults += [pscustomobject]@{ pid = $row.pid; port = $row.port; ended = $chk.ended; r = $chk }
   }
   # registry entries whose process is already gone: keep the file honest
-  foreach ($row in @($rows | Where-Object { $_.verdict -eq 'stale' })) {
-    [void](Set-SandboxHostStatus -Root $Root -ProcessId $row.pid -Status 'gone')
+  foreach ($row in @($rows | Where-Object { $_.verdict -eq 'stale' -and $_.storeStatus })) {
+    [void](Set-SandboxHostStatus -Root $Root -ProcessId $row.pid -Status $row.storeStatus)
   }
 }
 

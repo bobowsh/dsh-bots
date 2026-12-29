@@ -1,4 +1,4 @@
-﻿#Requires -Version 5.1
+#Requires -Version 5.1
 <#
   cleanup-sandbox.ps1  (DBOTS-147 #5)
   Purpose : delete a test sandbox reliably. A plain Remove-Item -Recurse -Force leaves files
@@ -186,26 +186,29 @@ function Test-SandboxHostsEnded([string]$TaskId) {
   return $true
 }
 
-# Read back the hosts BEFORE touching the directory (DBOTS-155 review finding): deleting first
-# removes the very evidence a failed cleanup would need, and reports a live host afterwards
-# against a tree that is already gone.
-if ($id) {
-  if (-not (Test-SandboxHostsEnded $id)) {
-    Write-Host '[FAIL] a host of this sandbox is still running - nothing was deleted (stop it first)' -ForegroundColor Red
-    exit 1
-  }
-}
-
 # ---- 1. delete first -----------------------------------------------------
 Write-Host ''
 Write-Host '--- 1. delete ---'
+# Read back the hosts BEFORE touching the directory (DBOTS-155 review finding): deleting first
+# removes the very evidence a failed cleanup would need, and reports a live host afterwards against
+# a tree that is already gone. -DryRun comes first so a dry run always prints its plan
+# (review observation 4: the gate used to make -DryRun exit 1 without saying what it would do).
+$hostsOk = $true
+if ($id) { $hostsOk = Test-SandboxHostsEnded $id }
+
 if ($DryRun) {
   $owned = Get-SandboxOwnedProcesses $target
   Write-Host ("  [dry-run] processes whose executable lives in the sandbox: {0}" -f $(if ($owned.Count) { ($owned | ForEach-Object { "$($_.ProcessId):$($_.Name)" }) -join ', ' } else { 'none' }))
+  Write-Host ("  [dry-run] sandbox hosts still running: {0}" -f $(if ($hostsOk) { 'none' } else { 'YES - a real run would stop at this point (exit 1) and delete nothing' }))
   Write-Host "  [dry-run] would run: Remove-Item -Recurse -Force '$target' (up to $Attempts attempts)"
   Write-Host ''
   Write-Host '[dry-run] nothing deleted' -ForegroundColor Cyan
-  exit 0
+  exit $(if ($hostsOk) { 0 } else { 1 })
+}
+
+if (-not $hostsOk) {
+  Write-Host '[FAIL] a host of this sandbox is still running - nothing was deleted (stop it first)' -ForegroundColor Red
+  exit 1
 }
 
 if (Remove-Tree $target) {

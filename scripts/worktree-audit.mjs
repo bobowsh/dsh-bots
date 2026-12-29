@@ -70,7 +70,17 @@ const openTaskIds = (() => {
   if (!ticketsPath) return { ids: null, ran: false, note: '已用 --tickets none 关掉「未结束任务」这道闸（显式关闸）' }
   try {
     const board = JSON.parse(readFileSync(ticketsPath, 'utf8'))
-    const tickets = Array.isArray(board) ? board : board.tickets || []
+    const tickets = Array.isArray(board) ? board : board.tickets
+    // a readable board WITHOUT a tickets array does not mean "no task owns anything": fail closed
+    // (review observation 2)
+    if (!Array.isArray(tickets)) {
+      return {
+        ids: null,
+        ran: false,
+        unreadable: true,
+        note: `**看板 ${ticketsPath} 里没有 tickets 数组（结构不认识），这道闸未执行 → 本次不判 safe（最高 review）**`,
+      }
+    }
     const ids = new Set(tickets.filter((t) => !t.ended && !t.archivedAt && t.id).map((t) => t.id))
     return { ids, ran: true, note: `读看板 ${ticketsPath}：未结束任务 ${ids.size} 个` }
   } catch (err) {

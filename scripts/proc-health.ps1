@@ -632,5 +632,5 @@ $verdict = if ($collectErrors.Count -gt 0) {
 }
 elseif ($breaches.Count -gt 0) { "BREACHED: $(($breaches | ForEach-Object { $_.name }) -join ', ')" }
 else { 'OK - every threshold holds' }
-Write-Host "  $verdict   (exit $exitCode)" -ForegroundColor $(if ($breaches.Count -gt 0) { 'Red' } else { 'Green' })
+Write-Host "  $verdict   (exit $exitCode)" -ForegroundColor $(if ($collectErrors.Count -gt 0 -or $breaches.Count -gt 0) { 'Red' } else { 'Green' })
 exit $exitCode

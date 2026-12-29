@@ -302,7 +302,7 @@ function Set-SandboxHostStatus {
     [string]$Root = 'E:\dsbot-work\sandbox',
     [int]$ProcessId = 0,
     [string]$TaskId,
-    [ValidateSet('running', 'ended', 'reaped', 'gone', 'kept')][string]$Status = 'ended',
+    [ValidateSet('running', 'ended', 'reaped', 'gone', 'kept', 'reused')][string]$Status = 'ended',
     [switch]$Remove
   )
   $reg = Read-SandboxHostRegistry $Root

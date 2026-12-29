@@ -163,5 +163,8 @@ if ($truncated) {
   exit 3
 }
 Write-Host 'COMPLETE - the whole tree below -Scope was walked within the limits' -ForegroundColor Green
-if ($OutFile) { Write-Host "[out ] $OutFile" -ForegroundColor DarkGray }
+# table format writes no file, so it must not print an "[out ]" line (review observation 3)
+if ($OutFile) {
+  Write-Host "[warn] -OutFile is ignored for the table format; nothing was written to '$OutFile' (use -Json)" -ForegroundColor DarkYellow
+}
 exit 0
