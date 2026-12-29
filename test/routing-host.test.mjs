@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'bots-routing-'));
 const { apply } = await import('../index.js');
@@ -15,6 +15,8 @@ const { personaText } = await import('../lib/prompt.mjs');
 const { createGithubAuth } = await import('../lib/github-auth.mjs');
 
 const TG_TOKEN = '123456789:AAHsecret-telegram-token-value_xyz';
+/** A path as a file reference's `name` keeps it: `lib/files.mjs` shows names with `/` (only `path` is native). */
+const slashed = (p) => p.split(sep).join('/');
 const settle = async (n = 12) => {
   for (let i = 0; i < n; i += 1) await new Promise((r) => setImmediate(r));
 };
@@ -3434,8 +3436,8 @@ test('files: the picker starts in the folder a conversation works in and looks a
 
   // Any file of this computer: one elsewhere by its full path (a teammate's folder, a folder of nobody), named
   // by that path; one of the conversation's folder keeps its path there, however it was named.
-  const secret = { path: join(root, 'secret.txt'), name: join(root, 'secret.txt') };
-  const theirs = { path: join(dirs.forge, 'docs', 'plan.md'), name: join(dirs.forge, 'docs', 'plan.md') };
+  const secret = { path: join(root, 'secret.txt'), name: slashed(join(root, 'secret.txt')) };
+  const theirs = { path: join(dirs.forge, 'docs', 'plan.md'), name: slashed(join(dirs.forge, 'docs', 'plan.md')) };
   const far = await api.routes.send.post({ to: atlas.id, text: 'Compare these.', files: [secret.path, theirs.path, plan.path, 'link.txt'] });
   assert.deepEqual(far.message.files, [secret, theirs, plan], 'a link is the file it leads to, once');
   assert.ok(textIn(h.agentsById.get(far.sessionId).deliveries.at(-1).message).includes(`[3 files referenced: ${secret.path}, ${theirs.path}, ${plan.path}.`));

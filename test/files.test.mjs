@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 import { cleanFileRef, fileNoteText, fileRefs, listFiles, MAX_MESSAGE_FILES, pickerFiles, resolveFile, resolveFiles } from '../lib/files.mjs';
+
+/** A path as a reference's name keeps it: `lib/files.mjs` shows names with `/` (only `path` is native). */
+const slashed = (p) => p.split(sep).join('/');
 
 /** A conversation's folder with a few files, a file beside it, and links that lead out of it. */
 function workspace(t) {
@@ -35,7 +38,7 @@ test('a reference is the real, full path of a file; one of the conversation\'s f
 
 test('a bot is not tied to a folder: any file of this computer is referenced, by its full path', (t) => {
   const { top, root } = workspace(t);
-  const secret = { path: join(top, 'secret.txt'), name: join(top, 'secret.txt') };
+  const secret = { path: join(top, 'secret.txt'), name: slashed(join(top, 'secret.txt')) };
   assert.deepEqual(resolveFile(root, join(top, 'secret.txt')), secret);
   // A path from the conversation's folder may leave it, and a link is the file it leads to.
   assert.deepEqual(resolveFile(root, '../secret.txt'), secret);
@@ -44,7 +47,7 @@ test('a bot is not tied to a folder: any file of this computer is referenced, by
   // A folder whose name starts like the conversation's is not inside it.
   mkdirSync(join(top, 'ws-other'));
   writeFileSync(join(top, 'ws-other', 'a.txt'), 'x');
-  assert.equal(resolveFile(root, '../ws-other/a.txt').name, join(top, 'ws-other', 'a.txt'));
+  assert.equal(resolveFile(root, '../ws-other/a.txt').name, slashed(join(top, 'ws-other', 'a.txt')));
   // A full path stands without the conversation's folder; `~` is the home folder.
   assert.deepEqual(resolveFile(join(top, 'nowhere'), secret.path), secret);
   assert.throws(() => resolveFile(root, '~/no-such-file-of-bots-tests.md'), /no file ~\/no-such-file-of-bots-tests\.md: it was moved or deleted/);
