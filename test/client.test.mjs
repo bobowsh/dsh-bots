@@ -11766,6 +11766,159 @@ test('settings → hooks: a hook is made and enabled in one step, its token is s
   hooks.runCleanups();
 });
 
+/** The panel over a Host that keeps `items` as its hooks, with a way to open a bot's page (#85). */
+async function hooksPanel(items, { max = 50, port = { on: true, running: true, port: 7878, configured: 7878 } } = {}) {
+  const v = await mountPanel();
+  const posts = [];
+  const base = globalThis.fetch;
+  let clock = 1000;
+  globalThis.fetch = async (path, init) => {
+    const json = (x) => ({ ok: true, json: async () => x });
+    if (path === '/__dsh_bots/hooks') return json({ items, max, port });
+    const act = /^\/__dsh_bots\/hooks\/(\w+)$/.exec(String(path))?.[1];
+    if (init?.method !== 'POST' || !act) {
+      if (init?.method === 'POST') posts.push({ path: String(path), body: JSON.parse(init.body) });
+      return base(path, init);
+    }
+    const body = JSON.parse(init.body);
+    posts.push({ path: String(path), body });
+    const id = body.id ?? 'hnew000001';
+    if (act === 'save' && !body.id) items = [...items, { ...body, id, createdBy: 'user', state: 'pending', url: hookUrl(id) }];
+    const patch = act === 'save' ? body : act === 'enable' ? { state: 'on', enabledAt: (clock += 1) } : act === 'revoke' ? { state: 'off' } : {};
+    items = act === 'delete' ? items.filter((x) => x.id !== id) : items.map((x) => (x.id === id ? { ...x, ...patch } : x));
+    const hook = items.find((x) => x.id === id);
+    return json({ ok: true, ...(hook ? { hook } : {}), ...(act === 'enable' ? { token: `secret-${id}-${clock}` } : {}) });
+  };
+  const all = (attr, value, root = v.tree) => findAll(root, (n) => (value === undefined ? n.props[attr] !== undefined : n.props[attr] === value));
+  const press = async (node, n = 4) => {
+    assert.ok(node, 'there to click');
+    node.props.onClick();
+    await v.rerender(n);
+  };
+  const open = async (botId, tab = 'connections') => {
+    await press(all('data-dsh-bots-row', botId)[0], 1);
+    await press(all('data-dsh-bots-tab', tab)[0]);
+  };
+  return { ...v, posts, all, press, open, get tree() { return v.tree; }, text: () => collect(v.tree).join(' '), ids: (root) => all('data-dsh-bots-hook', undefined, root).map((n) => n.props['data-dsh-bots-hook']) };
+}
+const hookUrl = (id) => `http://127.0.0.1:7878/__dsh_bots/hooks/${id}`;
+const hookItem = (id, name, botId, extra = {}) => ({ id, name, botId, projectId: '', autoStart: false, createdBy: 'user', state: 'on', enabledAt: 500, url: hookUrl(id), ...extra });
+
+test('connections: a bot\'s page has the hooks whose cards it takes, apart from its apps, and adds one for it (#85)', async () => {
+  const v = await hooksPanel([hookItem('hdesk00001', 'Cron', ''), hookItem('hbob000001', 'CI', 'bot-b'), hookItem('hgone00001', 'Monitor', 'bot-gone'), hookItem('hada000001', 'Old desk', 'bot-a')]);
+  await v.open('bot-b');
+  assert.deepEqual(v.ids(), ['hbob000001']);
+  assert.match(v.text(), /Webhooks \(1\).*a card for Bob appears on the board\. Only this computer can call it/s);
+  assert.match(v.text(), /Connections \(2\/20\)/, 'a hook is no app of the bot');
+  assert.match(collect(v.all('data-dsh-bots-hook-add', 'bot-b')[0]).join(' '), /Add a webhook.*Events from any tool or script/s);
+  // The dispatcher takes what names no bot; the one whose bot is gone is in Settings only.
+  await v.open('bot-a');
+  assert.deepEqual(v.ids(), ['hdesk00001', 'hada000001']);
+  await v.open('bot-c');
+  assert.deepEqual(v.ids(), []);
+  assert.equal(v.all('data-dsh-bots-hook-add', 'bot-c').length, 1);
+
+  // Made with the form: for the bot whose page it is, on at once.
+  await v.press(v.all('data-dsh-bots-hook-new')[0]);
+  assert.equal(v.all('data-dsh-bots-hook-add').length, 0, 'the form is in place of the card');
+  assert.equal(v.all('data-dsh-bots-hook-field', 'bot')[0].props.value, 'bot-c');
+  v.all('data-dsh-bots-hook-field', 'name')[0].props.onChange({ target: { value: 'Backup' } });
+  await v.rerender(1);
+  // Handed to another bot instead: its token shows here all the same, until it is put away.
+  v.all('data-dsh-bots-hook-field', 'bot')[0].props.onChange({ target: { value: 'bot-b' } });
+  await v.rerender(1);
+  await v.press(v.all('data-dsh-bots-hook-save')[0]);
+  assert.deepEqual(v.posts.filter((p) => p.path.includes('/hooks/')), [
+    { path: '/__dsh_bots/hooks/save', body: { name: 'Backup', botId: 'bot-b', projectId: '', autoStart: false } },
+    { path: '/__dsh_bots/hooks/enable', body: { id: 'hnew000001' } },
+  ]);
+  assert.match(collect(v.all('data-dsh-bots-hook-token', 'hnew000001')[0]).join(' '), /secret-hnew000001/);
+  await v.press(v.all('data-dsh-bots-hook-token-done')[0]);
+  assert.deepEqual(v.ids(), []);
+  await v.open('bot-b');
+  assert.deepEqual(v.ids(), ['hbob000001', 'hnew000001']);
+  v.hooks.runCleanups();
+});
+
+test('connections → set up in chat: the message is written for this bot, once, and the person sends it (#85)', async () => {
+  const v = await hooksPanel([]);
+  await v.open('bot-b');
+  // Looked at as it opens: when the messages arrive, the stand-in for React mounts the message box anew, which React does not.
+  await v.press(v.all('data-dsh-bots-hook-chat', 'bot-b')[0], 0);
+  assert.equal(v.all('data-dsh-bots-chat', 'bot-b').length, 1, 'the chat of the same bot is open');
+  const box = () => v.all('data-dsh-bots-composer')[0];
+  assert.match(box().props.value, /tool or script on this computer can give @bob work\./);
+  assert.match(box().props.value, /automatically: no/);
+  assert.match(box().props.value, /What will call it: $/);
+  assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send') || p.path.includes('/hooks/')), [], 'nothing is sent or made by the click');
+  // Sent by the person, with what they added.
+  const words = `${box().props.value}the nightly backup`;
+  await v.rerender();
+  box().props.onChange({ target: { value: words } });
+  await v.rerender(1);
+  await v.press(v.all('data-dsh-bots-send')[0]);
+  assert.deepEqual(v.posts.filter((p) => p.path.endsWith('/send')).map((p) => p.body), [{ to: 'bot-b', text: words }]);
+  // It does not come back, in this chat or another.
+  await v.open('bot-b');
+  await v.open('bot-b', 'chat');
+  assert.equal(box().props.value, '');
+  await v.open('bot-c', 'chat');
+  assert.equal(box().props.value, '');
+  v.hooks.runCleanups();
+});
+
+test('connections → set up in chat: the written message stays in the chat as an unsent draft until it is sent (#85)', async () => {
+  const v = await hooksPanel([]);
+  await v.open('bot-b');
+  const box = () => v.all('data-dsh-bots-composer')[0];
+  await v.press(v.all('data-dsh-bots-hook-chat', 'bot-b')[0], 0);
+  const written = box().props.value;
+  assert.match(written, /tool or script on this computer can give @bob work\./);
+  // Not sent: it is kept as the chat's draft (#124), so leaving and coming back finds it once, not twice.
+  await v.open('bot-b');
+  await v.open('bot-b', 'chat');
+  assert.equal(box().props.value, written, 'the handed-over message is still there, once');
+  v.hooks.runCleanups();
+});
+
+test('connections and settings show the same hooks: a change in one is in the other at once, and a token only where it was made (#85)', async () => {
+  const v = await hooksPanel([hookItem('hbob000001', 'CI', 'bot-b', { state: 'pending', enabledAt: undefined }), hookItem('hdesk00001', 'Cron', '')]);
+  await v.open('bot-b');
+  await v.press(v.all('data-dsh-bots-hook-act', 'enable')[0]);
+  assert.match(v.text(), /secret-hbob000001-1001/);
+  await v.press(v.all('data-dsh-bots-settings')[0]);
+  const page = () => v.all('data-dsh-bots-connections')[0];
+  const rows = (id) => v.all('data-dsh-bots-hook', id);
+  const inSettings = (id) => rows(id).find((n) => !v.all('data-dsh-bots-hook', id, page()).includes(n));
+  assert.deepEqual([v.ids(page()), v.ids().length], [['hbob000001'], 3], 'settings lists them all');
+  assert.deepEqual(rows('hbob000001').map((n) => n.props['data-state']), ['on', 'on']);
+  assert.equal(v.all('data-dsh-bots-hook-token').length, 1);
+  assert.ok(!collect(inSettings('hbob000001')).join(' ').includes('secret-'));
+
+  // Another token made in Settings: the page under it no longer shows the one that stopped working.
+  await v.press(v.all('data-dsh-bots-hook-act', 'renew', inSettings('hbob000001'))[0]);
+  await v.press(v.all('data-dsh-bots-hook-yes', 'renew')[0]);
+  assert.ok(!collect(page()).join(' ').includes('secret-'));
+  assert.match(collect(inSettings('hbob000001')).join(' '), /secret-hbob000001-1002/);
+  // Revoked there, deleted there: so it is here.
+  await v.press(v.all('data-dsh-bots-hook-act', 'revoke', inSettings('hbob000001'))[0]);
+  await v.press(v.all('data-dsh-bots-hook-yes', 'revoke')[0]);
+  assert.deepEqual(rows('hbob000001').map((n) => n.props['data-state']), ['off', 'off']);
+  assert.ok(!v.text().includes('secret-'));
+  await v.press(v.all('data-dsh-bots-hook-act', 'remove', inSettings('hbob000001'))[0]);
+  await v.press(v.all('data-dsh-bots-hook-yes', 'remove')[0]);
+  assert.deepEqual(v.ids(), ['hdesk00001']);
+  v.hooks.runCleanups();
+});
+
+test('connections: with as many hooks as Bots keeps there is none to add, and a port no script can reach is said there too (#85)', async () => {
+  const v = await hooksPanel([hookItem('hdesk00001', 'Cron', '')], { max: 1, port: { on: false, running: false, port: 7878, configured: 7878 } });
+  await v.open('bot-b');
+  assert.equal(v.all('data-dsh-bots-hook-add').length + v.all('data-dsh-bots-hook-new').length, 0);
+  assert.match(v.text(), /The local port is off.*There are 1 hooks, as many as Bots keeps/s);
+  v.hooks.runCleanups();
+});
+
 test('a card a hook filed says so on the board and on its page, and what the script added is marked as its own', async () => {
   const row = { id: 'nhook00001', title: 'Build failed', ref: 'OPC-20', projectId: 'pjopc00001', number: 20, status: 'working', done: 0, total: 1, bots: ['bot-b'], via: 'hook', who: 'CI', createdAt: Date.now() - 60_000, updatedAt: Date.now() - 30_000 };
   const task = { id: 'thook0001', title: 'Build failed', botId: 'bot-b', stage: 'working', requester: { kind: 'bot', botId: 'bot-a' }, via: 'hook', board: true, createdAt: Date.now() - 60_000, updatedAt: Date.now() - 30_000 };

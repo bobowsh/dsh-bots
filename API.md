@@ -1474,7 +1474,7 @@ references or ids, comma-separated, empty for none; `start_with`: `@handle`). Re
 ### `bot_hook { action, name?, bot?, project?, auto_start? }`
 
 `create` (`name`; `bot`: a @handle, default the dispatcher; `project`: a key; `auto_start`, default false) makes a
-`pending` [hook](#hooks), and `list` reads them all. Result `{ ok, text, hook: HookView }` or `{ ok, text, hooks:
+`pending` [hook](#hooks), and `list` reads them all. A name over 60 characters is refused, not cut. Result `{ ok, text, hook: HookView }` or `{ ok, text, hooks:
 HookView[] }`: the address, never a token. Enabling, changing, revoking and deleting are the person's, in the panel.
 
 ### Memory tools
@@ -1975,7 +1975,7 @@ token in `mobile.json`, and a bot could enable its own hook there.
 | Method | Path | Body | Answer |
 |---|---|---|---|
 | GET | `hooks` | – | `{ items: HookView[], max: 50, port: { on, running, port, configured, moved?: true, error? } }`: `moved` when the port set (`configured`) is taken and `port` is a free one |
-| POST | `hooks/save` | `{ id?, name?, botId?, projectId?, autoStart? }` | `{ ok, hook: HookView }`: a new one (`pending`) without `id`; a field left out stays. An unknown bot or project is refused |
+| POST | `hooks/save` | `{ id?, name?, botId?, projectId?, autoStart? }` | `{ ok, hook: HookView }`: a new one (`pending`) without `id`; a field left out stays. An unknown bot or project is refused, and so is an empty name or one over 60 characters |
 | POST | `hooks/enable` | `{ id }` | `{ ok, hook, token }`: a new token (43 characters, base64url), only in this answer; the one before stops working |
 | POST | `hooks/revoke` | `{ id }` | `{ ok, hook }`: `off` until it is enabled again |
 | POST | `hooks/delete` | `{ id }` | `{ ok }`; its cards stay |

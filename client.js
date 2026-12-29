@@ -4527,11 +4527,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     }
 
     /** Keep draft updates, including IME preedit, out of the message list and task reports. */
-    function MessageComposer({ t, env, toast, kind, id = true, scope, placeholder, input, draftRef, workspaceDraft, quote, onCancelQuote, sending, onSend, slashId }) {
+    function MessageComposer({ t, env, toast, kind, bot = '', id = true, draft = '', onDraft, scope, placeholder, input, draftRef, workspaceDraft, quote, onCancelQuote, sending, onSend, slashId }) {
       // Issue #124: an unsent draft belongs to its composer, not to this mount: switching tab, bot or
       // view and coming back finds it again.
       const draftKey = `${kind}:${scope ?? ''}:${String(id)}`;
-      const [text, setText] = useState(() => store.drafts.get(draftKey) ?? '');
+      const [text, setText] = useState(() => draft || (store.drafts.get(draftKey) ?? ''));
       const textRef = useRef(text);
       textRef.current = text;
       const writeText = (v) => {
@@ -4572,6 +4572,16 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       }, [draftRef]);
       const ownInput = useRef(null);
       const field = input ?? ownInput;
+      // A draft another page wrote arrives as the `draft` prop once (a hook set up in chat, Bots 0.36).
+      // It goes through writeText so the store keeps owning unsent drafts (#124): switching away and back
+      // finds it. Handed over as it is (upstream semantics): a draft already typed in this chat is replaced.
+      useEffect(() => {
+        if (!draft) return;
+        onDraft?.();
+        writeText(draft);
+        field.current?.focus?.();
+        field.current?.setSelectionRange?.(draft.length, draft.length);
+      }, []);
       useEffect(() => {
         if (!workspaceDraft) return;
         workspaceDraft.current = (path, prompt) => {
@@ -4860,7 +4870,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       return chat ? h(React.Fragment, null, h(ComposerLinkPreview, { t, text }), box) : box;
     }
 
-    function ChatTab({ t, bot, env, toast, renderHeader }) {
+    /** `draft`: what another page wrote for the message box (`onDraft`: it is taken); it is the person who sends it. */
+    function ChatTab({ t, bot, env, toast, renderHeader, draft, onDraft }) {
       const { items: listed, threads, firstUnread, divider, failed, reload } = useMessages(bot.id);
       const draftRef = useRef(null);
       // Messages sent from here: shown at once (queued), then the Host's own copy; a failed one stays to be sent again.
@@ -5072,7 +5083,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
               // Questions of its own conversation; a task's wait in the task.
               h(AskCards, { t, sessionId: bot.sessionId, env, onAnswered: () => void reload() }),
               h(MessageComposer, {
-                t, env, toast, workspaceDraft, kind: 'chat', scope: `bot=${encodeURIComponent(bot.id)}`, placeholder: t('composer', { handle: bot.handle }),
+                t, env, toast, workspaceDraft, kind: 'chat', bot: bot.id, draft, onDraft, scope: `bot=${encodeURIComponent(bot.id)}`, placeholder: t('composer', { handle: bot.handle }),
                 input, draftRef, quote, onCancelQuote: () => setQuote(null), onSend: send, slashId: bot.id,
               }),
               h(
@@ -12487,8 +12498,11 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       );
     }
 
-    /** A bot's connections (Bots 0.23): the team's apps it uses. A chat app's pairing is this bot's, so it lives here. */
-    function ConnectionsTab({ t, bot, toast, catalog, bots, onOpenApps }) {
+    /**
+     * A bot's connections (Bots 0.23): the team's apps it uses. A chat app's pairing is this bot's, so it lives here.
+     * Below them, the hooks whose cards it takes (#85), which count toward no limit of its apps.
+     */
+    function ConnectionsTab({ t, bot, toast, catalog, bots, onOpenApps, onChat }) {
       const lang = langOf(t);
       const s = useStore();
       const teamApps = Array.isArray(s.state?.apps) ? s.state.apps : [];
@@ -12596,6 +12610,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             },
             list,
           ),
+          h(HooksSection, { t, toast, owner: bot, onChat }),
         ),
         picking
           ? h(ConnectPicker, {
@@ -13091,6 +13106,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       const [menu, setMenu] = useState(false);
       const [confirm, setConfirm] = useState(false);
       const [opening, setOpening] = useState(false);
+      // What Connections wrote for the chat's message box, until the chat takes it.
+      const [draft, setDraft] = useState('');
       const isPrimary = bot.id === primaryId || bot.role === 'primary';
       // Working on a task counts as working, as in the list.
       const live = liveBot(bot);
@@ -13120,7 +13137,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       else if (tab === 'profile') body = h(ProfileTab, { key: bot.id, t, bot, toast, catalog });
       else if (tab === 'skills') body = h(SkillsTab, { key: bot.id, t, bot, toast, catalog, setTab, env });
       else if (tab === 'schedules') body = h(SchedulesTab, { key: bot.id, t, bot, toast, catalog });
-      else if (tab === 'connections' || tab === 'apps') body = h(ConnectionsTab, { key: bot.id, t, bot, toast, catalog, bots: bots ?? [bot], onOpenApps });
+      else if (tab === 'connections' || tab === 'apps') body = h(ConnectionsTab, { key: bot.id, t, bot, toast, catalog, bots: bots ?? [bot], onOpenApps, onChat: (text) => (setDraft(text), setTab('chat')) });
       else if (tab === 'memory') body = h(MemoryTab, { key: bot.id, t, bot, env, toast, onSettings });
       const renderHeader = (chatActions) => h(
           'header',
@@ -13186,7 +13203,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         'div',
         { 'data-dsh-bots-detail': bot.id, style: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 } },
         body ? renderHeader(null) : null,
-        body ?? h(ChatTab, { key: bot.id, t, bot, env, toast, renderHeader }),
+        body ?? h(ChatTab, { key: bot.id, t, bot, env, toast, renderHeader, draft, onDraft: () => setDraft('') }),
         confirm
           ? h(Confirm, {
               t,
@@ -14106,9 +14123,12 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
     const hookExample = (t, url) =>
       [`curl -X POST ${url} \\`, `  -H "Authorization: Bearer $HOOK_TOKEN" \\`, `  -H "Content-Type: application/json" \\`, `  -d '${JSON.stringify({ title: t('hookExampleTitle'), text: t('hookExampleText'), key: 'build-7' })}'`].join('\n');
 
-    /** A hook's name, who takes its cards, their project, and whether they start by themselves. */
-    function HookForm({ t, hook, bots, primaryId, projects, busy, row, onCancel, onSave }) {
-      const [f, setF] = useState({ name: hook?.name ?? '', botId: hook?.botId ?? '', projectId: hook?.projectId ?? '', autoStart: hook?.autoStart === true });
+    /** One setting: its name and what it does, and its control at the right. */
+    const settingRow = (label, hint, control) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } }, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600, fontSize: SMALL } }, label), hint ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 2 } }, hint) : null), control);
+
+    /** A hook's name, who takes its cards (`botId`: who a new one starts with), their project, and whether they start by themselves. */
+    function HookForm({ t, hook, botId = '', bots, primaryId, projects, busy, onCancel, onSave }) {
+      const [f, setF] = useState({ name: hook?.name ?? '', botId: hook?.botId ?? botId, projectId: hook?.projectId ?? '', autoStart: hook?.autoStart === true });
       const set = (patch) => setF((x) => ({ ...x, ...patch }));
       const front = bots.find((b) => b.id === primaryId) ?? null;
       const mates = bots.filter((b) => b.id !== primaryId);
@@ -14141,7 +14161,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             ),
           ),
         ),
-        row(t('hookAuto'), t('hookAutoHint'), h(Switch, { on: f.autoStart, onChange: (on) => set({ autoStart: on }), title: t('hookAuto'), 'data-dsh-bots-hook-field': 'autoStart' })),
+        settingRow(t('hookAuto'), t('hookAutoHint'), h(Switch, { on: f.autoStart, onChange: (on) => set({ autoStart: on }), title: t('hookAuto'), 'data-dsh-bots-hook-field': 'autoStart' })),
         f.autoStart ? h('div', { 'data-dsh-bots-hook-warning': true, style: { fontSize: TINY, color: C.warn, lineHeight: 1.5 } }, t('hookAutoWarn')) : null,
         h(
           'div',
@@ -14156,14 +14176,18 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
      * Settings → Hooks (Bots 0.34, lib/hooks.mjs): how tools and scripts on this computer give the team work.
      * As in Settings → Phone, what changes here takes effect at once. A token comes with the answer to
      * enabling its hook and is kept nowhere: once put away here, only a new one can be had.
+     * With `owner`, a bot, the same on its Connections (#85): the hooks whose cards it takes, and a card that adds
+     * one, in its chat (`onChat(text)` writes the message, the person sends it) or here.
      */
-    function HooksSection({ t, toast, row }) {
-      const st = useStore().state;
+    function HooksSection({ t, toast, owner = null, onChat }) {
+      const { state: st, hooks: data } = useStore();
       const bots = botsOf();
-      const { data, reload } = useJson('hooks');
+      // One list for both places, which can show at once; it is read again whenever one of them opens.
+      const reload = () => loadOnce('hooks', 'hooks', true);
+      useEffect(() => void reload(), []);
       const { data: pdata } = useJson('projects');
       const projects = projectRows(pdata);
-      // The hook being edited (`{}`: a new one), the token just made (`{id, token}`), whose example is open, and what waits for a yes.
+      // The hook being edited (`{}`: a new one), the token just made (`{id, token, at}`), whose example is open, and what waits for a yes.
       const [form, setForm] = useState(null);
       const [made, setMade] = useState(null);
       const [example, setExample] = useState('');
@@ -14184,7 +14208,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
       };
       const enable = async (id) => {
         const r = await post('hooks/enable', { id });
-        if (r) setMade({ id, token: r.token });
+        if (r) setMade({ id, token: r.token, at: r.hook?.enabledAt });
       };
       const save = (fields) =>
         run(async () => {
@@ -14206,8 +14230,10 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         const maker = bots.find((b) => b.id === x.createdBy);
         const facts = [bot ? bot.name : x.botId ? null : bots.find((b) => b.id === st?.primaryId)?.name ?? t('dispatcher'), project?.key, t(x.autoStart ? 'hookStartsAuto' : 'hookStartsTodo'), maker ? t('hookBy', { name: maker.name }) : null, x.lastUsedAt ? t('hookUsed', { when: fmtAgo(t, x.lastUsedAt) }) : t('hookUnused')].filter(Boolean);
         const asked = confirm?.id === x.id ? confirm.act : '';
+        // Its token as made here, unless the other place has replaced or revoked it since.
+        const token = made?.id === x.id && !(x.enabledAt > made.at || (x.state === 'off' && x.enabledAt === made.at)) ? made.token : '';
         const button = (label, onClick, attr, extra = {}) => h(Btn, { size: 'sm', kind: 'ghost', disabled: busy, onClick, 'data-dsh-bots-hook-act': attr, ...extra }, label);
-        if (form?.id === x.id) return h(HookForm, { key: x.id, t, hook: x, bots, primaryId: st?.primaryId, projects, busy, row, onCancel: () => setForm(null), onSave: save });
+        if (form?.id === x.id) return h(HookForm, { key: x.id, t, hook: x, bots, primaryId: st?.primaryId, projects, busy, onCancel: () => setForm(null), onSave: save });
         return h(
           'div',
           { key: x.id, className: 'dshb-card', 'data-dsh-bots-hook': x.id, 'data-state': x.state, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
@@ -14215,22 +14241,23 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           small(facts.join(' · ')),
           x.botId && !bot ? small(t('hookBotGone'), C.warn) : null,
           x.autoStart ? small(t('hookAutoWarn'), C.warn, { 'data-dsh-bots-hook-warning': true }) : null,
-          made?.id === x.id
+          token
             ? h(
                 'div',
                 { 'data-dsh-bots-hook-token': x.id, style: { display: 'flex', flexDirection: 'column', gap: 6, padding: 10, borderRadius: 9, border: `1px solid ${C.warn}` } },
                 h('div', { style: { fontSize: SMALL, fontWeight: 600 } }, t('hookToken')),
-                code(made.token, 'token'),
+                code(token, 'token'),
                 h('div', null, h(Btn, { size: 'sm', onClick: () => (setMade(null), setExample(x.id)), 'data-dsh-bots-hook-token-done': true }, t('hookTokenDone'))),
               )
             : null,
-          made?.id === x.id || example === x.id ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, code(hookExample(t, x.url), 'example'), small(t('hookExampleHint', { url: x.url }))) : null,
+          token || example === x.id ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, code(hookExample(t, x.url), 'example'), small(t('hookExampleHint', { url: x.url }))) : null,
           asked
             ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: TINY, color: C.muted } }, h('span', { style: { flex: '1 1 160px' } }, t(`hookConfirm_${asked}`)), h(Btn, { size: 'sm', kind: 'danger', disabled: busy, onClick: () => void run(() => act[asked](x.id)), 'data-dsh-bots-hook-yes': asked }, t(`hookAct_${asked}`)), h(Btn, { size: 'sm', kind: 'ghost', onClick: () => setConfirm(null) }, t('cancel')))
             : h(
                 'div',
                 { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
                 x.state === 'on' ? button(t('hookExample'), () => setExample(example === x.id ? '' : x.id), 'example') : h(Btn, { size: 'sm', kind: 'primary', disabled: busy, onClick: () => void run(() => enable(x.id)), 'data-dsh-bots-hook-act': 'enable' }, t('hookEnable')),
+                x.state === 'on' ? button(t('hookCopyUrl'), () => (copyText(x.url), toast(t('copied'))), 'copyUrl') : null,
                 button(t('edit'), () => setForm(x), 'edit'),
                 x.state === 'on' ? button(t('hookAct_renew'), () => setConfirm({ id: x.id, act: 'renew' }), 'renew') : null,
                 x.state === 'on' ? button(t('hookAct_revoke'), () => setConfirm({ id: x.id, act: 'revoke' }), 'revoke') : null,
@@ -14239,9 +14266,20 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         );
       };
       const full = data.items.length >= (data.max ?? Infinity);
+      // One made here for another bot stays until its token is put away: it is shown nowhere else.
+      const items = owner ? data.items.filter((x) => (x.botId || st?.primaryId) === owner.id || x.id === made?.id) : data.items;
+      const add = () =>
+        h(
+          'div',
+          { className: 'dshb-card', 'data-dsh-bots-hook-add': owner.id, style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
+          h(AppIcon, { entry: { id: 'hook', icon: '{ }', color: '#475569' }, size: 36 }),
+          h('div', { style: { flex: '1 1 200px', minWidth: 0 } }, h('div', { style: { fontWeight: 650 } }, t('hookAdd')), h('div', { style: { fontSize: SMALL, color: C.muted, marginTop: 2 } }, t('hookAddHint'))),
+          h(Btn, { size: 'sm', onClick: () => setForm({}), 'data-dsh-bots-hook-new': true }, t('hookDirect')),
+          h(Btn, { size: 'sm', kind: 'primary', icon: Icon.chat(12), onClick: () => onChat(t('hookAsk', { handle: owner.handle })), 'data-dsh-bots-hook-chat': owner.id }, t('hookInChat')),
+        );
       return h(
         Section,
-        { title: t('setHooks'), hint: t('setHooksHint'), right: form || full ? null : h(Btn, { size: 'sm', icon: Icon.plus(12), onClick: () => setForm({}), 'data-dsh-bots-hook-new': true }, t('hookNew')) },
+        { title: owner ? t('hookOfBot', { n: items.length }) : t('setHooks'), hint: owner ? t('hookOfBotHint', { name: owner.name || `@${owner.handle}` }) : t('setHooksHint'), right: owner || form || full ? null : h(Btn, { size: 'sm', icon: Icon.plus(12), onClick: () => setForm({}), 'data-dsh-bots-hook-new': true }, t('hookNew')) },
         port.on === false
           ? small(t('hookPortOff'), C.warn, { 'data-dsh-bots-hook-port': 'off' })
           : port.error
@@ -14249,8 +14287,9 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
             : port.moved
               ? small(t('hookPortMoved', { want: port.configured, port: port.port }), C.warn, { 'data-dsh-bots-hook-port': 'moved' })
               : null,
-        form && !form.id ? h(HookForm, { t, bots, primaryId: st?.primaryId, projects, busy, row, onCancel: () => setForm(null), onSave: save }) : null,
-        data.items.length ? data.items.map(item) : form ? null : small(t('hookNone')),
+        form && !form.id ? h(HookForm, { t, botId: owner?.id, bots, primaryId: st?.primaryId, projects, busy, onCancel: () => setForm(null), onSave: save }) : null,
+        owner && !form ? (full ? small(t('hookFull', { n: data.max })) : add()) : null,
+        items.length ? items.map(item) : form || owner ? null : small(t('hookNone')),
       );
     }
 
@@ -14285,7 +14324,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
           })
           .finally(() => setBusy(false));
       };
-      const row = (label, hint, control) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 14 } }, h('div', { style: { flex: 1, minWidth: 0 } }, h('div', { style: { fontWeight: 600, fontSize: SMALL } }, label), hint ? h('div', { style: { fontSize: TINY, color: C.faint, lineHeight: 1.5, marginTop: 2 } }, hint) : null), control);
+      const row = settingRow;
       return h(
         Modal,
         {
@@ -14357,7 +14396,7 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
                 ),
                 row(t('setDream'), t('setDreamHint'), h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } }, h(Input, { type: 'time', value: form.memory.dreamTime, disabled: !form.memory.dream, onChange: (e) => set('memory', { dreamTime: e.target.value }), style: { width: 136 } }), h(Switch, { on: form.memory.dream, onChange: (v) => set('memory', { dream: v }), title: t('setDream'), 'data-dsh-bots-setting': 'dream' }))),
               ),
-              h(HooksSection, { key: 'hooks', t, toast, row }),
+              h(HooksSection, { key: 'hooks', t, toast }),
               h(PhoneSection, { key: 'phone', t, toast, row }),
             ],
       );
@@ -17709,8 +17748,8 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         setHooksHint: 'Tools and scripts on this computer give the team work: a script sends JSON to a hook’s address, and a card appears on the board. Harness must be running. Changes here take effect at once, without Save.',
         hookNew: 'New hook',
         hookNone: 'No hooks yet. Make one here, or ask the dispatcher in chat to set one up with you.',
-        hookPortOff: 'The local port is off, so scripts cannot reach the hooks. Turn on “Over SSH” under Phone below.',
-        hookPortMoved: 'Port {want} is taken, so the hooks are on {port} for now, and a script that uses {want} cannot connect. Free that port, or set another one under Phone below.',
+        hookPortOff: 'The local port is off, so scripts cannot reach the hooks. Turn on “Over SSH” in Settings, under Phone.',
+        hookPortMoved: 'Port {want} is taken, so the hooks are on {port} for now, and a script that uses {want} cannot connect. Free that port, or set another one under Settings → Phone.',
         hookState_on: 'On',
         hookState_pending: 'Not enabled yet',
         hookState_off: 'Revoked',
@@ -17739,6 +17778,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         hookConfirm_renew: 'The token it has now stops working at once.',
         hookConfirm_revoke: 'Scripts that use its token are refused at once.',
         hookConfirm_remove: 'Scripts can no longer use it. Its cards stay on the board.',
+        hookOfBot: 'Webhooks ({n})',
+        hookOfBotHint: 'A script sends JSON to a hook’s address, and a card for {name} appears on the board. Only this computer can call it, and Harness must be running. All hooks are under Settings → Hooks.',
+        hookAdd: 'Add a webhook',
+        hookAddHint: 'Events from any tool or script',
+        hookInChat: 'Set up in chat',
+        hookDirect: 'Fill in a form',
+        hookAsk: 'Make a hook so that a tool or script on this computer can give @{handle} work.\nProject: none\nStart its cards automatically: no, they wait in To do\nWhat will call it: ',
+        hookFull: 'There are {n} hooks, as many as Bots keeps. Delete one under Settings → Hooks to add another.',
+        hookCopyUrl: 'Copy address',
         needHookWords: 'What the script added',
         setPhone: 'Phone',
         setPhoneHint: 'Use Bots from your phone with the DSH Bots app. Changes here take effect at once, without Save.',
@@ -19390,6 +19438,15 @@ button.dshb-qline-light:hover{color:inherit;opacity:1}
         hookConfirm_renew: '现在的令牌会马上失效。',
         hookConfirm_revoke: '用这个令牌的脚本会马上被拒绝。',
         hookConfirm_remove: '脚本不能再用它，已经建的卡片还留在看板上。',
+        hookOfBot: 'Webhook（{n}）',
+        hookOfBotHint: '脚本往 Hook 的地址发一段 JSON，看板上就多一张交给 {name} 的卡片。只有这台电脑能调用，Harness 要开着才收得到。全部 Hook 在「设置 → Hook」里。',
+        hookAdd: '添加 Webhook',
+        hookAddHint: '来自任意工具或脚本的事件',
+        hookInChat: '在聊天中设置',
+        hookDirect: '直接新建',
+        hookAsk: '帮我建一个 Hook，让这台电脑上的工具或脚本给 @{handle} 派活。\n归到哪个项目：不归项目\n收到后自动开始：否，先放进待办\n什么会调用它：',
+        hookFull: '已经有 {n} 个 Hook，到上限了。先在「设置 → Hook」里删掉一个再添加。',
+        hookCopyUrl: '复制地址',
         needHookWords: '脚本补充的内容',
         setPhone: '手机',
         setPhoneHint: '用 DSH Bots App 在手机上使用 Bots。这一节的改动立即生效，不用点保存。',

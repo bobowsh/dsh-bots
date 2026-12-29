@@ -7453,7 +7453,7 @@ export function apply(ctx, config, deps = {}) {
     defineTool({
       name: 'bot_hook',
       description:
-        'Hooks: addresses on this computer that a tool or a script sends work to, so that a card appears on the board. Use it when the user wants something outside the chat (a build, a cron job, a monitor, another app) to give the team work or to follow it. `create` one, after asking the user what you do not know yet: what will call it, which teammate takes the work (or you, the dispatcher), which project it belongs to, and whether its cards start by themselves (by default they wait in To do; what a hook sends comes from outside, so automatic start is for sources the user trusts). `list` the ones there are. A new hook takes nothing until the user enables it in Bots → Settings → Hooks, where its token is shown once. The token is theirs: never ask for it, and tell them not to paste it into a chat.',
+        'Hooks: addresses on this computer that a tool or a script sends work to, so that a card appears on the board. Use it when the user wants something outside the chat (a build, a cron job, a monitor, another app) to give the team work or to follow it. `create` one, after asking the user, all in one message, for what they have not said yet: what will call it, which teammate takes the work (or the dispatcher), which project it belongs to, and whether its cards start by themselves (by default they wait in To do; what a hook sends comes from outside, so automatic start is for sources the user trusts). Do not ask what its JSON looks like: any is taken. `list` the ones there are. A new hook takes nothing until the user enables it, on the Connections page of the bot that takes its cards or in Bots → Settings → Hooks, where its token is shown once. The token is theirs: never ask for it, and tell them not to paste it into a chat.',
       parameters: {
         action: { type: 'string', required: true, enum: ['create', 'list'] },
         name: { type: 'string', description: `For create: what calls it, in a few words ("Nightly backup"), at most ${MAX_HOOK_NAME} characters. Cards show it as their source.` },
@@ -7481,7 +7481,7 @@ export function apply(ctx, config, deps = {}) {
         return {
           ok: true,
           hook: hookView(made),
-          text: `Made hook ${line(made)}.\nThe user enables it in Bots → Settings → Hooks, which shows its token once and an example command. A script then posts JSON there with the header "Authorization: Bearer <token>": {"title": "…", "text": "…", "key": "…"} (the same key again returns the first card).${port}`,
+          text: `Made hook ${line(made)}.\nThe user enables it on the Connections page of ${made.botId ? handleOf(made.botId) : 'the dispatcher'} or in Bots → Settings → Hooks, which shows its token once and an example command. A script then posts JSON there with the header "Authorization: Bearer <token>": {"title": "…", "text": "…", "key": "…"} (the same key again returns the first card).${port}`,
         };
       },
     }),
@@ -9260,8 +9260,9 @@ export function apply(ctx, config, deps = {}) {
     'mobile/push/subscribe': { post: (body) => push.subscribe(body) },
     'mobile/push/unsubscribe': { post: (body) => push.unsubscribe(body) },
     'mobile/push/test': { post: (body) => push.test(body) },
-    // Hooks (Bots 0.34): the panel's Settings → Hooks. Not on the phone port, whose token any program of this
-    // account can read: a bot could enable its own hook there. The token is in `hooks/enable`'s answer alone.
+    // Hooks (Bots 0.34): the panel's Settings → Hooks and each bot's Connections. Not on the phone port, whose token
+    // any program of this account can read: a bot could enable its own hook there. The token is in `hooks/enable`'s
+    // answer alone.
     hooks: { panelOnly: true, get: () => ({ items: hooks.list().map(hookView), max: MAX_HOOKS, port: hookPort() }) },
     'hooks/save': {
       panelOnly: true,

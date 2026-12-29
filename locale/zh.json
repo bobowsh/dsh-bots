@@ -149,6 +149,15 @@
   "hookConfirm_renew": "现在的令牌会马上失效。",
   "hookConfirm_revoke": "用这个令牌的脚本会马上被拒绝。",
   "hookConfirm_remove": "脚本不能再用它，已经建的卡片还留在看板上。",
+  "hookOfBot": "Webhook（{n}）",
+  "hookOfBotHint": "脚本往 Hook 的地址发一段 JSON，看板上就多一张交给 {name} 的卡片。只有这台电脑能调用，Harness 要开着才收得到。全部 Hook 在「设置 → Hook」里。",
+  "hookAdd": "添加 Webhook",
+  "hookAddHint": "来自任意工具或脚本的事件",
+  "hookInChat": "在聊天中设置",
+  "hookDirect": "直接新建",
+  "hookAsk": "帮我建一个 Hook，让这台电脑上的工具或脚本给 @{handle} 派活。\n归到哪个项目：不归项目\n收到后自动开始：否，先放进待办\n什么会调用它：",
+  "hookFull": "已经有 {n} 个 Hook，到上限了。先在「设置 → Hook」里删掉一个再添加。",
+  "hookCopyUrl": "复制地址",
   "needHookWords": "脚本补充的内容",
   "apps": {
     "keenable": {

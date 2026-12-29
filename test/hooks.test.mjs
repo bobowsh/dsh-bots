@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { createHookRequests, createHooks, HOOK_LIMITS, hookCard, hookMessage, hookState, MAX_HOOK_BODY, MAX_HOOKS } from '../lib/hooks.mjs';
+import { createHookRequests, createHooks, HOOK_LIMITS, hookCard, hookMessage, hookState, MAX_HOOK_BODY, MAX_HOOK_NAME, MAX_HOOKS } from '../lib/hooks.mjs';
 import { createMobileGateway } from '../lib/mobile.mjs';
 import { createNeeds, MAX_DESCRIPTION } from '../lib/needs.mjs';
 
@@ -70,6 +70,17 @@ test('a hooks file that is not ours is set aside, and there is a limit to how ma
   for (let i = 0; i < MAX_HOOKS; i += 1) hooks.create({ name: `Hook ${i}` });
   assert.throws(() => hooks.create({ name: 'One more' }), /at most/);
   assert.throws(() => createHooks(folder()).create({ name: '' }), /needs a name/);
+});
+
+test('a name that is too long is refused, not cut, and nothing is made or changed (#85)', () => {
+  const hooks = createHooks(folder());
+  assert.throws(() => hooks.create({ name: 'x'.repeat(MAX_HOOK_NAME + 1) }), /at most 60 characters, and this one has 61/);
+  assert.deepEqual(hooks.list(), []);
+  // Counted as it is kept: in characters, with the spaces around and between put right.
+  const { id } = hooks.create({ name: `  ${'💾'.repeat(MAX_HOOK_NAME - 4)}  \n end ` });
+  assert.equal([...hooks.get(id).name].length, MAX_HOOK_NAME);
+  assert.throws(() => hooks.update(id, { name: '备'.repeat(MAX_HOOK_NAME + 1), autoStart: true }), /at most 60/);
+  assert.deepEqual([hooks.get(id).name.endsWith(' end'), hooks.get(id).autoStart], [true, false]);
 });
 
 test('what a script sends becomes a card: its own form, a text alone, and any other JSON whole', () => {
