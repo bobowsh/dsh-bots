@@ -32,6 +32,16 @@
     4. The -Mode begin baseline of assert-no-home-writes.ps1 is taken automatically.
     5. The printed cleanup command is cleanup-sandbox.ps1 (close holders -> retry -> report residue).
 
+  DBOTS-155 changes (process hygiene)
+    6. -Mode end: closing read-back. For every host the registry knows for this task it proves
+       the pid is gone AND the port no longer listens, marks the entry ended and exits 1 while
+       anything is still there. "Stop-Process was called" is not an ending; this is.
+    7. -HostPid / -HostPort: register a host started for this sandbox (pid / port / sandbox
+       path / task id / start time) in <Root>\_hosts.json, so scripts\reap-sandbox-hosts.ps1
+       can find it later. Before registering, the mobile port rule is enforced: port 7878
+       belongs to the MAIN host only, and a start is refused while a sandbox (or any
+       non-main) host holds it.
+
   Examples:
     powershell -NoProfile -File new-sandbox.ps1 tgu524g5c
     powershell -NoProfile -File new-sandbox.ps1 tgu524g5c -Round 2      # -> tgu524g5c-rerun2
@@ -49,13 +59,18 @@ param(
   [switch]$NoNodeGuard,
   [switch]$NoDeep,
   [int]$DeepTimeBudgetSec = 300,
-  [string]$GuardTools
+  [string]$GuardTools,
+  [ValidateSet('begin', 'end')][string]$Mode = 'begin',
+  [int]$HostPid = 0,
+  [int]$HostPort = 0,
+  [int]$EndTimeoutSec = 5
 )
 
 $ErrorActionPreference = 'Stop'
 
 # ---- shared constants / helpers (DBOTS-147) -------------------------------
 . (Join-Path $PSScriptRoot 'sandbox-common.ps1')
+. (Join-Path $PSScriptRoot 'sandbox-hosts.ps1')
 
 # ---- forbidden destinations (never a sandbox member) ----------------------
 $FORBIDDEN = Get-SandboxForbiddenRoots
@@ -96,6 +111,40 @@ $rootReason = $null
 if (-not (Test-SandboxRoot $Root ([ref]$rootReason))) { Fail $rootReason }
 $Root = Norm $Root
 $base = Join-Path $Root $id
+
+# ---- -Mode end: prove the sandbox hosts are gone (DBOTS-155) -------------
+if ($Mode -eq 'end') {
+  $records = @(Get-SandboxHostRecords $Root | Where-Object {
+      ([string]$_.taskId) -ieq $id -and ([string]$_.status) -ne 'ended'
+    })
+  Write-Host "[end ] sandbox '$id': $($records.Count) host record(s) to verify in $(Get-SandboxHostRegistryPath $Root)"
+  if ($records.Count -eq 0) {
+    Write-Host '[OK] no live sandbox host is registered for this task - nothing is left running' -ForegroundColor Green
+    exit 0
+  }
+  $bad = 0
+  foreach ($r in $records) {
+    $chk = Test-HostEnded -ProcessId ([int]$r.pid) -Port ([int]$r.port) -TimeoutSec $EndTimeoutSec
+    if ($chk.ended) {
+      Write-Host ("  [OK] pid {0} port {1}: process gone, port released" -f $r.pid, $r.port) -ForegroundColor Green
+      [void](Set-SandboxHostStatus -Root $Root -ProcessId ([int]$r.pid) -Status 'ended')
+      continue
+    }
+    $bad++
+    $still = @()
+    if (-not $chk.pidGone) { $still += "process $($r.pid) is STILL ALIVE" }
+    if (-not $chk.portReleased) { $still += "port $($r.port) still listens or has a connection" }
+    Write-Host ("  [FAIL] pid {0} port {1}: {2}" -f $r.pid, $r.port, ($still -join '; ')) -ForegroundColor Red
+  }
+  if ($bad -gt 0) {
+    Write-Host "[FAIL] $bad host(s) of sandbox '$id' are still running - do not report the task done" -ForegroundColor Red
+    Write-Host "       stop them: powershell -NoProfile -File '$PSScriptRoot\cleanup-sandbox.ps1' -TaskId '$id' -Root '$Root'" -ForegroundColor Yellow
+    Write-Host "       or:         powershell -NoProfile -File '$(Split-Path -Parent (Split-Path -Parent $PSScriptRoot))\scripts\reap-sandbox-hosts.ps1' -TaskId '$id' -Apply" -ForegroundColor Yellow
+    exit 1
+  }
+  Write-Host "[OK] sandbox '$id' ended: every registered host is gone and its port released" -ForegroundColor Green
+  exit 0
+}
 
 # ---- path plan -----------------------------------------------------------
 $plan = [ordered]@{
@@ -185,6 +234,26 @@ if ($guardOn) {
 }
 else {
   Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue
+}
+
+# ---- sandbox host registration + mobile port rule (DBOTS-155) -----------
+$registeredHost = $null
+if ($HostPid -gt 0 -or $HostPort -gt 0) {
+  if ($HostPid -le 0 -or $HostPort -le 0) { Fail '-HostPid and -HostPort must be given together (the pid and the port that host listens on)' }
+  $snap = @()
+  try { $snap = Get-ProcessSnapshot } catch { $snap = @() }
+  $rule = Test-MobilePortRule -SandboxPort $HostPort -Snapshot $snap
+  if (-not $rule.ok) { Fail $rule.message }
+  Write-Host "[port] $($rule.message)" -ForegroundColor Green
+  if (-not (Test-PidAlive $HostPid)) { Fail "refused: pid $HostPid is not running - nothing to register" }
+  $hstate = Get-PortState $HostPort
+  if (-not $hstate.listening) { Fail "refused: port $HostPort is not listening - is pid $HostPid really the host?" }
+  if (-not (@($hstate.listenPids) -contains $HostPid)) {
+    Fail "refused: port $HostPort listens on pid $(@($hstate.listenPids) -join ',') but not on $HostPid"
+  }
+  $regPath = Register-SandboxHost -TaskId $id -ProcessId $HostPid -Port $HostPort -SandboxPath $checked.base -Root $Root
+  $registeredHost = [pscustomobject]@{ pid = $HostPid; port = $HostPort; registry = $regPath }
+  Write-Host "[host ] registered pid $HostPid on port $HostPort (sandbox '$id') - reap it with scripts\reap-sandbox-hosts.ps1" -ForegroundColor Green
 }
 
 # ---- probe the real values in a CHILD process (DBOTS-147 #1) -------------
@@ -380,6 +449,9 @@ if ($baselineCode -eq 0) {
 else {
   Write-Host "[end ] run:  powershell -NoProfile -File '$guardScript' -Mode begin -TaskId $id$deepSwitch$baselineArg   (baseline missing)"
   Write-Host "[end ] then: powershell -NoProfile -File '$guardScript' -Mode end   -TaskId $id$deepSwitch$baselineArg"
+}
+if ($registeredHost) {
+  Write-Host "[end ] host: powershell -NoProfile -File '$PSCommandPath' -TaskId $id -Root '$Root' -Mode end"
 }
 Write-Host "[clean] then: powershell -NoProfile -File '$guardTools\cleanup-sandbox.ps1' -TaskId $id -Root '$Root'"
 exit 0

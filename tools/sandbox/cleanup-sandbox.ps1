@@ -38,6 +38,7 @@ $ErrorActionPreference = 'Continue'
 
 # ---- shared constants / helpers (DBOTS-147) -------------------------------
 . (Join-Path $PSScriptRoot 'sandbox-common.ps1')
+. (Join-Path $PSScriptRoot 'sandbox-hosts.ps1')
 
 function Fail([string]$msg, [int]$code = 2) {
   Write-Host "[FAIL] $msg" -ForegroundColor Red
@@ -158,6 +159,33 @@ public static class SandboxRm {
   try { Add-Type -TypeDefinition $code -Language CSharp -ErrorAction Stop | Out-Null } catch { Write-Host "[warn] Restart Manager helper unavailable: $($_.Exception.Message)" -ForegroundColor DarkYellow }
 }
 
+# A sandbox whose host still runs is NOT clean, whatever the directory looks like (DBOTS-155):
+# the host keeps the port, the CPU and often the next run's target. Read back, do not assume.
+function Test-SandboxHostsEnded([string]$TaskId) {
+  if (-not $TaskId) { return $true }
+  $records = @(Get-SandboxHostRecords $rootN | Where-Object {
+      ([string]$_.taskId) -ieq $TaskId -and ([string]$_.status) -ne 'ended'
+    })
+  if ($records.Count -eq 0) { return $true }
+  $bad = 0
+  foreach ($r in $records) {
+    $chk = Test-HostEnded -ProcessId ([int]$r.pid) -Port ([int]$r.port) -TimeoutSec 3
+    if ($chk.ended) {
+      Write-Host "[OK] host pid $($r.pid) port $($r.port): process gone, port released" -ForegroundColor Green
+      [void](Set-SandboxHostStatus -Root $rootN -ProcessId ([int]$r.pid) -Status 'ended')
+      continue
+    }
+    $bad++
+    Write-Host ("[FAIL] host pid {0} port {1} is still running (pidGone={2} portReleased={3})" -f $r.pid, $r.port, $chk.pidGone, $chk.portReleased) -ForegroundColor Red
+  }
+  if ($bad -gt 0) {
+    Write-Host '       the sandbox is NOT clean: stop the host first, then delete the directory' -ForegroundColor Red
+    Write-Host "       powershell -NoProfile -File '$PSScriptRoot\..\..\scripts\reap-sandbox-hosts.ps1' -TaskId '$TaskId' -Apply" -ForegroundColor Yellow
+    return $false
+  }
+  return $true
+}
+
 # ---- 1. delete first -----------------------------------------------------
 Write-Host ''
 Write-Host '--- 1. delete ---'
@@ -172,6 +200,7 @@ if ($DryRun) {
 
 if (Remove-Tree $target) {
   Write-Host '[OK] removed on the first attempt (no process had to be stopped)' -ForegroundColor Green
+  if (-not (Test-SandboxHostsEnded $id)) { exit 1 }
   Remove-Baseline
   exit 0
 }
@@ -196,6 +225,7 @@ Write-Host '--- 2. retry ---'
 for ($i = 1; $i -le $Attempts; $i++) {
   if (Remove-Tree $target) {
     Write-Host "[OK] removed on retry $i" -ForegroundColor Green
+    if (-not (Test-SandboxHostsEnded $id)) { exit 1 }
     Remove-Baseline
     exit 0
   }
